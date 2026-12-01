@@ -214,3 +214,56 @@ test('防止繞過：客體存在不能把斷言校驗成 L0；客體定位變�
   assert.equal(v.level, 'L1');
   assert.equal(v.pending.reason, 'object_changed');
 });
+
+test('關聯關係類型與關係備註在主體卡與圖譜中透出', async () => {
+  const { store } = await makeStore();
+  const ids = await basics(store);
+  const { result } = await store.tx(AGENT, 'sku-rel', t => {
+    const skuMap = store.createSubject(t, { name: 'SKU 映射', type: '業務對象', domain: 'ORD' }, AGENT);
+    const line = store.createSubject(t, { name: '補貨申請明細', type: '業務對象', domain: 'PLN' }, AGENT);
+    const alias = store.createSubject(t, { name: 'ATP', type: '別名', domain: 'INV', aliasOf: [ids.atp] }, AGENT);
+    const r = store.createRelation(t, {
+      from: skuMap.id,
+      type: '關聯',
+      to: line.id,
+      note: '按 sku_code 關聯明細',
+      evidence: { objectIds: [ids.doc] }
+    }, AGENT);
+    const rNoNote = store.createRelation(t, {
+      from: line.id,
+      type: '關聯',
+      to: ids.atp,
+      evidence: { objectIds: [ids.doc] }
+    }, AGENT);
+    return { skuMap: skuMap.id, line: line.id, alias: alias.id, r: r.id, rNoNote: rNoNote.id };
+  });
+
+  const fromCard = store.card(result.skuMap);
+  const outRel = fromCard.relations.outgoing.find(r => r.id === result.r);
+  assert.ok(outRel);
+  assert.equal(outRel.type, '關聯');
+  assert.equal(outRel.note, '按 sku_code 關聯明細');
+
+  const toCard = store.card(result.line);
+  const inRel = toCard.relations.incoming.find(r => r.id === result.r);
+  assert.ok(inRel);
+  assert.equal(inRel.note, '按 sku_code 關聯明細');
+  const outNoNote = toCard.relations.outgoing.find(r => r.id === result.rNoNote);
+  assert.equal(outNoNote.note, null);
+
+  const g = store.graph({ focus: result.skuMap, depth: 2 });
+  const edge = g.edges.find(e => e.id === result.r);
+  assert.ok(edge);
+  assert.equal(edge.type, '關聯');
+  assert.equal(edge.note, '按 sku_code 關聯明細');
+  assert.equal(g.edges.find(e => e.id === result.rNoNote).note, null);
+
+  await assert.rejects(
+    store.tx(AGENT, 'bad-alias-from', t => store.createRelation(t, { from: result.alias, type: '關聯', to: result.line }, AGENT)),
+    err => err.code === 'alias_rule'
+  );
+  await assert.rejects(
+    store.tx(AGENT, 'bad-alias-to', t => store.createRelation(t, { from: result.skuMap, type: '關聯', to: result.alias }, AGENT)),
+    err => err.code === 'relation_direction'
+  );
+});

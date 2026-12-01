@@ -50,7 +50,8 @@ test('教程 prompt API 公開可取，包含寫入規則與端點', async () =>
   assert.equal(c.body.data.role, 'consumer');
   assert.match(c.body.data.prompt, /智能體使用規約/);
   const schema = await t.call('GET', '/api/v1/schema');
-  assert.equal(Object.keys(schema.body.data.relationTypes).length, 10);
+  assert.equal(Object.keys(schema.body.data.relationTypes).length, 11);
+  assert.ok(schema.body.data.relationTypes['關聯']);
   assert.equal(Object.keys(schema.body.data.subjectTypes).length, 6);
   const oa = await t.call('GET', '/api/v1/openapi.json');
   assert.equal(oa.body.openapi, '3.1.0');

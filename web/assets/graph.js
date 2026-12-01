@@ -101,7 +101,7 @@ export function renderGraph(container, data, { onSelect, focus, height = 560, se
     gEdges.innerHTML = edges.map(e => {
       const s = EDGE_STYLE[e.level] || EDGE_STYLE.L2;
       const g = edgeGeom(e);
-      return `<g class="edge" data-id="${esc(e.id)}"><line x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}" stroke="${s.stroke}" stroke-width="${s.width}" stroke-dasharray="${s.dash}" marker-end="url(#arrow-${e.level})"><title>${esc(e.id)} ${esc(tv(e.type, 'rel'))} · ${esc(e.level)}</title></line><text x="${g.mx}" y="${g.my - 3}" class="edge-label">${esc(tv(e.type, 'rel'))}</text></g>`;
+      return `<g class="edge" data-id="${esc(e.id)}"><title>${esc(e.id)} ${esc(tv(e.type, 'rel'))} · ${esc(e.level)}${e.note ? '\n' + esc(e.note) : ''}</title><line x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}" stroke="${s.stroke}" stroke-width="${s.width}" stroke-dasharray="${s.dash}" marker-end="url(#arrow-${e.level})"></line><text x="${g.mx}" y="${g.my - 3}" class="edge-label">${esc(tv(e.type, 'rel'))}</text></g>`;
     }).join('');
   }
   function drawNodes() {

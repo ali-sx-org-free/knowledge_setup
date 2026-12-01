@@ -30,7 +30,7 @@ ${table([tr('概念'), tr('定義'), tr('在本系統中的位置')], [
   [tr('主體 Subject'), tr('一個概念的存在，例如「可售庫存」「庫存中心」'), tr('圖譜節點；ID 形如 {example}', { example: 'S-INV-0012' })],
   [tr('客體 Object'), tr('主體在真實世界中的對應物：數字 / 制度 / 物理'), tr('通過「綁定 B-」掛在主體下；ID 形如 {example}', { example: 'O-0001' })],
   [tr('有效性 Validity'), tr('知識被客體印證的程度：L0 / L1 / L2 / E1'), tr('附在綁定、斷言、關係三處')],
-  [tr('關係 Relation'), tr('主體之間有類型的連接（10 種閉集）'), tr('圖譜的邊；ID 形如 {example}', { example: 'R-0001' })],
+  [tr('關係 Relation'), tr('主體之間有類型的連接（11 種閉集）'), tr('圖譜的邊；ID 形如 {example}', { example: 'R-0001' })],
   [tr('斷言 Assertion'), tr('關於某個主體的一條具體陳述，一條只說一件事'), tr('主體的二級模型；ID 形如 {example}', { example: 'A-0001' })],
   ['Action', tr('對某類客體的一次只讀管道交互：校驗 / 取值'), tr('動力層接口；ID 形如 {example}', { example: 'ACT-0001' })]
 ])}
