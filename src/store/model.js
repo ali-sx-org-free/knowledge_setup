@@ -1,4 +1,4 @@
-// 知識模型常量：6 個概念、6 種主體類型、10 種關係類型、2 種 Action、4 個層級。
+// 知識模型常量：6 個概念、6 種主體類型、11 種關係類型、2 種 Action、4 個層級。
 // 對應設計文件《供應鏈技術知識體系 MVP 建模設計 v0.1》。
 
 export const LEVELS = ['L0', 'L1', 'L2', 'E1'];
@@ -39,11 +39,12 @@ export const ASSERTION_TYPES = {
 
 const NON_ALIAS = ['系統', '業務對象', '流程', '規則', '指標'];
 
-// 10 種關係類型（閉集）。from/to 為允許的主體類型。
+// 關係類型閉集。from/to 為允許的主體類型。
 export const RELATION_TYPES = {
   別名: { direction: '別名主體 → 規範主體', from: ['別名'], to: NON_ALIAS, example: 'ATP → 可售庫存' },
   是一種: { direction: '子類 → 父類', from: NON_ALIAS, to: NON_ALIAS, example: '調撥單 → 庫存單據' },
   組成: { direction: '部分 → 整體', from: NON_ALIAS, to: NON_ALIAS, example: '揀貨 → 出庫流程' },
+  關聯: { direction: '引用主體 → 被引用主體', from: NON_ALIAS, to: NON_ALIAS, example: 'SKU 映射 → 補貨申請明細' },
   後續: { direction: '前一步 → 後一步', from: NON_ALIAS, to: NON_ALIAS, example: '分倉 → 出庫' },
   擁有: { direction: '系統 → 業務對象或指標（權威數據源）', from: ['系統'], to: ['業務對象', '指標'], example: '庫存中心 → 可售庫存' },
   依賴: { direction: '系統 → 系統', from: ['系統'], to: ['系統'], example: '分倉服務 → 庫存中心' },
@@ -68,7 +69,7 @@ export const PIPELINE_TYPES = {
 // 有效期建議初值（天）：配置與規則類 30 天，系統依賴與數據流關係 90 天，定義與口徑類 180 天。
 export const DEFAULT_EXPIRY_DAYS = {
   assertion: { 定義: 180, 屬性: 30, 規則: 30, 約束: 30 },
-  relation: { 別名: 180, 是一種: 180, 組成: 180, 計算自: 180, 後續: 90, 擁有: 90, 依賴: 90, 產出: 90, 消費: 90 },
+  relation: { 別名: 180, 是一種: 180, 組成: 180, 計算自: 180, 後續: 90, 擁有: 90, 依賴: 90, 產出: 90, 消費: 90, 關聯: 90 },
   binding: { 制度: 180, 數字: 90, 物理: 180 }
 };
 

@@ -517,7 +517,7 @@ export class KnowledgeStore {
     }
     const bindings = s.bindings.map(b => ({ id: b.id, level: b.validity.level, usage: levelUsage(b.validity.level), object: this.objects.get(b.objectId) || { id: b.objectId, missing: true }, note: b.note, validity: strip(b.validity) }));
     const assertions = s.assertions.map(a => ({ id: a.id, type: a.type, content: a.content, structured: a.structured || null, level: a.validity.level, usage: levelUsage(a.validity.level), replacedBy: a.validity.replacedBy || null, invalidReason: a.validity.invalidReason || null, validity: strip(a.validity) }));
-    const rel = r => ({ id: r.id, type: r.type, level: r.validity.level, usage: levelUsage(r.validity.level), from: this.subjectSummary(this.subjects.get(r.from)), to: this.subjectSummary(this.subjects.get(r.to)), validity: strip(r.validity) });
+    const rel = r => ({ id: r.id, type: r.type, note: r.note ?? null, level: r.validity.level, usage: levelUsage(r.validity.level), from: this.subjectSummary(this.subjects.get(r.from)), to: this.subjectSummary(this.subjects.get(r.to)), validity: strip(r.validity) });
     const actions = this.actionsForSubject(s).map(a => ({ id: a.id, name: a.name, kind: a.kind, inputs: a.inputs || [], output: a.output || null, description: a.description || null }));
     return {
       subject: { id: s.id, name: s.name, type: s.type, domain: s.domain, definition: s.definition, owner: s.owner, ownerIds: s.ownerIds || [], level: this.subjectLevel(s), levelNote: tr('綜合層級 = 所有有效客體綁定中的最高層級；沒有有效綁定時為 L2'), errorCost: s.errorCost ?? 3, expiryDays: s.expiryDays ?? null, tags: s.tags || [], updatedAt: s.updatedAt },
@@ -556,7 +556,7 @@ export class KnowledgeStore {
       .filter(s => s && (!domain || s.domain === domain || s.id === focus) && (!types?.length || types.includes(s.type)) && (includeAliases || s.type !== '別名'))
       .map(s => ({ id: s.id, name: s.name, type: s.type, domain: s.domain, level: s.type === '別名' ? null : this.subjectLevel(s), usage: this.usage.subjects[s.id]?.count || 0, assertions: s.assertions.length }));
     const ids = new Set(nodes.map(n => n.id));
-    const edges = [...this.relations.values()].filter(r => relOk(r) && ids.has(r.from) && ids.has(r.to)).map(r => ({ id: r.id, from: r.from, to: r.to, type: r.type, level: r.validity.level }));
+    const edges = [...this.relations.values()].filter(r => relOk(r) && ids.has(r.from) && ids.has(r.to)).map(r => ({ id: r.id, from: r.from, to: r.to, type: r.type, note: r.note ?? null, level: r.validity.level }));
     return { nodes, edges };
   }
 
@@ -1444,7 +1444,7 @@ const KNOWLEDGE_README = `# 私有領域知識庫
 | \`config.yaml\` | 領域代碼、有效期初值等規則參數 |
 | \`subjects/S-*.yaml\` | 主體；其下掛「客體綁定 bindings」與「斷言 assertions」 |
 | \`objects/O-*.yaml\` | 客體（數字 / 制度 / 物理） |
-| \`relations/R-*.yaml\` | 主體之間的關係（10 種閉集），帶有效性 |
+| \`relations/R-*.yaml\` | 主體之間的關係（11 種閉集），帶有效性 |
 | \`actions/ACT-*.yaml\` | Action（校驗 / 取值，只讀） |
 | \`pipelines/P-*.yaml\` | 管道（數據源連接；憑證以 \`\${env:變數}\` 引用，不入庫） |
 | \`governance/\` | 衝突、反饋、知識缺口 |

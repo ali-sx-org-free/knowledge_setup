@@ -105,7 +105,7 @@ knowledge/
   config.yaml              領域代碼、有效期初值等規則參數
   subjects/S-INV-0012.yaml 主體；其下掛客體綁定 bindings 與斷言 assertions
   objects/O-0001.yaml      客體（數字 / 制度 / 物理）
-  relations/R-0001.yaml    主體之間的關係（10 種閉集），帶有效性
+  relations/R-0001.yaml    主體之間的關係（11 種閉集），帶有效性
   actions/ACT-0001.yaml    Action（校驗 / 取值，只讀；RPA Action 鎖定審閱過的場景版本）
   pipelines/P-0001.yaml    管道（http / mock / rpa；憑證以 ${env:變數} 引用，不入庫）
   governance/              衝突 C-、反饋 F-、知識缺口 G-
@@ -193,7 +193,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 | 設計要求 | 實作位置 |
 | --- | --- |
-| 6 個概念、6 種主體類型、10 種關係類型（含方向）、2 種 Action、L0/L1/L2/E1 | `src/store/model.js` |
+| 6 個概念、6 種主體類型、11 種關係類型（含方向）、2 種 Action、L0/L1/L2/E1 | `src/store/model.js` |
 | 有效性字段附在綁定、斷言、關係三處 | `src/store/validity.js` |
 | 主體綜合層級 = 有效綁定中的最高層級，無有效綁定為 L2（只讀，不入庫） | `KnowledgeStore.subjectLevel` |
 | 寫入上限：人或智能體附證據最高 L1、無證據 L2、不能寫 L0；管道按校驗結果定級 | `capSubmittedLevel` |
