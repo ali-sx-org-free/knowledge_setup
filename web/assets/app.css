@@ -512,6 +512,15 @@ kbd{display:inline-block;min-width:18px;padding:0 5px;border:1px solid #d5deea;b
 .batch-table{max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:6px}
 .batch-table table{font-size:12px}
 .batch-skip{margin-top:8px}
+/* 確認為 L0：全選、反選、按種類快選 */
+.pick-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:8px 0;font-size:12px}
+.pick-bar .check{display:inline-flex!important}
+.pick-kind{display:inline-flex;align-items:center;gap:8px;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:#f9fafc}
+.pick-kind .check{gap:6px}
+.pick-kind .text-btn{min-height:0;padding:0 2px}
+.batch-table tr[data-row]{cursor:pointer}
+.batch-table tr[data-row].muted{cursor:default}
+.batch-table tr.picked{background:#f5faff}
 .batch-plan code{font-size:11px;background:#f3f6fa;padding:1px 4px;border-radius:3px}
 .similar-box{margin:6px 0 2px}
 .similar-box ul{margin:4px 0 0;padding-left:18px}

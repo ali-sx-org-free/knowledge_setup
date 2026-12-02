@@ -1003,5 +1003,17 @@ export default {
   "管理員可以在你的「智能體 + 貢獻者」金鑰上疊加 `assertions:confirm`（不改變類型和角色）。有了它，你可以在**用戶已審閱並明確同意**之後，代為把 L1 或 L2 斷言確認為 L0。沒有用戶的明確同意時不要調用，也不要自行判斷晉升；沒有這項權限時返回 403。": "管理员可以在你的「智能体 + 贡献者」密钥上叠加 `assertions:confirm`（不改变类型和角色）。有了它，你可以在**用户已审阅并明确同意**之后，代为把 L1 或 L2 断言确认为 L0。没有用户的明确同意时不要调用，也不要自行判断晋升；没有这项权限时返回 403。",
   "用 `GET {api}/assertions?subjectId=&level=L1`（或 `level=L2`）或 `GET {api}/items/{id}` 讀取斷言，記下每條的 `reviewVersion`，把內容原樣交給用戶審閱。": "用 `GET {api}/assertions?subjectId=&level=L1`（或 `level=L2`）或 `GET {api}/items/{id}` 读取断言，记下每条的 `reviewVersion`，把内容原样交给用户审阅。",
   "L0 必須有證據：L2 斷言通常沒有，確認時在該條的 `evidence` 中附上用戶審閱所依據的客體（`objectIds`）或來源（`sourceRef`），會先記一條 L2 → L1「補充客體證據」，再晉升 L0。": "L0 必须有证据：L2 断言通常没有，确认时在该条的 `evidence` 中附上用户审阅所依据的客体（`objectIds`）或来源（`sourceRef`），会先记一条 L2 → L1「补充客体证据」，再晋升 L0。",
-  "晉升 L0 需要客體證據或明確來源：確認時在 evidence 中附 objectIds 或 sourceRef，或先補充證據": "晋升 L0 需要客体证据或明确来源：确认时在 evidence 中附 objectIds 或 sourceRef，或先补充证据"
+  "晉升 L0 需要客體證據或明確來源：確認時在 evidence 中附 objectIds 或 sourceRef，或先補充證據": "晋升 L0 需要客体证据或明确来源：确认时在 evidence 中附 objectIds 或 sourceRef，或先补充证据",
+  "主體續期：所選主體下的 L0 條目有效期從現在重新起算；dryRun 返回計畫與每條的審閱版本；不指定 items 時續期全部能續期的（其餘列在 skipped），指定 items 時逐條核對、任何一條不符整批拒絕；assertions:confirm 金鑰只能續期斷言，必須用 items 附版本": "主体续期：所选主体下的 L0 条目有效期从现在重新起算；dryRun 返回计划与每条的审阅版本；不指定 items 时续期全部能续期的（其余列在 skipped），指定 items 时逐条核对、任何一条不符整批拒绝；assertions:confirm 密钥只能续期断言，必须用 items 附版本",
+  "授權續期必須逐條附審閱版本：先用 dryRun 讀取每條的 version，再在 items 中指定要續期的條目": "授权续期必须逐条附审阅版本：先用 dryRun 读取每条的 version，再在 items 中指定要续期的条目",
+  "**續期**：L0 斷言快到期時，同樣在用戶明確同意後續期。先調用 `POST {api}/subjects/renew` 並帶 `{\"subjectIds\": [...], \"dryRun\": true}`（可加 `kinds`、`withinDays`），把列出的斷言、目前與續期後的有效期交給用戶審閱；同意後再調用一次，在 `items` 中逐條附 `version`。不能續期綁定、關係；不附 items 返回 400 `version_required`。": "**续期**：L0 断言快到期时，同样在用户明确同意后续期。先调用 `POST {api}/subjects/renew` 并带 `{\"subjectIds\": [...], \"dryRun\": true}`（可加 `kinds`、`withinDays`），把列出的断言、目前与续期后的有效期交给用户审阅；同意后再调用一次，在 `items` 中逐条附 `version`。不能续期绑定、关系；不附 items 返回 400 `version_required`。",
+  "斷言 {id} 的內容為空，不能確認為 L0；請先補上內容": "断言 {id} 的内容为空，不能确认为 L0；请先补上内容",
+  "授權續期必須附審閱版本 version（讀取接口返回的 reviewVersion）": "授权续期必须附审阅版本 version（读取接口返回的 reviewVersion）",
+  "{id} 是 {level}，只有 L0 能續期；L1、L2 請先確認為 L0": "{id} 是 {level}，只有 L0 能续期；L1、L2 请先确认为 L0",
+  "{id} 沒有客體證據或來源，不能續期；請先補充證據": "{id} 没有客体证据或来源，不能续期；请先补充证据",
+  "kinds 只能包含 {list}": "kinds 只能包含 {list}",
+  "withinDays 必須是不小於 0 的天數": "withinDays 必须是不小于 0 的天数",
+  "note 必須為字串": "note 必须为字符串",
+  "expiryDays 必須是 1–3650 的整數": "expiryDays 必须是 1–3650 的整数",
+  "{id} 不在所選主體下": "{id} 不在所选主体下"
 };

@@ -10,7 +10,7 @@
 | 教程 prompt API | `GET /api/v1/prompt`（公開）：三方智能體拉取後即可學會如何生產知識；`?role=consumer` 為消費教程 |
 | 消費型 API | `POST /api/v1/ask` 返回結構化知識卡 + 自然語言答案（經 **OpenRouter** 組織，未配置時用規則模板）；另有知識卡、圖譜、術語解析、取值 Action 等 |
 | 文檔庫 | 後台 **文檔庫** 與 `/api/v1/docs`：人和智能體按模板寫 Markdown 文檔，存放在知識倉庫的 `docs/`；草稿、審閱、發布與版本歷史；發布後登記為制度客體，可綁定主體、作斷言證據，修訂時讓依賴它的知識降級重驗；文件夾、標籤、智能視圖、台賬、體檢與段級搜索。第二期加入導入 Word/PDF、AI 起草、從知識生成手冊、從文檔提取斷言、問答引用文檔、四眼審閱、全局搜索和 Markdown 壓縮包導出。見下方「[文檔庫](#文檔庫)」 |
-| 主體管理 | 後台 **知識庫 › 主體** 是一個工作台：導航欄平鋪領域、層級、狀態、類型、負責人、標籤，點一下篩選，數量聯動；批量整理（負責人、標籤、出錯代價、有效期）提交前看計畫、可撤銷；矩陣、我的視圖、批量導入與查重、命令面板 `⌘K` / `Ctrl+K` 和全後台快捷鍵（按 `?` 查看）。斷言、客體、關係、重驗隊列用同一套工作台。設計見 [docs/design/subject-management.md](docs/design/subject-management.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 N 節 |
+| 主體管理 | 後台 **知識庫 › 主體** 是一個工作台：導航欄平鋪領域、層級、狀態、類型、負責人、標籤，點一下篩選，數量聯動；批量整理（負責人、標籤、出錯代價、有效期）提交前看計畫、可撤銷；確認為 L0 時可按種類（斷言、綁定、關係）全選、只選、反選，Shift 連續勾選；矩陣、我的視圖、批量導入與查重、命令面板 `⌘K` / `Ctrl+K` 和全後台快捷鍵（按 `?` 查看）。斷言、客體、關係、重驗隊列用同一套工作台。設計見 [docs/design/subject-management.md](docs/design/subject-management.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 N 節 |
 
 ## 一鍵安裝（不需要 clone）
 
@@ -198,6 +198,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 主體綜合層級 = 有效綁定中的最高層級，無有效綁定為 L2（只讀，不入庫） | `KnowledgeStore.subjectLevel` |
 | 寫入上限：人或智能體附證據最高 L1、無證據 L2、不能寫 L0；管道按校驗結果定級 | `capSubmittedLevel` |
 | 上行只有 L2→L1（補證據）與 L1→L0（Action 校驗或負責人確認）；智能體不能晉升，除非管理員在「智能體 + 貢獻者」金鑰上疊加 `assertions:confirm`（只限斷言、L1 / L2 → L0、必須附審閱版本，見 [授權確認](docs/api/assertion-confirm.md)） | `addEvidence`、`confirm`、`assertOwner`、`confirmMode` |
+| 主體續期：所選主體下的 L0 條目一次續期（按種類、到期天數篩選，dryRun 計畫，授權金鑰只限斷言並逐條附版本）；內容為空的斷言不能確認或續期 | `renewPlan`、`applyRenew`、`KnowledgeStore.renew`、`assertPromotable` |
 | 到期、校驗不符、衝突、反饋錯誤先降回 L1 並排入重驗；E1 不刪除、指向替代者 | `demoteToL1`、`invalidate` |
 | 客體下線：綁定轉 E1，以它為證據的斷言和關係降為 L1 | `takeObjectOffline` |
 | 衝突不設獨立狀態：雙方降 L1，裁決後一方 L0、另一方 E1 | `reportConflict`、`resolveConflict` |
@@ -215,7 +216,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 ## API 概覽
 
-認證：`Authorization: Bearer <API 金鑰>`。角色：`consumer`（讀與問答）、`contributor`（另可提交知識）、`owner`（只能是人；確認晉升、裁決、判定失效、配置動力層）。管道金鑰提交的知識按管道校驗結果直接定級。不新增類型或角色：管理員可以在「智能體 + 貢獻者」金鑰上疊加附加權限 `assertions:confirm`，讓智能體在用戶明確同意後把已審閱的 L1、L2 斷言確認為 L0（只限斷言、必須附 `reviewVersion`，L0 仍需證據，沒有時在確認請求中附來源；審計記為該金鑰），用法、授予方法和錯誤碼見 [docs/api/assertion-confirm.md](docs/api/assertion-confirm.md)。回應格式 `{ data, commit?, warnings? }`，錯誤 `{ error: { code, message } }`。完整列表見後台「接入 › API 參考」或 `GET /api/v1/openapi.json`。
+認證：`Authorization: Bearer <API 金鑰>`。角色：`consumer`（讀與問答）、`contributor`（另可提交知識）、`owner`（只能是人；確認晉升、裁決、判定失效、配置動力層）。管道金鑰提交的知識按管道校驗結果直接定級。不新增類型或角色：管理員可以在「智能體 + 貢獻者」金鑰上疊加附加權限 `assertions:confirm`，讓智能體在用戶明確同意後把已審閱的 L1、L2 斷言確認為 L0（只限斷言、必須附 `reviewVersion`，L0 仍需證據，沒有時在確認請求中附來源；審計記為該金鑰），用法、授予方法和錯誤碼見 [docs/api/assertion-confirm.md](docs/api/assertion-confirm.md)。主體續期用 `POST /api/v1/subjects/renew`：所選主體下的 L0 條目有效期從現在重新起算，可按種類、到期天數篩選，`dryRun` 先看計畫（授權金鑰只能續期斷言，必須逐條附審閱版本），見 [docs/api/subject-renew.md](docs/api/subject-renew.md)。回應格式 `{ data, commit?, warnings? }`，錯誤 `{ error: { code, message } }`。完整列表見後台「接入 › API 參考」或 `GET /api/v1/openapi.json`。
 
 ```bash
 # 三方智能體拉取教程（公開）

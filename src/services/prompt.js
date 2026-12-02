@@ -148,6 +148,7 @@ ${tr('管理員可以在你的「智能體 + 貢獻者」金鑰上疊加 `assert
 3. ${tr('只能確認斷言（綁定、關係仍由負責人確認）；有指定負責人的主體只有他們能確認；有效期按規則參數計算（不接受 expiryDays）。')}
 4. ${tr('批量在一個事務裡：任何一條不符，整批不生效。409 `stale_assertion` / `stale_item`：內容在審閱後變了，重新讀取並請用戶再審；`already_confirmed`：已是 L0；`invalid_transition` / `missing_evidence`：層級或證據不滿足；403 `scope_mismatch`：不是斷言。')}
 5. ${tr('層級歷史記下你的金鑰 ID、審閱版本、說明和時間（method 為 `delegated`），Git 提交的作者是你的金鑰，不會記成負責人。')}
+6. ${tr('**續期**：L0 斷言快到期時，同樣在用戶明確同意後續期。先調用 `POST {api}/subjects/renew` 並帶 `{"subjectIds": [...], "dryRun": true}`（可加 `kinds`、`withinDays`），把列出的斷言、目前與續期後的有效期交給用戶審閱；同意後再調用一次，在 `items` 中逐條附 `version`。不能續期綁定、關係；不附 items 返回 400 `version_required`。', { api })}
 
 \`\`\`json
 POST ${api}/assertions/confirm-batch

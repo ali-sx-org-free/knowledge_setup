@@ -532,45 +532,151 @@ export function planSubjectUndo(store, record, principal) {
 
 export const batchFieldLabel = f => FIELD_LABEL[f] || f;
 
-// ------------------------------------------------------------------ 批量確認為 L0（斷言、綁定、關係）
+// ------------------------------------------------------------------ 批量確認為 L0、主體續期（斷言、綁定、關係）
+
+export const ITEM_KINDS = ['assertion', 'binding', 'relation'];
+
+/** 所選主體下的條目：斷言、綁定，以及以這些主體為起點的關係（確認與續期的範圍相同）。 */
+function subjectItems(store, ids) {
+  const out = [];
+  for (const id of ids) {
+    const s = store.subjects.get(id);
+    if (!s) continue;
+    for (const a of s.assertions) out.push({ kind: 'assertion', item: a, subject: s, summary: a.content ?? '' });
+    for (const b of s.bindings) out.push({ kind: 'binding', item: b, subject: s, summary: tr('綁定客體 {id}（{name}）', { id: b.objectId, name: store.objects.get(b.objectId)?.name || '?' }) });
+  }
+  for (const r of store.relations.values()) {
+    if (!ids.has(r.from)) continue;
+    out.push({ kind: 'relation', item: r, subject: store.subjects.get(r.from), summary: `${store.subjects.get(r.from)?.name} –${r.type}→ ${store.subjects.get(r.to)?.name}` });
+  }
+  return out;
+}
+
+/** 列表與計畫中每條共用的欄位。斷言另帶結構化值，內容為空時介面能看出來。 */
+const itemRow = (store, ref) => ({
+  id: ref.item.id, kind: ref.kind, subject: store.subjectSummary(ref.subject), summary: ref.summary,
+  ...(ref.kind === 'assertion' ? { type: ref.item.type || null, structured: ref.item.structured || null } : {}),
+  evidence: ref.item.validity.evidence, version: store.reviewVersion(ref.item)
+});
 
 /** 所選主體下全部「有證據的 L1 / L2」條目（含以這些主體為起點的關係），附審閱版本與能否確認。 */
 export function confirmableItems(store, subjectIds, principal) {
   if (!Array.isArray(subjectIds) || !subjectIds.length) throw bad(tr('請提供 subjectIds'));
   if (subjectIds.length > MAX_BATCH) throw bad(tr('單次批量最多 {n} 個主體', { n: MAX_BATCH }));
-  const ids = new Set(subjectIds.map(String));
   const out = [];
-  const push = (kind, item, subject, summary) => {
-    const v = item.validity;
-    if (!['L1', 'L2'].includes(v.level) || !hasEvidence(v)) return;
+  for (const ref of subjectItems(store, new Set(subjectIds.map(String)))) {
+    const v = ref.item.validity;
+    if (!['L1', 'L2'].includes(v.level) || !hasEvidence(v)) continue;
     let reason = null;
-    try { store.confirmMode(principal, { kind, item, subject }); } catch (err) { reason = err.message; }
-    if (!reason && kind === 'binding' && store.objects.get(item.objectId)?.status === '下線') reason = tr('客體已下線，綁定不能晉升');
-    out.push({ id: item.id, kind, subject: store.subjectSummary(subject), summary, evidence: v.evidence, pending: v.pending || null, version: store.reviewVersion(item), canConfirm: !reason, reason });
-  };
-  for (const id of ids) {
-    const s = store.subjects.get(id);
-    if (!s) continue;
-    for (const a of s.assertions) push('assertion', a, s, a.content);
-    for (const b of s.bindings) push('binding', b, s, tr('綁定客體 {id}（{name}）', { id: b.objectId, name: store.objects.get(b.objectId)?.name || '?' }));
-  }
-  for (const r of store.relations.values()) {
-    if (!ids.has(r.from)) continue;
-    push('relation', r, store.subjects.get(r.from), `${store.subjects.get(r.from)?.name} –${r.type}→ ${store.subjects.get(r.to)?.name}`);
+    try {
+      store.confirmMode(principal, ref);
+      store.assertPromotable(ref);
+    } catch (err) { reason = err.message; }
+    out.push({ ...itemRow(store, ref), pending: v.pending || null, canConfirm: !reason, reason });
   }
   return out;
 }
 
-export function confirmItemsMessage(store, items) {
+/**
+ * 主體續期的參數（POST /subjects/renew）：
+ *   subjectIds 必填；kinds 只續期這些種類；withinDays 只續期這麼多天內到期的；
+ *   items 指定要續期的條目（每條附審閱版本，任何一條不符整批不生效；授權金鑰必須用它）；
+ *   note 寫入審計；expiryDays 負責人自訂有效期；dryRun 只返回計畫。
+ */
+export function renewInput(body) {
+  const b = body || {};
+  if (!Array.isArray(b.subjectIds) || !b.subjectIds.length || b.subjectIds.some(id => typeof id !== 'string' || !id.trim())) throw bad(tr('請提供 subjectIds'));
+  const subjectIds = [...new Set(b.subjectIds.map(id => id.trim()))];
+  if (subjectIds.length > MAX_BATCH) throw bad(tr('單次批量最多 {n} 個主體', { n: MAX_BATCH }));
+  let kinds = null;
+  if (b.kinds != null) {
+    if (!Array.isArray(b.kinds) || !b.kinds.length || b.kinds.some(k => !ITEM_KINDS.includes(k))) throw bad(tr('kinds 只能包含 {list}', { list: ITEM_KINDS.join(', ') }));
+    kinds = [...new Set(b.kinds)];
+  }
+  let withinDays = null;
+  if (b.withinDays != null && b.withinDays !== '') {
+    withinDays = Number(b.withinDays);
+    if (!Number.isFinite(withinDays) || withinDays < 0) throw bad(tr('withinDays 必須是不小於 0 的天數'));
+  }
+  let items = null;
+  if (b.items != null) {
+    if (!Array.isArray(b.items) || !b.items.length || b.items.length > 1000 || b.items.some(x => !x || typeof x.id !== 'string' || typeof x.version !== 'string' || !x.version) ||
+        new Set(b.items.map(x => x.id)).size !== b.items.length) throw bad(tr('請提供不重複的條目 ID 與審閱版本'));
+    items = b.items.map(x => ({ id: x.id, version: x.version }));
+  }
+  if (b.note != null && typeof b.note !== 'string') throw bad(tr('note 必須為字串'));
+  let expiryDays = null;
+  if (b.expiryDays != null && b.expiryDays !== '') {
+    expiryDays = Number(b.expiryDays);
+    if (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 3650) throw bad(tr('expiryDays 必須是 1–3650 的整數'));
+  }
+  return { subjectIds, kinds, withinDays, items, note: b.note ?? null, expiryDays, dryRun: b.dryRun === true };
+}
+
+/**
+ * 主體續期的計畫：所選主體下全部 L0 條目（範圍同確認），按 kinds、withinDays 篩選。
+ * 每條附審閱版本、目前與續期後的有效期、能否續期與原因。dryRun 直接返回它；實際續期在事務裡重新計算。
+ */
+export function renewPlan(store, input, principal, now = Date.now()) {
+  for (const id of input.subjectIds) if (!store.subjects.has(id)) throw new RuleError(tr('找不到主體 {id}', { id }), 404, 'not_found');
+  const kinds = new Set(input.kinds || ITEM_KINDS);
+  const limit = input.withinDays == null ? null : now + input.withinDays * DAY;
+  const items = [];
+  for (const ref of subjectItems(store, new Set(input.subjectIds))) {
+    const v = ref.item.validity;
+    if (v.level !== 'L0' || !kinds.has(ref.kind)) continue;
+    if (limit != null && !(v.expiresAt && Date.parse(v.expiresAt) <= limit)) continue;
+    let reason = null;
+    let mode = null;
+    try {
+      mode = store.confirmMode(principal, ref);
+      store.assertPromotable(ref);
+      if (!hasEvidence(v)) throw bad(tr('{id} 沒有客體證據或來源，不能續期；請先補充證據', { id: ref.item.id }));
+    } catch (err) { reason = err.message; }
+    const days = mode ? store.confirmDays(null, ref, { expiryDays: input.expiryDays }, mode) : store.expiryDaysFor(ref.kind, ref.item, ref.subject);
+    items.push({ ...itemRow(store, ref), expiresAt: v.expiresAt || null, renewedExpiresAt: new Date(now + days * DAY).toISOString(), canRenew: !reason, reason });
+  }
+  return { items, renewable: items.filter(x => x.canRenew).length, skipped: items.filter(x => !x.canRenew).length };
+}
+
+/**
+ * 執行主體續期（在事務 t 裡）。指定了 items 時只續期它們，任何一條不符（不在所選主體下、不是 L0、版本不符、越權）整批回滾；
+ * 沒有指定時續期計畫中全部能續期的條目，不能續期的列在 skipped 並寫明原因。
+ */
+export function applyRenew(store, t, input, principal) {
+  const opts = { note: input.note, expiryDays: input.expiryDays };
+  if (input.items) {
+    for (const id of input.subjectIds) if (!store.subjects.has(id)) throw new RuleError(tr('找不到主體 {id}', { id }), 404, 'not_found');
+    const scope = new Set(subjectItems(store, new Set(input.subjectIds)).map(ref => ref.item.id));
+    for (const { id } of input.items) if (!scope.has(id)) throw bad(tr('{id} 不在所選主體下', { id }), 'not_in_subjects');
+    return { renewed: input.items.map(({ id, version }) => store.renew(t, id, { ...opts, version }, principal)), skipped: [] };
+  }
+  const plan = renewPlan(store, input, principal);
+  return {
+    renewed: plan.items.filter(x => x.canRenew).map(x => store.renew(t, x.id, { ...opts, version: x.version }, principal)),
+    skipped: plan.items.filter(x => !x.canRenew).map(x => ({ id: x.id, kind: x.kind, reason: x.reason }))
+  };
+}
+
+/** 提交說明按種類計數（繁體原文，後台按語言翻譯顯示）。 */
+function kindCounts(store, ids) {
   const kinds = { assertion: 0, binding: 0, relation: 0 };
   const subjects = new Set();
-  for (const { id } of items) {
+  for (const id of ids) {
     const ref = store.getItem(id);
     kinds[ref.kind]++;
     if (ref.subject) subjects.add(ref.subject.id);
   }
   const parts = [['斷言', kinds.assertion], ['綁定', kinds.binding], ['關係', kinds.relation]].filter(([, n]) => n).map(([k, n]) => `${k} ${n}`);
-  return `[批量] 確認為 L0：${items.length} 條（${parts.join('、')}，涉及 ${subjects.size} 個主體）`;
+  return `${ids.length} 條（${parts.join('、')}，涉及 ${subjects.size} 個主體）`;
+}
+
+export function renewMessage(store, ids) {
+  return `[續期] L0 ${kindCounts(store, ids)}`;
+}
+
+export function confirmItemsMessage(store, items) {
+  return `[批量] 確認為 L0：${kindCounts(store, items.map(x => x.id))}`;
 }
 
 // ------------------------------------------------------------------ 批量導入、批量新增關係

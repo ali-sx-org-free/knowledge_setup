@@ -123,7 +123,7 @@ export function promoteToL0(validity, { method, by, expiresAt, note, actionId, a
   if (validity.level === 'E1') throw new RuleError(tr('E1（失效）知識不能晉升；請提交新的知識並指向替代關係'), 409, 'invalid_transition');
   if (!hasEvidence(validity) && CONFIRM_METHODS.has(method)) throw new RuleError(tr('晉升 L0 需要客體證據或明確來源：確認時在 evidence 中附 objectIds 或 sourceRef，或先補充證據'), 409, 'missing_evidence');
   if (validity.level !== 'L0') transition(validity, 'L0', { reason: method === 'auto' ? `Action 校驗通過${actionId ? `（${actionId}）` : ''}` : CONFIRM_REASON[method] || '負責人確認', by, note, audit, at });
-  else validity.history = [...validity.history, { at, from: 'L0', to: 'L0', reason: '重新驗證，延長有效期', by, ...(audit || {}) }].slice(-HISTORY_LIMIT);
+  else validity.history = [...validity.history, { at, from: 'L0', to: 'L0', reason: '重新驗證，延長有效期', by, ...(note ? { note } : {}), ...(audit || {}) }].slice(-HISTORY_LIMIT);
   validity.method = method;
   validity.verifiedBy = by;
   validity.verifiedAt = at;
