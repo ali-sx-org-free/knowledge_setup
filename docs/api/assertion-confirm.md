@@ -28,7 +28,7 @@
 | 能確認的條目 | 斷言、綁定、關係 | **只限斷言**；綁定、關係返回 403 `scope_mismatch` |
 | 指定負責人（主體 `ownerIds`） | 只限名單中的人 | 同樣受限：金鑰 ID 不在名單中返回 403 |
 | 審閱版本 `version` | 批量必須附；單條可不附（保持原行為） | **單條與批量都必須附**，不附返回 400 `version_required` |
-| 層級 | L1、L2 → L0；單條不附版本時可對 L0 續期 | L1、L2 → L0（不續期） |
+| 層級 | L1、L2 → L0；單條不附版本時可對 L0 續期；整個主體續期見 [主體續期](subject-renew.md) | L1、L2 → L0；L0 斷言可用 `POST /subjects/renew` 逐條附版本續期（見 [主體續期](subject-renew.md)） |
 | 證據 | L0 必須有客體證據或來源；沒有時可在確認請求的 `evidence` 中一併提供 | 同左 |
 | 有效期 | 可用 `expiryDays` 自訂 | 按規則參數計算，`expiryDays` 被忽略並返回 warning |
 | 記錄的確認方式 `validity.method` | `manual` | `delegated` |
@@ -133,6 +133,7 @@ A-0901 是 L1（已有證據）；A-0902 是沒有證據的 L2，所以附上用
 | 審閱後內容已變 | 409 | `stale_assertion` / `stale_item` |
 | 已是 L0 | 409 | `already_confirmed` |
 | E1 | 409 | `invalid_transition` |
+| 斷言內容為空 | 409 | `empty_content` |
 | L1 / L2 沒有證據，請求中也沒有附 `evidence` | 409 | `missing_evidence` |
 
 ## 5. 相容性

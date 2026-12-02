@@ -54,6 +54,7 @@ const ENDPOINTS = [
   E('get', '/metrics', tk('健康指標'), 'contributor', { tag: tk('治理'), query: ['days'] }),
   E('post', '/items/{id}/confirm', tk('確認 L1 / L2 → L0：負責人，或疊加了 assertions:confirm 的智能體金鑰（只限斷言，必須附 version）'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { version: 'reviewVersion', evidence: '{objectIds, sourceRef}', note: 'string', expiryDays: 'integer' } }),
   E('post', '/items/confirm-batch', tk('批量確認條目為 L0：每條附審閱版本，條目已變更時整批拒絕；assertions:confirm 金鑰只能包含斷言'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { items: '[{id,version:reviewVersion,evidence?:{objectIds,sourceRef}}]', note: 'string' } }),
+  E('post', '/subjects/renew', tk('主體續期：所選主體下的 L0 條目有效期從現在重新起算；dryRun 返回計畫與每條的審閱版本；不指定 items 時續期全部能續期的（其餘列在 skipped），指定 items 時逐條核對、任何一條不符整批拒絕；assertions:confirm 金鑰只能續期斷言，必須用 items 附版本'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { subjectIds: 'string[]', kinds: '(assertion|binding|relation)[]', withinDays: 'number', items: '[{id,version:reviewVersion}]', note: 'string', expiryDays: 'integer', dryRun: 'boolean' } }),
   E('post', '/items/{id}/invalidate', tk('判定失效 → E1'), 'owner', { tag: tk('負責人'), body: { reason: 'string', replacedBy: 'string' } }),
   E('post', '/conflicts/{id}/resolve', tk('裁決衝突'), 'owner', { tag: tk('負責人'), body: { winner: 'string', reason: 'string' } }),
   E('post', '/validate-all', tk('對全部可校驗知識執行校驗'), 'owner', { tag: tk('負責人'), body: { onlyPending: 'boolean' } }),

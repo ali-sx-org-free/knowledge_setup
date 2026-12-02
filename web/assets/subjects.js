@@ -1,6 +1,6 @@
 // 主體工作台（設計 §3–§10）、新增主體的預填與查重（§12）、批量導入（第二期）、批量整理與撤銷（§8）。
 // 主體頁本身仍在 app.js（沿用條目操作與對話框）；列表上下文條與主體頁快捷鍵由這裡提供。
-import { $, $$, esc, toast, modal, showError, download, copy, api, get, post, patch, level, pill, fmtTime, ago, field, input, select, formData, LEVEL_TEXT } from './core.js';
+import { $, $$, esc, toast, modal, showError, download, copy, api, get, post, patch, level, pill, fmtTime, ago, field, input, select, formData, LEVEL_TEXT, structuredValueText } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { mountWorkspace, multiParam, recentIds, pushRecent, prefsNow, listContext, local } from './workspace.js';
 import { kbd, setPageKeys } from './keys.js';
@@ -373,13 +373,93 @@ async function bulkValidate(ids, ws) {
 }
 
 const KIND_TEXT = { assertion: tk('斷言'), binding: tk('綁定'), relation: tk('關係') };
+const KIND_ORDER = ['assertion', 'binding', 'relation'];
+
+/** 確認對話框的內容欄：斷言另顯示結構化值；內容為空時明確標出（服務端也不讓它確認），不會看起來像顯示出錯。 */
+function confirmSummary(x) {
+  const text = String(x.summary ?? '').trim();
+  const main = text ? esc(text) : `<span class="muted">${esc(t('（內容為空）'))}</span>`;
+  return main + (x.structured ? `<span class="cell-sub mono">${esc(x.structured.key)} = ${esc(structuredValueText(x.structured.value))}</span>` : '');
+}
+
+/**
+ * 確認為 L0 的勾選：全選、反選、按種類（斷言、綁定、關係）全選 / 只選 / 反選，Shift 點選連續勾選，點行任意處切換。
+ * 已選數量同步到每個種類和確認按鈕上。root 每次打開對話框都是新元素，監聽器不會累積。
+ */
+export function mountConfirmPicker(root, button, label) {
+  const boxes = () => $$('input[data-item]:not(:disabled)', root);
+  const ofKind = k => boxes().filter(b => b.dataset.kind === k);
+  let anchor = null;
+  const sync = () => {
+    const all = boxes();
+    const on = all.filter(b => b.checked).length;
+    const head = $('#confirm-all', root);
+    if (head) { head.checked = !!all.length && on === all.length; head.indeterminate = on > 0 && on < all.length; }
+    for (const k of KIND_ORDER) {
+      const kb = $(`[data-kind-all="${k}"]`, root);
+      if (!kb) continue;
+      const list = ofKind(k);
+      const n = list.filter(b => b.checked).length;
+      kb.checked = !!list.length && n === list.length;
+      kb.indeterminate = n > 0 && n < list.length;
+      $(`[data-kind-count="${k}"]`, root).textContent = `${n}/${list.length}`;
+    }
+    for (const b of $$('input[data-item]', root)) b.closest('tr')?.classList.toggle('picked', b.checked);
+    button.textContent = label(on);
+  };
+  const extend = (box, shift) => {
+    if (shift && anchor && anchor !== box) {
+      const list = boxes();
+      const [a, b] = [list.indexOf(anchor), list.indexOf(box)].sort((x, y) => x - y);
+      if (a >= 0 && b >= 0) list.slice(a, b + 1).forEach(x => (x.checked = box.checked));
+    }
+    anchor = box;
+  };
+  root.addEventListener('change', e => {
+    const el = e.target;
+    if (el.id === 'confirm-all') boxes().forEach(b => (b.checked = el.checked));
+    else if (el.dataset.kindAll) ofKind(el.dataset.kindAll).forEach(b => (b.checked = el.checked));
+    sync();
+  });
+  root.addEventListener('click', e => {
+    const el = e.target;
+    const pick = el.closest('[data-pick]');
+    if (pick) {
+      const k = pick.dataset.kind;
+      if (pick.dataset.pick === 'only') boxes().forEach(b => (b.checked = b.dataset.kind === k));
+      else (k ? ofKind(k) : boxes()).forEach(b => (b.checked = !b.checked));
+      anchor = null;
+      return sync();
+    }
+    const box = el.closest('input[data-item]');
+    if (box) { extend(box, e.shiftKey); return sync(); }
+    // 點行的其他地方也切換勾選；鏈接、按鈕、正在選中文字時不算
+    const tr = el.closest('tr[data-row]');
+    if (!tr || el.closest('a, button, input, label') || String(window.getSelection?.() || '')) return;
+    const rowBox = $('input[data-item]:not(:disabled)', tr);
+    if (!rowBox) return;
+    rowBox.checked = !rowBox.checked;
+    extend(rowBox, e.shiftKey);
+    sync();
+  });
+  sync();
+}
+
 async function bulkConfirm(ids, ws) {
   const items = (await post('/api/v1/items/confirmable', { subjectIds: ids })).data;
   if (!items.length) return toast(t('所選主體下沒有可以確認的條目：只有附了證據的 L1 條目能確認為 L0'), 6000);
-  const ok = items.filter(x => x.canConfirm).length;
+  const ok = items.filter(x => x.canConfirm);
+  const kinds = KIND_ORDER.filter(k => ok.some(x => x.kind === k));
+  const kindChip = k => {
+    const name = t(KIND_TEXT[k]);
+    return `<span class="pick-kind"><label class="check"><input type="checkbox" data-kind-all="${k}"> ${esc(name)} <small class="muted" data-kind-count="${k}"></small></label><button type="button" class="text-btn" data-pick="only" data-kind="${k}" title="${esc(t('只勾選{kind}，其他取消', { kind: name }))}">${t('只選')}</button><button type="button" class="text-btn" data-pick="invert" data-kind="${k}" title="${esc(t('{kind}中已勾選的取消、未勾選的勾選', { kind: name }))}">${t('反選')}</button></span>`;
+  };
   modal(t('確認為 L0（{n} 個主體）', { n: ids.length }), `<p class="notice">${t('列出所選主體下全部附了證據的 L1 條目。逐條核對後勾選，一次確認；確認後晉升為 L0，有效期按規則參數計算。')}</p>
-    <label class="check"><input type="checkbox" id="confirm-all" ${ok ? 'checked' : 'disabled'}> ${esc(t('全選可確認的 {n} 條', { n: ok }))}</label>
-    <div class="table-scroll batch-table"><table><thead><tr><th></th><th>ID</th><th>${t('種類')}</th><th>${t('主體')}</th><th>${t('內容')}</th><th>${t('證據')}</th></tr></thead><tbody>${items.map(x => `<tr${x.canConfirm ? '' : ' class="muted"'}><td class="check-cell"><input type="checkbox" data-item="${esc(x.id)}" ${x.canConfirm ? 'checked' : 'disabled'} aria-label="${esc(x.id)}"></td><td class="mono">${esc(x.id)}</td><td>${esc(t(KIND_TEXT[x.kind]))}</td><td>${esc(x.subject?.name || '')}</td><td class="wrap">${esc(x.summary)}${x.reason ? `<span class="cell-sub">${esc(x.reason)}</span>` : ''}${x.pending ? ` ${pill(C.pendingLabel(x.pending), 'amber')}` : ''}</td><td class="wrap">${C.evidenceCell({ evidence: x.evidence })}</td></tr>`).join('')}</tbody></table></div>
+    <div id="confirm-pick">
+    <div class="pick-bar"><label class="check"><input type="checkbox" id="confirm-all" ${ok.length ? 'checked' : 'disabled'}> ${esc(t('全選可確認的 {n} 條', { n: ok.length }))}</label><button type="button" class="text-btn" data-pick="invert" ${ok.length ? '' : 'disabled'}>${t('反選')}</button><small class="muted">${t('按住 Shift 點選可連續勾選，點行任意處也能勾選')}</small></div>
+    ${kinds.length ? `<div class="pick-bar" role="group" aria-label="${esc(t('按種類快選'))}"><span class="muted">${t('按種類')}</span>${kinds.map(kindChip).join('')}</div>` : ''}
+    <div class="table-scroll batch-table"><table><thead><tr><th></th><th>ID</th><th>${t('種類')}</th><th>${t('主體')}</th><th>${t('內容')}</th><th>${t('證據')}</th></tr></thead><tbody>${items.map(x => `<tr data-row${x.canConfirm ? '' : ' class="muted"'}><td class="check-cell"><input type="checkbox" data-item="${esc(x.id)}" data-kind="${esc(x.kind)}" ${x.canConfirm ? 'checked' : 'disabled'} aria-label="${esc(x.id)}"></td><td class="mono">${esc(x.id)}</td><td>${esc(t(KIND_TEXT[x.kind]))}</td><td>${esc(x.subject?.name || '')}</td><td class="wrap">${confirmSummary(x)}${x.reason ? `<span class="cell-sub">${esc(x.reason)}</span>` : ''}${x.pending ? ` ${pill(C.pendingLabel(x.pending), 'amber')}` : ''}</td><td class="wrap">${C.evidenceCell({ evidence: x.evidence })}</td></tr>`).join('')}</tbody></table></div>
+    </div>
     ${field(t('確認說明（選填）'), input('note', '', `placeholder="${esc(t('例如：已對照口徑文檔 v3 核實'))}"`))}`, {
     label: t('確認為 L0'),
     run: async () => {
@@ -390,7 +470,7 @@ async function bulkConfirm(ids, ws) {
       await ws?.reload({ keepRows: true });
     }
   });
-  $('#confirm-all').onchange = e => $$('#dialog-content input[data-item]:not(:disabled)').forEach(b => (b.checked = e.target.checked));
+  mountConfirmPicker($('#confirm-pick'), $('#dialog-action'), n => t('確認為 L0（{n} 條）', { n }));
 }
 
 async function bulkHandbook(ids) {

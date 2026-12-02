@@ -658,9 +658,23 @@ export class KnowledgeStore {
     if (mode === 'delegated' && (typeof version !== 'string' || !version)) throw new RuleError(tr('授權確認必須附審閱版本 version（讀取接口返回的 reviewVersion）'), 400, 'version_required');
     if (v.level === 'L0' && !(renew && version == null)) throw new RuleError(tr('{id} 已是 L0，不需要再確認', { id }), 409, 'already_confirmed');
     if (v.level === 'E1') throw new RuleError(tr('E1（失效）知識不能晉升；請提交新的知識並指向替代關係'), 409, 'invalid_transition');
+    this.assertVersion(ref, version, staleCode);
+  }
+
+  assertVersion(ref, version, staleCode = 'stale_item') {
+    const { id } = ref.item;
     if (version != null && reviewVersion(ref.item) !== version) {
       throw new RuleError(staleCode === 'stale_assertion' ? tr('斷言 {id} 已變更，請重新整理並核對後再審批', { id }) : tr('{id} 已變更，請重新整理並核對後再確認', { id }), 409, staleCode);
     }
+  }
+
+  /**
+   * 能否成為（或繼續作為）L0：與誰確認無關的條目本身條件，確認、續期、可確認列表共用。
+   *   綁定的客體已下線不能晉升；斷言內容為空不能晉升（沒有陳述就無從驗證）。
+   */
+  assertPromotable(ref) {
+    if (ref.kind === 'binding' && this.objects.get(ref.item.objectId)?.status === '下線') throw new RuleError(tr('客體已下線，綁定不能晉升'), 409, 'object_offline');
+    if (ref.kind === 'assertion' && !String(ref.item.content ?? '').trim()) throw new RuleError(tr('斷言 {id} 的內容為空，不能確認為 L0；請先補上內容', { id: ref.item.id }), 409, 'empty_content');
   }
 
   assertOwner(principal, subject) {
@@ -917,7 +931,12 @@ export class KnowledgeStore {
     const a = ref.item;
     if (a.validity.level === 'E1') throw new RuleError(tr('E1 知識不修改；請提交新斷言作為替代者'), 409, 'invalid_transition');
     let changed = false;
-    if (patch.content !== undefined && clean(patch.content) !== a.content) { a.content = clean(patch.content); changed = true; }
+    if (patch.content !== undefined) {
+      // 內容必填（同新增）：空字串、null 不會把已有內容清掉，否則會留下沒有陳述的斷言
+      const content = clean(patch.content);
+      if (typeof content !== 'string' || !content) throw new RuleError(tr('斷言內容必填（自然語言一句話）'), 400, 'invalid_input');
+      if (content !== a.content) { a.content = content; changed = true; }
+    }
     if (patch.structured !== undefined) { a.structured = patch.structured?.key ? { key: String(patch.structured.key), value: patch.structured.value } : null; changed = true; }
     if (patch.type !== undefined && patch.type !== a.type) {
       if (!ASSERTION_TYPES[patch.type]) throw new RuleError(tr('未知斷言類型'), 400);
@@ -1021,7 +1040,7 @@ export class KnowledgeStore {
     const version = input?.version || null;
     this.assertReviewed(ref, version, { mode, renew: mode === 'manual', staleCode });
     const v = ref.item.validity;
-    if (ref.kind === 'binding' && this.objects.get(ref.item.objectId)?.status === '下線') throw new RuleError(tr('客體已下線，綁定不能晉升'), 409, 'object_offline');
+    this.assertPromotable(ref);
     if (ref.kind === 'relation' && ref.item.type === '擁有') this.assertSingleOwner(ref.item);
     if (input?.evidence) {
       const extra = this.validateEvidence(input.evidence, t);
@@ -1031,16 +1050,47 @@ export class KnowledgeStore {
       if (v.level === 'L2' && hasEvidence(v)) transition(v, 'L1', { reason: '補充客體證據', by: principal.id });
     }
     const at = nowIso();
-    let days = this.expiryDaysFor(ref.kind, ref.item, ref.subject);
-    if (input?.expiryDays != null && input.expiryDays !== '') {
-      if (mode === 'delegated') t.warn(tr('授權確認的有效期按規則參數計算，已忽略 expiryDays'));
-      else days = Number(input.expiryDays) || days;
-    }
+    const days = this.confirmDays(t, ref, input, mode);
     const audit = mode === 'delegated' ? { version, scope: SCOPE_CONFIRM_ASSERTIONS } : version ? { version } : null;
     promoteToL0(v, { method: mode, by: principal.id, expiresAt: addDays(at, days), note: clean(input?.note), audit, at });
     this.touchItem(t, ref);
     this.resolveFeedbackFor(t, id, mode === 'delegated' ? `授權金鑰 ${principal.name || principal.id}（${principal.id}）已確認` : `負責人 ${principal.name || principal.id} 已確認`);
     return { id, level: v.level, expiresAt: v.expiresAt, method: v.method, verifiedBy: v.verifiedBy };
+  }
+
+  /** 確認、續期的有效期（天）：按規則參數；負責人可用 expiryDays 自訂，授權金鑰的 expiryDays 被忽略並提示。 */
+  confirmDays(t, ref, input, mode) {
+    const days = this.expiryDaysFor(ref.kind, ref.item, ref.subject);
+    if (input?.expiryDays == null || input.expiryDays === '') return days;
+    if (mode === 'delegated') {
+      t?.warn(tr('授權確認的有效期按規則參數計算，已忽略 expiryDays'));
+      return days;
+    }
+    return Number(input.expiryDays) || days;
+  }
+
+  /**
+   * 續期：L0 → L0，有效期從現在重新起算（層級歷史記一條「重新驗證，延長有效期」）。
+   * 權限與確認相同（confirmMode）：負責人、管理員可續期斷言、綁定、關係；疊加了 assertions:confirm 的金鑰只能續期斷言，且必須附審閱版本。
+   * 只接受 L0：L1、L2 要先確認（confirm），到期已降為 L1 的也一樣。
+   * input：{ version?, note?, expiryDays? }
+   */
+  renew(t, id, input, principal) {
+    const ref = this.getItem(id);
+    const mode = this.confirmMode(principal, ref);
+    const version = input?.version || null;
+    const v = ref.item.validity;
+    if (mode === 'delegated' && !version) throw new RuleError(tr('授權續期必須附審閱版本 version（讀取接口返回的 reviewVersion）'), 400, 'version_required');
+    if (v.level !== 'L0') throw new RuleError(tr('{id} 是 {level}，只有 L0 能續期；L1、L2 請先確認為 L0', { id, level: v.level }), 409, 'not_l0');
+    this.assertVersion(ref, version);
+    this.assertPromotable(ref);
+    if (!hasEvidence(v)) throw new RuleError(tr('{id} 沒有客體證據或來源，不能續期；請先補充證據', { id }), 409, 'missing_evidence');
+    const at = nowIso();
+    const previousExpiresAt = v.expiresAt || null;
+    const audit = mode === 'delegated' ? { version, scope: SCOPE_CONFIRM_ASSERTIONS } : version ? { version } : null;
+    promoteToL0(v, { method: mode, by: principal.id, expiresAt: addDays(at, this.confirmDays(t, ref, input, mode)), note: clean(input?.note), audit, at });
+    this.touchItem(t, ref);
+    return { id, kind: ref.kind, level: v.level, previousExpiresAt, expiresAt: v.expiresAt, method: v.method, verifiedBy: v.verifiedBy };
   }
 
   /** 判定失效：→ E1，保留並指向替代者。 */

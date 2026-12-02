@@ -6,7 +6,7 @@ import { buildPrompt, buildSchema } from '../services/prompt.js';
 import { buildOpenApi } from './openapi.js';
 import { VERSION } from '../version.js';
 import { RuleError } from '../store/validity.js';
-import { kindOfId, SCOPE_CONFIRM_ASSERTIONS } from '../store/model.js';
+import { kindOfId, SCOPE_CONFIRM_ASSERTIONS, hasScope } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
 import { executionView } from '../services/executions.js';
@@ -14,7 +14,7 @@ import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
 import {
   planSubjectBatch, applySubjectBatch, planSubjectUndo, subjectsCsv, confirmableItems, confirmItemsMessage,
-  planSubjectImport, applySubjectImport, planRelationBatch
+  planSubjectImport, applySubjectImport, planRelationBatch, renewInput, renewPlan, applyRenew, renewMessage
 } from '../store/subject-query.js';
 import { sourceOf } from '../store/validity.js';
 
@@ -366,6 +366,18 @@ export function v1Router(ctx) {
   r.post('/assertions/confirm-batch', requireConfirm, async (req, res) => {
     const { items, note } = confirmBody(req.body, 'assertion');
     const out = await S().tx(req.principal, `[批量審批] ${items.length} 條斷言 → L0（${confirmedBy(req.principal)}）`, t => S().confirmAssertions(t, items, note, req.principal));
+    txOut(res, out);
+  });
+  // 主體續期：所選主體下的 L0 條目有效期從現在重新起算（L0 → L0）。權限同確認；dryRun 只返回計畫（含每條的審閱版本）。
+  //   不指定 items：負責人續期全部能續期的條目，其餘列在 skipped；指定 items：只續期它們，任何一條不符整批回滾。
+  //   疊加了 assertions:confirm 的金鑰只能續期斷言，必須先 dryRun 讀取版本、再用 items 指定。
+  r.post('/subjects/renew', requireConfirm, async (req, res) => {
+    const input = renewInput(req.body);
+    const p = req.principal;
+    if (input.dryRun) return ok(res, renewPlan(S(), input, p));
+    const delegated = !p.isAdmin && p.role !== 'owner' && hasScope(p, SCOPE_CONFIRM_ASSERTIONS);
+    if (delegated && !input.items) throw new HttpError(400, tr('授權續期必須逐條附審閱版本：先用 dryRun 讀取每條的 version，再在 items 中指定要續期的條目'), 'version_required');
+    const out = await S().tx(p, x => `${renewMessage(S(), x.renewed.map(r => r.id))}（${confirmedBy(p)}）`, t => applyRenew(S(), t, input, p));
     txOut(res, out);
   });
   r.post('/items/:id/invalidate', owner, async (req, res) => {
