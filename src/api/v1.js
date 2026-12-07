@@ -9,6 +9,7 @@ import { RuleError } from '../store/validity.js';
 import { kindOfId, SCOPE_CONFIRM_ASSERTIONS, hasScope } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
+import { reviewState, reviewPlan, adoptedAction, REVIEWABLE } from '../services/rpa-review.js';
 import { executionView } from '../services/executions.js';
 import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
@@ -431,7 +432,7 @@ export function v1Router(ctx) {
     ok(res, scenes.filter(sc => all || (sc.publishedRevision && !sc.archived)).map(sc => ({
       id: sc.id, name: sc.name, category: sc.category || null, description: sc.description || null, domainId: sc.domainId || null,
       publishedRevision: sc.publishedRevision || null, latestRevision: sc.latestRevision || null, archived: !!sc.archived,
-      actions: registered.filter(a => a.rpa.sceneId === sc.id).map(a => ({ id: a.id, name: a.name, revision: a.rpa.revision, enabled: a.enabled !== false, needsReview: !!sc.publishedRevision && sc.publishedRevision !== a.rpa.revision }))
+      actions: registered.filter(a => a.rpa.sceneId === sc.id).map(a => ({ id: a.id, name: a.name, revision: a.rpa.revision, enabled: a.enabled !== false, needsReview: !!sc.publishedRevision && sc.publishedRevision !== a.rpa.revision, state: reviewState(a, sc) }))
     })), { roles });
   });
   // 一個場景的契約：發布版本（或 ?revision=n）的入參、出參、登入角色、期限；按 §5 檢查；生成 Action 草稿（?objectKind=）
@@ -441,7 +442,7 @@ export function v1Router(ctx) {
     const scene = await rpaCall(() => client.scene(req.params.sceneId));
     const number = Number(req.query.revision) || scene.publishedRevision;
     const roles = await client.roles().then(x => listOf(x, 'roles')).catch(() => null);
-    const registered = [...S().actions.values()].filter(a => a.pipelineId === p.id && a.rpa?.sceneId === scene.id);
+    const registered = [...S().actions.values()].filter(a => a.pipelineId === p.id && a.rpa?.sceneId === scene.id).map(a => ({ ...a, state: reviewState(a, scene) }));
     if (!number) return ok(res, { scene, revision: null, contract: null, conformance: [{ rule: 'R2', level: 'error', text: tr('沒有發布的版本，不能註冊') }], draft: null, actions: registered });
     const { revision, contract } = await rpaCall(() => client.contract(scene.id, number));
     const { files, ...revisionMeta } = revision;
@@ -477,27 +478,88 @@ export function v1Router(ctx) {
     out.expect = (action.check?.expect || []).map(e => (e.nonEmpty ? { output: e.output, nonEmpty: true } : { output: e.output, equals: renderValue(e.equals, { locator: out.groups, object }) }));
     ok(res, out);
   });
-  // 審閱新版本：負責人確認只讀後，把 Action 鎖到場景目前的發布版本（或指定版本）
-  r.post('/actions/:id/review', owner, async (req, res) => {
-    const { action, pipeline } = rpaAction(req.params.id);
+  // 版本狀態：每個 RPA Action 鎖定的版本對比場景目前的發布版本（每條管道只讀一次場景清單）
+  r.get('/actions/status', owner, async (req, res) => {
+    const byPipe = new Map();
+    for (const a of S().actions.values()) {
+      if (!a.rpa || S().pipelines.get(a.pipelineId)?.type !== 'rpa') continue;
+      if (!byPipe.has(a.pipelineId)) byPipe.set(a.pipelineId, []);
+      byPipe.get(a.pipelineId).push(a);
+    }
+    const data = [];
+    const pipelines = [];
+    for (const [id, actions] of byPipe) {
+      const p = S().pipelines.get(id);
+      let scenes = null;
+      let error = null;
+      try { scenes = listOf(await clientOf(p).scenes(), 'scenes'); } catch (err) { error = tr('RPA：{message}', { message: err.message }); }
+      pipelines.push({ id, name: p.name, ok: !!scenes, error });
+      for (const a of actions) {
+        const sc = scenes ? scenes.find(x => x.id === a.rpa.sceneId) ?? null : undefined;
+        data.push({ id: a.id, pipelineId: id, sceneId: a.rpa.sceneId, sceneName: sc?.name || null, revision: a.rpa.revision, publishedRevision: sc?.publishedRevision ?? null, state: reviewState(a, sc), enabled: a.enabled !== false, review: a.review || null });
+      }
+    }
+    ok(res, data, { pipelines });
+  });
+  const reviewIds = body => {
+    const ids = [...new Set((Array.isArray(body?.ids) ? body.ids : []).map(x => String(x).trim()).filter(Boolean))];
+    if (!ids.length) throw new HttpError(400, tr('ids 必填：要審閱的 Action ID 列表'), 'invalid_input');
+    if (ids.length > 500) throw new HttpError(400, tr('一次最多審閱 {n} 個 Action', { n: 500 }), 'invalid_input');
+    return ids;
+  };
+  const planFor = async ids => {
+    const found = ids.map(id => S().actions.get(id)).filter(Boolean);
+    const plan = await reviewPlan({ actions: found, pipelines: S().pipelines, clientOf });
+    plan.skipped.unshift(...ids.filter(id => !S().actions.has(id)).map(id => ({ id, code: 'not_found', reason: tr('找不到 Action {id}', { id }) })));
+    return plan;
+  };
+  /** 審閱計劃裡哪些 Action 可以採用；其餘說明原因。 */
+  const adoptable = plan => {
+    const adopt = [];
+    const skipped = [...plan.skipped];
+    for (const g of plan.groups) {
+      for (const e of g.actions) {
+        if (g.error) skipped.push({ id: e.id, code: g.errorCode, reason: g.error });
+        else if (e.state === 'current') skipped.push({ id: e.id, code: 'already_current', reason: tr('{id} 已是最新版本 v{n}', { id: e.id, n: g.to }) });
+        else if (!REVIEWABLE.has(e.state)) skipped.push({ id: e.id, code: e.state, reason: tr('{id} 現在不能審閱', { id: e.id }) });
+        else if (e.blocked) skipped.push({ id: e.id, code: 'review_blocked', reason: e.problems.filter(p => p.level === 'error').map(p => p.text).join(tr('；')), problems: e.problems });
+        else adopt.push({ action: S().actions.get(e.id), group: g, entry: e });
+      }
+    }
+    return { adopt, skipped };
+  };
+  const adoptTx = (req, adopt, message, patch = () => ({})) => S().tx(req.principal, message, t => {
+    for (const { action, group, entry } of adopt) {
+      entry.problems.filter(p => p.level === 'warn').forEach(p => t.warn(`${entry.id}：${p.text}`));
+      S().upsertAction(t, { ...adoptedAction(action, group), ...patch(action) }, req.principal);
+    }
+    return adopt.map(({ group, entry }) => ({ id: entry.id, from: entry.from, to: group.to, sceneId: group.sceneId }));
+  });
+  // 審閱計劃：按場景分組，給出版本差異與每個 Action 的映射檢查（只讀，不寫）
+  r.post('/actions/review-plan', owner, async (req, res) => ok(res, await planFor(reviewIds(req.body))));
+  // 批量審閱：負責人確認這些場景的新版本仍然只讀，一次把 Action 鎖到目前的發布版本（一次 Git 提交）
+  r.post('/actions/review', owner, async (req, res) => {
     if (req.body?.readOnly !== true) throw new HttpError(400, tr('審閱需要確認場景只讀、沒有業務副作用（readOnly: true）'), 'review_required');
-    const client = clientOf(pipeline);
-    const scene = await rpaCall(() => client.scene(action.rpa.sceneId));
-    const number = Number(req.body?.revision) || scene.publishedRevision;
-    if (!number) throw new HttpError(409, tr('場景 {id} 沒有發布的版本', { id: scene.id }), 'not_published');
-    if (number !== scene.publishedRevision) throw new HttpError(409, tr('只能審閱目前的發布版本 v{n}', { n: scene.publishedRevision }), 'revision_not_published');
-    const { revision, contract } = await rpaCall(() => client.contract(scene.id, number));
-    const mapped = Object.keys(action.rpa.inputs || {});
-    const drift = [
-      ...mapped.filter(n => !(n in contract.inputs)).map(n => tr('場景 v{n} 沒有入參 {name}；請修改 rpa.inputs', { n: number, name: n })),
-      ...Object.entries(contract.inputs).filter(([n, sp]) => !mapped.includes(n) && sp.default === undefined).map(([n]) => tr('場景 v{n} 的入參 {name} 沒有映射，也沒有預設值；請修改 rpa.inputs', { n: number, name: n }))
-    ];
-    const input = { ...action, rpa: { ...action.rpa, revision: number, contentHash: revision.contentHash, loginRole: contract.loginRole }, review: { readOnly: true }, enabled: req.body?.enabled ?? action.enabled };
-    const out = await S().tx(req.principal, `[動力層] 審閱 Action ${action.id}：${scene.id} v${action.rpa.revision} → v${number}`, t => {
-      drift.forEach(w => t.warn(w));
-      return S().upsertAction(t, input, req.principal);
-    });
-    txOut(res, out);
+    const { adopt, skipped } = adoptable(await planFor(reviewIds(req.body)));
+    if (!adopt.length) return ok(res, { updated: [], skipped }, { commit: null, warnings: [] });
+    const scenes = new Map();
+    for (const { group } of adopt) scenes.set(group.sceneId, { to: group.to, n: (scenes.get(group.sceneId)?.n || 0) + 1 });
+    const out = await adoptTx(req, adopt, `[動力層] 審閱 ${adopt.length} 個 Action：${[...scenes].map(([id, x]) => `${id} → v${x.to}（${x.n}）`).join('、')}`);
+    res.json({ data: { updated: out.result, skipped }, commit: out.commit, warnings: out.warnings });
+  });
+  // 審閱新版本（單個）：負責人確認只讀後，把 Action 鎖到場景目前的發布版本
+  r.post('/actions/:id/review', owner, async (req, res) => {
+    const { action } = rpaAction(req.params.id);
+    if (req.body?.readOnly !== true) throw new HttpError(400, tr('審閱需要確認場景只讀、沒有業務副作用（readOnly: true）'), 'review_required');
+    const plan = await planFor([action.id]);
+    const group = plan.groups[0];
+    if (group.error) throw new HttpError({ scene_missing: 404, not_published: 409, archived: 409 }[group.errorCode] || 502, group.error, group.errorCode);
+    const number = Number(req.body?.revision) || group.to;
+    if (number !== group.to) throw new HttpError(409, tr('只能審閱目前的發布版本 v{n}', { n: group.to }), 'revision_not_published');
+    const entry = group.actions[0];
+    if (entry.blocked) throw new HttpError(422, entry.problems.filter(p => p.level === 'error').map(p => p.text).join(tr('；')), 'review_blocked', { problems: entry.problems });
+    const out = await adoptTx(req, [{ action, group, entry }], `[動力層] 審閱 Action ${action.id}：${group.sceneId} v${entry.from} → v${group.to}`, a => (req.body?.enabled === undefined ? {} : { enabled: req.body.enabled !== false }));
+    res.json({ data: S().actions.get(action.id), commit: out.commit, warnings: out.warnings });
   });
   // 試運行：用一個客體走完整執行流程，但不寫回有效性
   r.post('/actions/:id/trial', owner, async (req, res) => {

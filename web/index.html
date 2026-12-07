@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>供應鏈知識體系</title>
 <link rel="stylesheet" href="assets/portal.css">
-<link rel="stylesheet" href="assets/app.css?v=20261123-evidence2">
+<link rel="stylesheet" href="assets/app.css?v=20261207-power">
 <script type="importmap">
-{"imports":{"./assets/core.js":"./assets/core.js?v=20261123-evidence2","./assets/evidence.js":"./assets/evidence.js?v=20261123-evidence2","./assets/keys.js":"./assets/keys.js?v=20261123-keyboard","./assets/workspace.js":"./assets/workspace.js?v=20261123-evidence2","./assets/lists.js":"./assets/lists.js?v=20261123-ddl","./assets/locales/zh-CN.js":"./assets/locales/zh-CN.js?v=20261123-evidence2","./assets/locales/en.js":"./assets/locales/en.js?v=20261123-evidence2"}}
+{"imports":{"./assets/core.js":"./assets/core.js?v=20261207-power","./assets/power.js":"./assets/power.js?v=20261207-power","./assets/evidence.js":"./assets/evidence.js?v=20261123-evidence2","./assets/keys.js":"./assets/keys.js?v=20261123-keyboard","./assets/workspace.js":"./assets/workspace.js?v=20261123-evidence2","./assets/lists.js":"./assets/lists.js?v=20261123-ddl","./assets/locales/zh-CN.js":"./assets/locales/zh-CN.js?v=20261207-power","./assets/locales/en.js":"./assets/locales/en.js?v=20261207-power"}}
 </script>
-<script type="module" src="assets/app.js?v=20261123-evidence2"></script>
+<script type="module" src="assets/app.js?v=20261207-power"></script>
 </head>
 <body>
 <a href="#main" class="skip" data-i18n>跳至主要內容</a>
@@ -17,7 +17,7 @@
 <aside id="sidebar" class="sidebar"><div id="side-heading" class="side-heading"></div><div class="caption" data-i18n>工作空間選單</div><nav id="sidenav" class="sidenav" aria-label="第二級選單" data-i18n-attr="aria-label"></nav><button type="button" id="rail-toggle" class="rail-toggle" title="左側選單縮成圖標欄" aria-label="左側選單縮成圖標欄" aria-pressed="false" data-i18n-attr="title,aria-label"></button><div class="side-foot" id="side-foot" data-i18n>知識體系 MVP · v0.1</div></aside>
 <main id="main"><div class="breadcrumb"><button id="menu-toggle" class="button mobile-menu" aria-label="展開第二級選單" data-i18n-attr="aria-label" aria-controls="sidebar" aria-expanded="false">☰</button><span>Portal</span><span>›</span><span id="crumb"></span></div><div class="heading"><div><h1 id="title"></h1><p id="description"></p></div><div id="page-actions" class="actions"></div></div><div id="content"></div><footer class="page-foot"><span data-i18n>供應鏈技術知識體系 · MVP 建模設計 v0.1</span><span id="foot-git" data-i18n>Git 持久化</span></footer></main>
 <div id="login" class="login-screen" hidden><form class="panel login-card" id="login-form"><div class="login-brand"><span class="brand-mark" id="login-mark"></span><div><strong data-i18n>供應鏈知識體系</strong><small>KNOWLEDGE ADMIN</small></div><span id="login-lang-slot" class="login-lang"></span></div><h1 data-i18n>登入管理後台</h1><p class="muted" data-i18n>使用管理員密碼，或負責人（人）的 API 金鑰。</p><label class="field"><span data-i18n>密碼或 API 金鑰</span><input name="secret" type="password" autocomplete="current-password" required></label><div class="notice warn" id="login-error" hidden></div><button class="button primary" type="submit" data-i18n>登入</button></form></div>
-<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="button" id="dialog-close" data-i18n>關閉</button></div><div class="dialog-body" id="dialog-content"></div><div class="dialog-foot"><button class="button primary" id="dialog-action" hidden></button></div></dialog>
+<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="button" id="dialog-close" data-i18n>關閉</button></div><div class="dialog-body" id="dialog-content"></div><div class="dialog-foot"><p class="dialog-note" id="dialog-note" hidden></p><button class="button" id="dialog-secondary" hidden></button><button class="button primary" id="dialog-action" hidden></button></div></dialog>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

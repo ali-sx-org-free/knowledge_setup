@@ -86,18 +86,29 @@ export function toast(text, ms = 3200, action = null) {
   toastTimer = setTimeout(() => (box.hidden = true), ms);
 }
 
-export function modal(title, html, action) {
+/**
+ * 打開對話框。action = { label, run }：主按鈕；run 返回 true 時不關閉。
+ * opts.wide 寬版；opts.secondary = { label, run } 次按鈕；opts.note 頁腳左側的說明（例如按下主按鈕代表什麼）。
+ */
+export function modal(title, html, action, opts = {}) {
   $('#dialog-title').textContent = title;
   $('#dialog-content').innerHTML = html;
-  const btn = $('#dialog-action');
-  btn.hidden = !action;
-  btn.disabled = false;
-  if (action) {
-    btn.textContent = action.label;
+  $('#dialog').classList.toggle('wide', !!opts.wide);
+  const note = $('#dialog-note');
+  if (note) {
+    note.hidden = !opts.note;
+    note.textContent = opts.note || '';
+  }
+  const wire = (btn, a) => {
+    if (!btn) return;
+    btn.hidden = !a;
+    btn.disabled = false;
+    if (!a) return;
+    btn.textContent = a.label;
     btn.onclick = async () => {
       btn.disabled = true;
       try {
-        const keep = await action.run();
+        const keep = await a.run();
         if (keep !== true) $('#dialog').close();
       } catch (err) {
         showError(err, $('#dialog-content'));
@@ -105,7 +116,9 @@ export function modal(title, html, action) {
         btn.disabled = false;
       }
     };
-  }
+  };
+  wire($('#dialog-action'), action);
+  wire($('#dialog-secondary'), opts.secondary);
   if (!$('#dialog').open) $('#dialog').showModal();
   const first = $('#dialog-content input, #dialog-content select, #dialog-content textarea');
   if (first) first.focus();

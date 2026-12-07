@@ -14,6 +14,7 @@ import { installKeys, bindGlobalKeys, bindGoKeys, setPageKeys, setSingleKeys, sh
 import { loadPrefs, prefsNow, savePrefs, pushRecent, local } from './workspace.js';
 import { registerSubjectPages, subjectDialog, subjectContext, subjectPageKeys, undoBatch, myName, STATE_TEXT } from './subjects.js';
 import { registerListPages } from './lists.js';
+import { registerPowerPages } from './power.js';
 import { openPalette, setupPalette } from './palette.js';
 
 await initI18n();
@@ -281,6 +282,7 @@ const pageCtx = {
 };
 registerSubjectPages(PAGES, pageCtx);
 registerListPages(PAGES, pageCtx);
+registerPowerPages(PAGES, { ...pageCtx, ROLE_TEXT, OPS });
 
 PAGES.dashboard = async () => {
   const [o, fc] = await Promise.all([get('/admin/api/overview'), get('/api/v1/subjects/facets?view=all&pivot=domain').catch(() => null)]);
@@ -697,76 +699,7 @@ PAGES.gaps = async () => {
   content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('「未收錄就說未收錄」：智能體不會用行業通用知識補全，而是把問題記為知識缺口。按次數決定下一批要建設的內容。')}</p>${panel(t('知識缺口（{n}）', { n: list.length }), table(['ID', t('問題'), '#' + t('次數'), t('相關主體'), t('最近'), t('狀態'), t('操作')], list.map(g => `<tr><td>${tag(g.id)}</td><td class="wrap">${esc(g.question)}<span class="cell-sub">${esc(td(g.reason) || '')}</span></td><td class="numeric">${g.count}</td><td>${(g.subjectIds || []).map(id => idLink(id)).join(' ') || '—'}</td><td>${ago(g.lastAt)}</td><td>${g.status === 'open' ? pill(t('待補充'), 'amber') : pill(t('已處理'), 'green')}</td><td>${g.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeGap" data-id="${esc(g.id)}">${t('標記已處理')}</button>` : ''}</td></tr>`), t('暫無知識缺口')))}`;
 };
 
-// 模板中的 kind、fromObjects 是 API 枚舉值，保持原文；名稱、標籤等可自由填寫的內容按介面語言給示例。
-const actionTemplate = () => ({ name: t('查詢可售庫存（SKU，倉庫）'), kind: '取值', pipelineId: 'P-0001', objectKinds: ['API'], request: { method: 'GET', path: '/inventory/v1/availability', query: { sku: '{input.sku}', warehouse: '{input.warehouse}' } }, inputs: [{ name: 'sku', label: 'SKU', required: true, pattern: 'SKU-\\d+' }, { name: 'warehouse', label: t('倉庫'), required: true, fromObjects: '物理' }], output: { path: 'available_qty', unit: t('件'), label: t('可售庫存') }, permission: 'consumer', description: '' });
-const pipelineTemplate = () => ({ name: t('API 網關'), type: 'http', baseUrl: 'https://gateway.internal.example', headers: { Authorization: 'Bearer ${env:GATEWAY_TOKEN}' }, timeoutMs: 8000, description: '' });
-
-function jsonDialog(title, value, save) {
-  modal(title, `${field(t('定義（JSON）'), textarea('json', JSON.stringify(value, null, 2), 'class="code" spellcheck="false"'))}<p class="muted" style="font-size:12px;margin-top:6px">${t('模板變量：{input.x}、{object.locator}、{item.structured.value}；管道憑證用 ${env:變數名}。MVP 只讀不寫。')}</p>`, {
-    label: t('保存'),
-    run: async () => {
-      let body;
-      try { body = JSON.parse($('#dialog-content textarea').value); } catch (e) { throw new Error(t('JSON 格式錯誤：{message}', { message: e.message })); }
-      await save(body);
-      toast(t('已保存'));
-      render();
-    }
-  });
-}
-
-PAGES.actions = async () => {
-  const [list, pipelines] = await Promise.all([get('/api/v1/actions'), get('/api/v1/pipelines')]);
-  setActions(isOwner() ? `<button class="button primary" id="add-action">${t('新增 Action')}</button>` : '');
-  const pipelineName = a => pipelines.find(p => p.id === a.pipelineId)?.name || a.pipelineId || '—';
-  const reviewState = a => a.enabled === false ? pill(t('未啟用'), 'amber') : a.rpa ? (a.review?.readOnly ? pill(t('已審閱只讀'), 'green') : pill(t('未審閱'), 'amber')) : '';
-  const req = a => (a.rpa ? `RPA ${esc(a.rpa.sceneId)} v${esc(a.rpa.revision)}<span class="cell-sub">${a.enabled === false ? pill(t('未啟用'), 'amber') : a.review?.readOnly ? esc(t('已審閱只讀 · {by}', { by: a.review.by || '' })) : pill(t('未審閱'), 'amber')}</span>` : `${esc(a.request.method)} ${esc(a.request.path)}`);
-  const io = a => (a.rpa ? `${Object.keys(a.rpa.inputs || {}).map(tag).join(' ')}<span class="cell-sub">${esc(t('守衛 {outputs}', { outputs: (a.check?.expect || []).map(e => e.output).join(t('、')) }))}</span>` : `${(a.inputs || []).map(i => tag(i.name)).join(' ') || '—'}${a.output?.path ? `<span class="cell-sub">${esc(t('輸出 {path}', { path: a.output.path }))}</span>` : ''}`);
-  const ops = a => [
-    `<button class="text-btn action-details" data-id="${esc(a.id)}" aria-label="${esc(t('查看 {id} 詳情', { id: a.id }))}">${t('詳情')}</button>`,
-    a.kind === '取值' && !a.rpa ? `<button class="text-btn" data-op="invoke" data-id="${esc(a.id)}">${t('調用')}</button>` : '',
-    a.rpa && isOwner() ? `<button class="text-btn" data-op="previewAction" data-id="${esc(a.id)}">${t('預覽')}</button><button class="text-btn" data-op="reviewAction" data-id="${esc(a.id)}">${t('審閱')}</button>` : '',
-    a.rpa ? `<a class="text-btn" href="#executions/${esc(a.id)}">${t('記錄')}</a>` : '',
-    isOwner() && !a.builtin ? `<button class="text-btn edit-action" data-id="${esc(a.id)}">${t('編輯')}</button>` : ''
-  ].join('');
-  content().innerHTML = panel(t('Action（{n}）', { n: list.length }), table(['ID', t('名稱'), t('種類 / 狀態'), t('管道'), t('操作')], list.map(a => `<tr><td>${tag(a.id)}</td><td class="action-overview"><span class="action-name">${esc(a.name)}</span>${a.description ? `<span class="cell-sub action-summary">${esc(a.description.replace(/\s+/g, ' ').trim())}</span>` : ''}</td><td>${vpill(a.kind, a.kind === '校驗' ? 'blue' : 'green', 'act')}<span class="cell-sub">${reviewState(a)}</span></td><td class="action-pipeline">${esc(pipelineName(a))}</td><td><div class="cell-actions">${ops(a)}</div></td></tr>`), t('尚無 Action')), '', 'action-list');
-  $$('.action-details').forEach(b => (b.onclick = () => {
-    const a = list.find(x => x.id === b.dataset.id);
-    const rows = [
-      [t('名稱'), esc(a.name)],
-      [t('說明'), `<div class="action-description">${esc(a.description || '—')}</div>`],
-      [t('種類 / 狀態'), `${vpill(a.kind, a.kind === '校驗' ? 'blue' : 'green', 'act')} ${reviewState(a)}${a.check ? ` <span class="muted">${esc(a.check.mode)}</span>` : ''}`],
-      [t('管道'), esc(pipelineName(a))],
-      [t('請求 / 場景'), `<span class="mono">${req(a)}</span>`],
-      [t('輸入 / 輸出'), io(a)],
-      [t('調用權限'), esc(mapText(ROLE_TEXT, a.permission) || '—')]
-    ];
-    modal(t('{id} 詳情', { id: a.id }), `<dl class="kv">${rows.map(([label, value]) => `<dt>${label}</dt><dd>${value}</dd>`).join('')}</dl>`);
-  }));
-  $('#add-action')?.addEventListener('click', () => jsonDialog(t('新增 Action'), { ...actionTemplate(), pipelineId: pipelines[0]?.id || 'P-0001' }, body => post('/api/v1/actions', body)));
-  $$('.edit-action').forEach(b => (b.onclick = () => { const a = list.find(x => x.id === b.dataset.id); const { id, updatedAt, inputs, ...rest } = a; jsonDialog(t('編輯 {id}', { id }), a.rpa ? rest : { ...rest, inputs }, body => put(`/api/v1/actions/${id}`, body)); }));
-};
-
-PAGES.pipelines = async () => {
-  const list = await get('/api/v1/pipelines');
-  setActions(isOwner() ? `<button class="button" id="add-rpa-pipeline">${t('新增 RPA 管道')}</button><button class="button primary" id="add-pipeline">${t('新增管道')}</button>` : '');
-  const typeName = { mock: [t('示意'), 'amber'], http: ['HTTP', 'blue'], rpa: ['RPA', 'green'], docs: [t('內置'), 'gray'] };
-  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('管道屬於基礎設施，使用者通常只看到 Action。示意（mock）管道按路由返回模板結果；接入真實系統時改為 http 類型。')} ${t('RPA 管道對應瀏覽器 RPA 上的一個 API 用戶端，場景範圍與權限由 RPA 管。')}</p>${panel(t('管道（{n}）', { n: list.length }), table(['ID', t('名稱'), t('類型'), t('地址 / 路由'), t('說明'), t('操作')], list.map(p => `<tr><td>${tag(p.id)}</td><td>${esc(p.name)}</td><td>${pill(...(typeName[p.type] || [p.type]))}</td><td class="mono wrap">${esc(p.type === 'mock' ? (p.routes || []).map(r => `${r.method || 'GET'} ${r.path}`).join('\n') : p.type === 'docs' ? t('本系統文檔庫') : p.baseUrl)}${p.rpa ? `<span class="cell-sub">${esc(t('並發 {n} · 排隊上限 {sec} 秒', { n: p.rpa.maxConcurrent, sec: p.rpa.queueTimeoutSec }))}${p.rpa.target ? ` · ${esc(p.rpa.target)}` : ''}</span>` : ''}</td><td class="wrap">${esc(p.description || '')}</td><td><div class="cell-actions">${isOwner() ? `${p.type === 'rpa' ? `<a class="text-btn" href="#scenes/${esc(p.id)}">${t('場景目錄')}</a>` : ''}<button class="text-btn test-pipe" data-id="${esc(p.id)}">${t('測試')}</button>${p.builtin ? '' : `<button class="text-btn edit-pipe" data-id="${esc(p.id)}">${t('編輯')}</button>`}` : ''}</div></td></tr>`), t('尚無管道')))}`;
-  $('#add-pipeline')?.addEventListener('click', () => jsonDialog(t('新增管道'), pipelineTemplate(), body => post('/api/v1/pipelines', body)));
-  $('#add-rpa-pipeline')?.addEventListener('click', () => jsonDialog(t('新增 RPA 管道'), rpaPipelineTemplate(), body => post('/api/v1/pipelines', body)));
-  $$('.edit-pipe').forEach(b => (b.onclick = () => { const p = list.find(x => x.id === b.dataset.id); const { id, updatedAt, ...rest } = p; jsonDialog(t('編輯 {id}', { id }), rest, body => put(`/api/v1/pipelines/${id}`, body)); }));
-  $$('.test-pipe').forEach(b => (b.onclick = async () => {
-    const r = await post(`/api/v1/pipelines/${b.dataset.id}/test`);
-    if (!r.data.checks) return toast(t('{id}：{state}（{detail}）', { id: b.dataset.id, state: r.data.ok ? t('可用') : t('不可用'), detail: r.data.detail }), 5000);
-    const m = r.data.meta;
-    modal(t('測試 {id}', { id: b.dataset.id }), `<p class="notice ${r.data.ok ? '' : 'warn'}">${esc(r.data.detail)}</p>${checkList(r.data.checks)}${m ? `<dl class="kv" style="margin-top:12px"><dt>${t('API 用戶端')}</dt><dd>${esc(m.client?.name || m.client?.id || '—')}</dd><dt>${t('可用領域')}</dt><dd>${esc(m.domains ? m.domains.join(t('、')) : t('全部'))}</dd><dt>${t('排隊上限')}</dt><dd>${esc(m.limits?.queuedRuns ?? '—')}</dd><dt>${t('執行位置')}</dt><dd>${esc(m.target || '—')}</dd><dt>Worker</dt><dd>${(r.data.workers || []).map(w => `${esc(w.name || w.id)}（${esc(w.status)}）`).join(t('、')) || '—'}</dd></dl>` : ''}`);
-  }));
-};
-
-// ------------------------------------------------------------------ RPA：場景目錄、草稿、審閱、執行記錄
-const rpaPipelineTemplate = () => ({ name: t('RPA（生產）'), type: 'rpa', baseUrl: 'http://rpa.internal:8081/agent-api/v1', headers: { Authorization: 'Bearer ${env:RPA_KB_TOKEN}' }, timeoutMs: 10000, rpa: { portalUrl: 'http://rpa.internal:8080', target: null, workerId: null, pollIntervalMs: 3000, maxPollIntervalMs: 15000, queueTimeoutSec: 300, deadlineSec: null, maxConcurrent: 2 }, description: t('知識庫專用的 API 用戶端：scenes:read、runs:execute、runs:read') });
-const CHECK_COLOR = { ok: 'green', warn: 'amber', error: 'red' };
-const CHECK_TEXT = { ok: tk('通過'), warn: tk('注意'), error: tk('不符') };
-const checkList = checks => `<ul class="timeline">${checks.map(c => `<li>${pill(c.rule ? `${c.rule} ${t(CHECK_TEXT[c.level])}` : t(CHECK_TEXT[c.level]), CHECK_COLOR[c.level])} ${esc(c.text)}</li>`).join('')}</ul>`;
+// ------------------------------------------------------------------ RPA：預覽、試運行與執行記錄（Action、管道、場景目錄與審閱在 power.js）
 const runLink = r => (r?.runId ? (r.portalUrl ? `<a href="${esc(r.portalUrl)}" target="_blank" rel="noopener" class="mono">${esc(r.runId)}</a>` : `<span class="mono">${esc(r.runId)}</span>`) : '—');
 const evidenceSummary = r => [...Object.entries(r.outputs || {}).map(([k, v]) => `${esc(k)} = ${esc(typeof v === 'string' ? v : JSON.stringify(v))}`), ...Object.entries(r.digests || {}).map(([k, d]) => esc(t('{name}：{n} 字元，sha256 {hash}…', { name: k, n: d.length, hash: String(d.sha256).slice(0, 12) })))].join(t('；'));
 const EXEC_STATE = { accepted: [tk('已受理'), 'blue'], submitted: [tk('排隊中'), 'blue'], running: [tk('執行中'), 'blue'], needs_login: [tk('需要登入'), 'amber'], rejected: [tk('已拒絕'), 'red'], expired: [tk('已逾時'), 'amber'], done: [tk('已完成'), 'green'] };
@@ -827,15 +760,6 @@ async function watchExecution(id, title = t('執行 {id}', { id })) {
   render();
 }
 
-function contractHtml(c) {
-  if (!c) return '';
-  const ins = Object.entries(c.inputs || {}).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td>${esc(v.type)}</td><td class="wrap">${esc(v.description || '')}${v.enum ? `<span class="cell-sub">${esc(t('可選 {values}', { values: v.enum.join(' / ') }))}</span>` : ''}${v.pattern ? `<span class="cell-sub mono">${esc(v.pattern)}</span>` : ''}${v.default !== undefined ? `<span class="cell-sub">${esc(t('預設 {value}', { value: v.default }))}</span>` : ''}</td></tr>`);
-  const outs = Object.entries(c.outputs || {}).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td>${esc(v.type)}</td><td class="wrap">${esc(v.description || '')}</td></tr>`);
-  return `<dl class="kv" style="margin-top:12px"><dt>${t('場景')}</dt><dd>${esc(c.name || c.id || '')}<span class="cell-sub">${esc(c.description || '')}</span></dd><dt>${t('登入角色')}</dt><dd>${esc(c.loginRole || t('不需要'))}</dd><dt>${t('期限')}</dt><dd>${c.deadlineMs ? esc(t('{n} 秒', { n: Math.round(c.deadlineMs / 1000) })) : t('未宣告')}</dd><dt>${t('獨立斷言')}</dt><dd>${esc(t('{n} 條', { n: c.verifyCount }))}</dd></dl><h4 style="margin:12px 0 6px">${t('入參')}</h4>${table([t('名稱'), t('型別'), t('說明')], ins, t('沒有入參'))}<h4 style="margin:12px 0 6px">${t('出參')}</h4>${table([t('名稱'), t('型別'), t('說明')], outs, t('沒有出參'))}`;
-}
-
-const readOnlyBox = n => `<label class="check" style="margin-top:12px"><input type="checkbox" name="readOnly" value="1"> ${esc(t('我已審閱 v{n}：只讀，沒有下單、審批、修改數據等業務副作用', { n }))}</label>`;
-
 Object.assign(OPS, {
   showExecution: id => watchExecution(id),
   async refreshExecution(id) {
@@ -862,62 +786,7 @@ Object.assign(OPS, {
       } catch (err) { showError(err, $('#dialog-content')); }
     };
   },
-  async reviewAction(id) {
-    const a = (await get('/api/v1/actions')).find(x => x.id === id);
-    const sc = await get(`/api/v1/pipelines/${a.pipelineId}/scenes/${encodeURIComponent(a.rpa.sceneId)}`);
-    const same = sc.revision?.number === a.rpa.revision && sc.revision?.contentHash === a.rpa.contentHash;
-    const next = sc.revision?.number ?? '?';
-    const note = same ? t('場景 {scene} 的發布版本仍是審閱過的 v{n}，不需要重新審閱。', { scene: a.rpa.sceneId, n: a.rpa.revision }) : t('場景 {scene} 已發布 v{next}，Action 審閱的是 v{n}。確認新版本只讀後，Action 會鎖到新版本。', { scene: a.rpa.sceneId, next, n: a.rpa.revision });
-    modal(t('審閱 {id}', { id }), `<p class="notice ${same ? '' : 'warn'}">${esc(note)}</p>${checkList(sc.conformance)}${contractHtml(sc.contract)}${same ? '' : readOnlyBox(next)}`, same ? null : {
-      label: t('鎖到新版本'),
-      run: async () => {
-        if (!$('#dialog-content [name=readOnly]').checked) throw new Error(t('請先勾選已審閱、確認只讀'));
-        await post(`/api/v1/actions/${id}/review`, { readOnly: true });
-        toast(t('{id} 已鎖到 v{n}', { id, n: next }));
-        render();
-      }
-    });
-  },
-  async sceneDetail(sceneId, data) {
-    const kinds = schema?.objectCategories?.數字?.kinds || ['數據表'];
-    const kind = kinds.includes('數據表') ? '數據表' : kinds[0];
-    const sc = await get(`/api/v1/pipelines/${data.pipeline}/scenes/${encodeURIComponent(sceneId)}?${qs({ objectKind: kind })}`);
-    if (!sc.draft) return modal(t('場景 {id}', { id: sceneId }), checkList(sc.conformance));
-    const blocked = sc.conformance.some(c => c.level === 'error');
-    modal(t('場景 {id} v{n}', { id: sceneId, n: sc.revision.number }), `${checkList(sc.conformance)}${contractHtml(sc.contract)}${sc.actions.length ? `<p class="notice">${esc(t('已登記：{list}', { list: sc.actions.map(x => `${x.id} ${x.name}（v${x.rpa.revision}）`).join(t('、')) }))}</p>` : ''}
-      <h4 style="margin:16px 0 8px">${t('從場景生成校驗 Action')}</h4>
-      <div class="field-pair">${field(t('適用的客體種類'), select('objectKind', kinds.map(k => [k, tv(k)]), kind))}${field(t('定位示例'), input('example', '', `placeholder="${esc(t('例如 {example}', { example: 'adb_wdk_scm_dpartner.replenish_order' }))}"`))}</div>
-      ${field(t('Action 定義（可修改：rpa.inputs 是入參映射，check.expect 是守衛）'), textarea('json', JSON.stringify(sc.draft, null, 2), 'class="code" spellcheck="false" rows="14"'))}
-      ${readOnlyBox(sc.revision.number)}`, blocked ? null : {
-      label: t('保存 Action'),
-      run: async () => {
-        const d = formData($('#dialog-content'));
-        let body;
-        try { body = JSON.parse(d.json); } catch (e) { throw new Error(t('JSON 格式錯誤：{message}', { message: e.message })); }
-        body.objectKinds = [d.objectKind];
-        if (body.locator) body.locator.example = d.example || null;
-        body.review = { readOnly: $('#dialog-content [name=readOnly]').checked };
-        if (!body.review.readOnly) throw new Error(t('啟用前請勾選已審閱、確認只讀；若只想先保存，請把 enabled 改為 false'));
-        const r = await post('/api/v1/actions', body);
-        toast(t('已保存 {id}：到客體頁把它掛到「可用 Action」，就能在綁定上發起校驗', { id: r.data.id }), 6000);
-        render();
-      }
-    });
-  }
 });
-
-const ROLE_STATUS = { logged_in: tk('已登入'), needs_login: tk('需要登入'), none: tk('從未登入'), unknown: tk('狀態未知') };
-
-PAGES.scenes = async ({ param }) => {
-  const pipe = (await get('/api/v1/pipelines')).find(p => p.id === param);
-  if (!pipe) throw new Error(t('找不到管道 {id}', { id: param }));
-  setHeading(t('場景目錄 · {name}', { name: pipe.name }), t('已發布、未歸檔的 RPA 場景。打開場景查看契約、按可註冊規範檢查，並生成校驗 Action 草稿。'), `${t('動力層')} › ${t('nav|管道')} › ${pipe.id} › ${t('場景目錄')}`);
-  setActions(`<a class="button" href="#pipelines">${t('返回管道')}</a>`);
-  const r = await api('GET', `/api/v1/pipelines/${encodeURIComponent(param)}/scenes`);
-  const roles = r.roles;
-  const roleLine = roles ? `<p class="notice" style="margin-bottom:12px">${t('登入角色：')}${roles.map(x => `${esc(x.name || x.id)} ${pill(mapText(ROLE_STATUS, x.status), x.status === 'logged_in' ? 'green' : 'amber')}`).join(' ') || t('這個 API 用戶端沒有綁定任何登入角色')}</p>` : '';
-  content().innerHTML = `${roleLine}${panel(t('場景（{n}）', { n: r.data.length }), table([t('場景'), t('名稱'), t('領域'), t('發布版本'), t('已登記的 Action'), t('操作')], r.data.map(sc => `<tr><td class="mono">${esc(sc.id)}</td><td class="wrap">${esc(sc.name)}<span class="cell-sub">${esc(sc.description || '')}</span></td><td>${esc(sc.domainId || '—')}</td><td>v${esc(sc.publishedRevision)}</td><td>${sc.actions.map(a => `${tag(a.id)}${a.needsReview ? ` ${pill(t('版本待審（v{n}）', { n: a.revision }), 'amber')}` : ''}`).join(' ') || '—'}</td><td><button class="text-btn" data-op="sceneDetail" data-id="${esc(sc.id)}" data-pipeline="${esc(pipe.id)}">${t('查看與註冊')}</button></td></tr>`), t('沒有可註冊的場景（需要已發布、未歸檔）')))}`;
-};
 
 PAGES.executions = async ({ param }) => {
   setActions('');
