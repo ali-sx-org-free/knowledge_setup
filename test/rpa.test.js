@@ -376,3 +376,60 @@ test('執行記錄的保留期：過期與超量的終態記錄被清理，未�
   assert.deepEqual([...svc.records.keys()].sort(), ['EX-3-c', 'EX-4-d']);
   await svc.stop();
 });
+
+test('批量審閱：版本狀態、審閱計劃（差異與映射檢查）、一次提交採用整組；對不上的要先修改', async () => {
+  rpa.m.scene.publishedRevision = 3; // 前面的測試已把 Action 審閱到 v3
+  const action = (await t.admin('GET', '/api/v1/actions')).body.data.find(a => a.id === actionId);
+  const { id, updatedAt, review, ...rest } = action;
+  const draft = await t.admin('POST', '/api/v1/actions', { ...rest, name: '第二張表（草稿）', enabled: false, review: { readOnly: false } });
+  assert.equal(draft.status, 201, JSON.stringify(draft.body));
+  const draftId = draft.body.data.id;
+
+  const status = async () => Object.fromEntries((await t.admin('GET', '/api/v1/actions/status')).body.data.map(s => [s.id, s.state]));
+  assert.deepEqual(await status(), { [actionId]: 'current', [draftId]: 'draft' });
+  const contributor = await t.keyFor('agent', 'contributor', 'RPA 審閱測試'); // 前面的測試重啟過服務
+  assert.equal((await contributor('GET', '/api/v1/actions/status')).status, 403, '版本狀態只給負責人');
+
+  // v4：契約沒變（步驟改了）→ 可以直接採用；草稿一起確認並啟用
+  rpa.m.revisions[4] = { sceneId: SCENE, number: 4, contentHash: 'hash-v4', status: 'published', files: { 'scenario.yaml': SCENARIO } };
+  rpa.m.scene.publishedRevision = 4;
+  assert.deepEqual(await status(), { [actionId]: 'outdated', [draftId]: 'draft' });
+  const scenes = (await t.admin('GET', `/api/v1/pipelines/${pipelineId}/scenes`)).body.data[0];
+  assert.deepEqual(scenes.actions.map(a => a.state).sort(), ['draft', 'outdated']);
+  const plan = (await t.admin('POST', '/api/v1/actions/review-plan', { ids: [actionId, draftId, 'ACT-9999'] })).body.data;
+  assert.equal(plan.groups.length, 1, '同一個場景一組');
+  const g = plan.groups[0];
+  assert.equal(g.to, 4);
+  assert.deepEqual(g.changes.map(c => [c.from, c.diff.same]), [[3, true]]);
+  assert.ok(g.actions.every(a => !a.blocked && a.problems.length === 0), JSON.stringify(g.actions));
+  assert.deepEqual(plan.skipped.map(s => s.code), ['not_found']);
+  assert.equal((await t.admin('POST', '/api/v1/actions/review', { ids: [actionId] })).body.error.code, 'review_required');
+  const before = execFileSync('git', ['-C', t.srv.ctx.store.repo.dir, 'rev-list', '--count', 'HEAD']).toString().trim();
+  const done = await t.admin('POST', '/api/v1/actions/review', { ids: [actionId, draftId], readOnly: true });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(done.body.data.updated.map(u => [u.id, u.from, u.to]).sort(), [[actionId, 3, 4], [draftId, 3, 4]].sort());
+  const after = execFileSync('git', ['-C', t.srv.ctx.store.repo.dir, 'rev-list', '--count', 'HEAD']).toString().trim();
+  assert.equal(Number(after) - Number(before), 1, '整批一次 Git 提交');
+  const saved = Object.fromEntries((await t.admin('GET', '/api/v1/actions')).body.data.map(a => [a.id, a]));
+  assert.deepEqual([saved[draftId].enabled, saved[draftId].review.readOnly, saved[draftId].rpa.contentHash], [true, true, 'hash-v4'], '草稿確認只讀後啟用');
+  assert.deepEqual(await status(), { [actionId]: 'current', [draftId]: 'current' });
+  const again = await t.admin('POST', '/api/v1/actions/review', { ids: [actionId], readOnly: true });
+  assert.deepEqual([again.body.data.updated.length, again.body.data.skipped[0].code], [0, 'already_current']);
+
+  // v5：出參改名、新增沒有預設值的入參 → 守衛永遠不通過、RPA 會拒收：要先修改，不能直接採用
+  const v5 = SCENARIO.replace('createTableSql: { type: string }', 'createTable: { type: string }').replace('  tableName:\n    type: string\n    pattern', '  databaseType:\n    type: string\n  tableName:\n    type: string\n    pattern');
+  rpa.m.revisions[5] = { sceneId: SCENE, number: 5, contentHash: 'hash-v5', status: 'published', files: { 'scenario.yaml': v5 } };
+  rpa.m.scene.publishedRevision = 5;
+  const p5 = (await t.admin('POST', '/api/v1/actions/review-plan', { ids: [actionId] })).body.data.groups[0];
+  const diff = p5.changes[0].diff;
+  assert.deepEqual([diff.same, diff.inputs.added.map(x => x.name), diff.outputs.added.map(x => x.name), diff.outputs.removed.map(x => x.name)], [false, ['databaseType'], ['createTable'], ['createTableSql']]);
+  const a5 = p5.actions[0];
+  assert.equal(a5.blocked, true);
+  assert.deepEqual(a5.problems.filter(p => p.level === 'error').map(p => p.code).sort(), ['guard_output_removed', 'input_unmapped']);
+  const blocked = await t.admin('POST', '/api/v1/actions/review', { ids: [actionId], readOnly: true });
+  assert.deepEqual([blocked.body.data.updated.length, blocked.body.data.skipped[0].code], [0, 'review_blocked']);
+  const single = await t.admin('POST', `/api/v1/actions/${actionId}/review`, { readOnly: true });
+  assert.deepEqual([single.status, single.body.error.code], [422, 'review_blocked']);
+  assert.ok(single.body.error.problems.some(p => p.code === 'guard_output_removed'));
+  assert.equal(saved[actionId].rpa.revision, 4, '沒有採用時保持原版本');
+});

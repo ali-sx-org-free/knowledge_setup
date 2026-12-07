@@ -12,6 +12,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node scripts/seed.js",
+    "demo:rpa": "node scripts/rpa-demo.js",
     "ssh-key": "node scripts/ssh-key.js",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
     "i18n:check": "node scripts/i18n-check.js",
