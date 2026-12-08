@@ -106,10 +106,19 @@ export const ID_PREFIX = {
 };
 
 // API 金鑰的附加權限（scopes）：角色之外、由管理員逐把金鑰授予的單項能力。值是 API 的值，不翻譯。
-//   assertions:confirm  確認斷言 L1 → L0（只限斷言，必須附審閱版本；見 docs/api/assertion-confirm.md）
+// 三項確認權限按條目種類分開授予，規則相同（必須附審閱版本、受指定負責人限制；見 docs/api/assertion-confirm.md）：
+//   assertions:confirm  確認斷言 L1 / L2 → L0
+//   relations:confirm   確認關係 L1 / L2 → L0
+//   bindings:confirm    確認客體綁定 L1 / L2 → L0
 export const SCOPE_CONFIRM_ASSERTIONS = 'assertions:confirm';
-export const API_KEY_SCOPES = [SCOPE_CONFIRM_ASSERTIONS];
+export const SCOPE_CONFIRM_RELATIONS = 'relations:confirm';
+export const SCOPE_CONFIRM_BINDINGS = 'bindings:confirm';
+/** 條目種類 → 確認它需要的權限。 */
+export const CONFIRM_SCOPES = { assertion: SCOPE_CONFIRM_ASSERTIONS, relation: SCOPE_CONFIRM_RELATIONS, binding: SCOPE_CONFIRM_BINDINGS };
+export const API_KEY_SCOPES = [SCOPE_CONFIRM_ASSERTIONS, SCOPE_CONFIRM_RELATIONS, SCOPE_CONFIRM_BINDINGS];
 export const hasScope = (principal, scope) => Array.isArray(principal?.scopes) && principal.scopes.includes(scope);
+/** 金鑰持有的確認權限（按 API_KEY_SCOPES 的順序）。 */
+export const confirmScopesOf = principal => Object.values(CONFIRM_SCOPES).filter(s => hasScope(principal, s));
 
 // 文檔庫（見 docs/design/document-library.md）：狀態、修訂狀態、模板類別、欄位類型。枚舉值是 API 的值，保持繁體原文。
 export const DOC_STATUS = ['草稿', '待審', '已發布', '已廢止'];

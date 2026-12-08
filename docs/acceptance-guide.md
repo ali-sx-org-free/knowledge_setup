@@ -36,7 +36,7 @@
 - [L. 文檔庫](#l-文檔庫)
 - [M. 文檔庫第二期](#m-文檔庫第二期)
 - [N. 主體管理](#n-主體管理)
-- [O. 授權金鑰確認斷言](#o-授權金鑰確認斷言)
+- [O. 授權金鑰確認為 L0](#o-授權金鑰確認為-l0)
 - [P. 確認提效與主體續期](#p-確認提效與主體續期)
 - [Q. 動力層：Action 審閱與場景目錄](#q-動力層action-審閱與場景目錄)
 - [驗收記錄表](#驗收記錄表)
@@ -85,14 +85,14 @@ npm test
 **預期**：最後幾行為
 
 ```
-# tests 128
-# pass 128
+# tests 138
+# pass 138
 # fail 0
 ```
 
-其中 SSH 部署金鑰相關的 3 項需要本機有 OpenSSH（端到端一項還需要 `sshd`），沒有時會自動跳過（例如顯示為 `# skipped 3`，`# pass 125`）。
+其中 SSH 部署金鑰相關的 3 項需要本機有 OpenSSH（端到端一項還需要 `sshd`），沒有時會自動跳過（例如顯示為 `# skipped 3`，`# pass 135`）。
 
-這些測試覆蓋模型規則（寫入上限、晉升與降級、衝突、反饋、擁有關係唯一）、端到端流程（教程 API、權限、批量提交、6 個問答示例、Action 校驗、OpenRouter 模擬、Git 遠端推送與回拉、後台登入）、多語言（字典完整、錯誤與教程按語言返回、倉庫內容保持繁體）和文檔庫（生命週期與權限、修訂與降級、草稿衝突、文件夾與標籤、體檢、接管與廢止、Git 直接修改、段級搜索、Markdown 渲染安全），文檔庫第二期（Word 與 PDF 轉換、手冊、四眼審閱、內置校驗 Action、按章節預選、提取斷言、問答引用文檔、全局搜索、壓縮包導出、AI 起草），以及主體管理（多值篩選與排除、聯動計數、分頁、批量整理的權限與撤銷、批量校驗與確認、導入查重、批量關係、標籤共用、我的視圖，和 5000 個主體時的查詢耗時），以及授權金鑰確認斷言（`assertions:confirm` 的權限、審閱版本、越權與整批回滾、審計記錄），以及主體續期（計畫、按種類與到期天數篩選、整批回滾、授權金鑰只限斷言、內容為空的斷言不能確認或續期），以及動力層的 RPA 接入與批量審閱（版本狀態、契約差異、映射檢查、一次提交採用、對不上的要先修改）。自動化測試通過後，下面的手動驗收主要確認「你親眼看到的」與設計一致。
+這些測試覆蓋模型規則（寫入上限、晉升與降級、衝突、反饋、擁有關係唯一）、端到端流程（教程 API、權限、批量提交、6 個問答示例、Action 校驗、OpenRouter 模擬、Git 遠端推送與回拉、後台登入）、多語言（字典完整、錯誤與教程按語言返回、倉庫內容保持繁體）和文檔庫（生命週期與權限、修訂與降級、草稿衝突、文件夾與標籤、體檢、接管與廢止、Git 直接修改、段級搜索、Markdown 渲染安全），文檔庫第二期（Word 與 PDF 轉換、手冊、四眼審閱、內置校驗 Action、按章節預選、提取斷言、問答引用文檔、全局搜索、壓縮包導出、AI 起草），以及主體管理（多值篩選與排除、聯動計數、分頁、批量整理的權限與撤銷、批量校驗與確認、導入查重、批量關係、標籤共用、我的視圖，和 5000 個主體時的查詢耗時），以及授權金鑰確認為 L0（`assertions:confirm`、`relations:confirm`、`bindings:confirm` 按種類的權限、審閱版本、越權與整批回滾、指定負責人、「擁有」唯一、客體下線、審計記錄），以及主體續期（計畫、按種類與到期天數篩選、整批回滾、授權金鑰只限有權限的種類、內容為空的斷言不能確認或續期），以及動力層的 RPA 接入與批量審閱（版本狀態、契約差異、映射檢查、一次提交採用、對不上的要先修改）。自動化測試通過後，下面的手動驗收主要確認「你親眼看到的」與設計一致。
 
 ---
 
@@ -421,7 +421,7 @@ api $OWN POST /api/v1/items/A-0011/confirm '{"note":"驗收確認"}'
 1. HTTP 201，沒有證據，`validity.level` 為 `L2`。
 2. HTTP **409**，`missing_evidence`：「晉升 L0 需要客體證據或明確來源：確認時在 evidence 中附 objectIds 或 sourceRef，或先補充證據」（L2 可以直接確認為 L0，但 L0 必須有證據）。
 3. HTTP 200，`level` 為 `L1`。
-4. HTTP **403**：「此操作需要 owner 權限，或金鑰權限 assertions:confirm（只能確認斷言）」。
+4. HTTP **403**：「此操作需要 owner 權限，或金鑰權限 assertions:confirm / relations:confirm / bindings:confirm（每項只能確認對應種類的條目）」。
 5. HTTP 200，`level` 為 `L0`，`expiresAt` 約為 180 天後（定義類斷言的有效期初值）。
 
 ### F2 使用反饋：L0 → L1 並排入重驗
@@ -1414,19 +1414,21 @@ api $CONT POST /api/v1/subjects/batch/undo '{"commit":"<上一步返回的 commi
 
 ---
 
-## O. 授權金鑰確認斷言
+## O. 授權金鑰確認為 L0
 
-讓智能體在用戶明確同意後，把已審閱的 L1 斷言確認為 L0。設計與完整錯誤碼見 [docs/api/assertion-confirm.md](api/assertion-confirm.md)。本節建立的主體、斷言都是虛構的驗收資料。沿用 C1 的 `api` 函數和金鑰。
+讓智能體在用戶明確同意後，把已審閱的 L1、L2 條目確認為 L0。權限按種類分開授予：`assertions:confirm` 斷言（O1–O4）、`relations:confirm` 關係、`bindings:confirm` 客體綁定（O5），規則相同。設計與完整錯誤碼見 [docs/api/assertion-confirm.md](api/assertion-confirm.md)。本節建立的主體、斷言都是虛構的驗收資料。沿用 C1 的 `api` 函數和金鑰。
 
 ### O1 授予權限
 
-進入 **接入 › API 金鑰**，點 **發放金鑰**：名稱「審核助手」、類型「智能體」、角色「貢獻者」，勾選 **附加權限：允許確認斷言為 L0（assertions:confirm）**，發放後保存金鑰：
+進入 **接入 › API 金鑰**，點 **發放金鑰**：名稱「審核助手」、類型「智能體」、角色「貢獻者」，在 **附加權限：允許確認為 L0** 中只勾選 **斷言（assertions:confirm）**，發放後保存金鑰：
 
 ```bash
 export CONF='kk_…審核助手的金鑰…'
 ```
 
-**預期**：列表的「附加權限」欄顯示 `assertions:confirm` 和授予時間，類型、角色仍是「智能體」「貢獻者」。「冷啟動智能體」那一行的操作欄有 **授予確認權限**；「問答智能體」（消費者）、「庫存域架構師」（人）和管道金鑰沒有這個按鈕。發放對話框裡把類型改成「人」或角色改成「消費者」，勾選框隨即隱藏。
+**預期**：列表的「附加權限」欄顯示 `assertions:confirm` 和授予時間，類型、角色仍是「智能體」「貢獻者」。「冷啟動智能體」和「審核助手」那兩行的操作欄有 **確認權限**；「問答智能體」（消費者）、「庫存域架構師」（人）和管道金鑰沒有這個按鈕。發放對話框裡把類型改成「人」或角色改成「消費者」，三個勾選框隨即隱藏。
+
+![API 金鑰：附加權限欄與「確認權限」按鈕](images/acceptance/68-keys-confirm-scopes.png)
 
 ### O2 確認成功
 
@@ -1460,7 +1462,7 @@ api $CONT POST /api/v1/assertions/confirm-batch '{"items":[{"id":"<A1>","version
 | 新建一條斷言，記下版本後用 `$CONT` PATCH 改它的 `content`，再用舊版本確認 | HTTP 409，`stale_assertion`（重新讀取、重新審閱） |
 | `POST /api/v1/items/<A>/confirm` 不帶 `version` | HTTP 400，`version_required` |
 | 新建一條不帶 `evidence` 的斷言（L2），帶版本確認、不附 `evidence` | HTTP 409，`missing_evidence` |
-| 確認一個綁定（`B-…`）或關係（`R-…`），例如示例資料的 B-0001 | HTTP 403，`scope_mismatch` |
+| 確認一個綁定（`B-…`）或關係（`R-…`），例如示例資料的 B-0001 | HTTP 403，`scope_mismatch`（這把金鑰只有 `assertions:confirm`；訊息寫明要授予 `bindings:confirm` 或 `relations:confirm`） |
 | 一條 L1 斷言 + 一條已是 L0 的斷言放在同一批 | HTTP 409，L1 那條仍是 L1（不會部分成功） |
 | `POST /api/v1/items/<A>/invalidate` | HTTP 403（其他負責人操作不受這項權限影響） |
 
@@ -1474,7 +1476,46 @@ api $CONF POST /api/v1/assertions/confirm-batch '{"items":[{"id":"<L2 的 ID>","
 
 ### O4 收回權限
 
-回到 **接入 › API 金鑰**，在審核助手那一行點 **收回確認權限** 並確認。**預期**：「附加權限」欄變成「—」；再用 `$CONF` 確認任意 L1 斷言返回 HTTP 403。用管理員密碼登入的後台確認斷言不受影響（第 F 節的流程照舊）。
+回到 **接入 › API 金鑰**，在審核助手那一行點 **確認權限**，取消勾選 **斷言** 後保存。**預期**：「附加權限」欄變成「—」；再用 `$CONF` 確認任意 L1 斷言返回 HTTP 403。用管理員密碼登入的後台確認斷言不受影響（第 F 節的流程照舊）。
+
+### O5 確認關係與客體綁定
+
+關係和客體綁定的確認權限與斷言分開授予，規則相同。回到 **接入 › API 金鑰**，在審核助手那一行點 **確認權限**，勾選 **關係（relations:confirm）** 和 **客體綁定（bindings:confirm）**（做過 O4 時把 **斷言** 也勾回來），點 **保存**。
+
+![確認權限：按種類勾選](images/acceptance/69-confirm-scopes-dialog.png)
+
+**預期**：「附加權限」欄顯示勾選的權限。另外發放一把只勾 **關係** 的金鑰「關係助手」，保存為 `$RELK`。
+
+先用冷啟動智能體在 O2 的主體上建一條附來源的關係和一個綁定（都是 L1），再用審核助手列出可確認的條目：
+
+```bash
+api $CONT POST /api/v1/subjects '{"name":"驗收：授權確認上位規則","type":"規則","domain":"INV"}'
+export PID='<上一步返回的 data.id>'
+api $CONT POST /api/v1/relations "{\"from\":\"$SID\",\"type\":\"是一種\",\"to\":\"$PID\",\"evidence\":{\"sourceRef\":\"fictional://acceptance/O5\"}}"
+api $CONT POST /api/v1/objects '{"name":"驗收：授權確認口徑文檔","category":"制度","kind":"SOP","locator":"fictional://acceptance/O5-doc"}'
+export OID='<上一步返回的 data.id>'
+api $CONT POST /api/v1/subjects/$SID/bindings "{\"objectId\":\"$OID\"}"
+api $CONF POST /api/v1/items/confirmable "{\"subjectIds\":[\"$SID\"]}"
+```
+
+**預期**：最後一步列出新的關係（`R-…`）和綁定（`B-…`），都是 L1、`"canConfirm":true`，每條帶 `version`。用 `$RELK` 再列一次：關係 `canConfirm` 為 true，綁定和斷言為 false，原因寫「這把金鑰只能確認關係（relations:confirm）；… 需要負責人確認，或請管理員授予 …」。
+
+記下兩條的 `id` 和 `version`，一次確認：
+
+```bash
+api $CONF POST /api/v1/items/confirm-batch '{"items":[{"id":"<R>","version":"<VR>"},{"id":"<B>","version":"<VB>"}],"note":"用戶已確認關係與綁定"}'
+```
+
+**預期**：HTTP 200；兩條都是 `"level":"L0"`、`"method":"delegated"`、`verifiedBy` 是審核助手的金鑰 ID。在後台打開關係：層級歷史最上面一條是「L1 → L0 授權確認（API 金鑰 relations:confirm）」，下面一行有金鑰 ID、`relations:confirm`、審閱版本和說明；綁定那條是「授權確認（API 金鑰 bindings:confirm）」。**總覽 › 變更記錄** 最新一條是「[批量] 確認為 L0：2 條（綁定 1、關係 1，涉及 1 個主體）（授權金鑰 審核助手（agent-…，relations:confirm、bindings:confirm））」。
+
+| 操作 | 預期 |
+| --- | --- |
+| 用 `$RELK` 確認一個綁定（例如再建一個 L1 綁定） | HTTP 403，`scope_mismatch`，訊息寫明要授予 `bindings:confirm`；層級不變 |
+| 用 `$RELK` 確認一條 L1 關係，不帶 `version` | HTTP 400，`version_required` |
+| 用 `$CONT` 建一個系統主體，加一條附來源的「擁有」關係指向可售庫存 S-INV-0012，再用 `$RELK` 確認（只做過 B1 時 R-0004「庫存中心 擁有 可售庫存」已是 L0） | HTTP 409，`single_owner`；新關係仍是 L1 |
+| 一條沒有證據的 L2 關係，帶版本確認、在該條附 `"evidence":{"sourceRef":"…"}` | HTTP 200；層級歷史先「L2 → L1 補充客體證據」，再「L1 → L0 授權確認（API 金鑰 relations:confirm）」 |
+| 審閱後用 `$CONT` PATCH 綁定客體的 `locator`，再用舊版本確認這個綁定 | HTTP 409，`stale_item`（綁定被標記待重驗，重新讀取、請用戶核對新定位後再確認） |
+| 用 `$RELK` 調用 `POST /api/v1/subjects/renew`，`dryRun` 後在 `items` 中只指定 L0 關係 | HTTP 200，`method` 為 `delegated`；`dryRun` 中斷言、綁定是 `"canRenew":false` |
 
 ---
 
@@ -1649,7 +1690,7 @@ npm run demo:rpa
 
 | 編號 | 驗收項 | 預期結果 | 結果 |
 | --- | --- | --- | --- |
-| 1 | 自動化測試 | 全部通過（128 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
+| 1 | 自動化測試 | 全部通過（138 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
 | A1 | 啟動服務 | 打印服務地址、知識倉庫、教程地址 | ☐ |
 | A2 | 登入保護 | 錯誤密碼被拒，正確密碼進入後台 | ☐ |
 | B1 | 載入示例資料 | 26 個主體；重複載入被拒 | ☐ |
@@ -1720,10 +1761,11 @@ npm run demo:rpa
 | N10 | 標籤共用 | 標籤頁有主體數；重命名與合併同時改寫主體 | ☐ |
 | N11 | 窄屏 | 圖標欄、預覽抽屜、篩選抽屜、手機點行打開 | ☐ |
 | N12 | 主體管理 API | page.total、聯動計數、dryRun 計畫、提交與撤銷、重複撤銷 409、消費者 403 | ☐ |
-| O1 | 授予權限 | 發放時勾選或在列表中授予；附加權限欄顯示 assertions:confirm | ☐ |
+| O1 | 授予權限 | 發放時按種類勾選，或在列表中點「確認權限」；附加權限欄顯示 assertions:confirm | ☐ |
 | O2 | 授權確認成功 | 無權限 403；授權金鑰 200、method delegated；層級歷史與提交記錄是金鑰身份 | ☐ |
 | O3 | 拒絕的情況與 L2 | 已確認、版本過期、缺版本、沒有證據、綁定或關係、混合批量、判定失效都被拒，層級不變；L2 附來源後一步到 L0 | ☐ |
 | O4 | 收回權限 | 收回後 403；負責人後台確認照舊 | ☐ |
+| O5 | 確認關係與客體綁定 | 按種類勾選授予；一批確認關係和綁定，審計記 relations:confirm、bindings:confirm；只有關係權限時綁定 403；擁有唯一 409；舊版本 409 | ☐ |
 | P1 | 確認對話框快選 | 按種類只選、反選、全選聯動計數；Shift 連續勾選；內容為空的斷言不能勾選並寫明原因 | ☐ |
 | P2 | 主體續期 API | dryRun 只看計畫；續期 6 條一次提交；按種類篩選；舊版本 409、L1 409；授權金鑰必須逐條附版本 | ☐ |
 | Q1 | Action 列表 | 「17 個 Action 等你審閱」；全部 / 待審閱 / 最新 / 其他管道計數；版本寫成 `v3 → v6`；勾選後浮出「審閱所選」 | ☐ |

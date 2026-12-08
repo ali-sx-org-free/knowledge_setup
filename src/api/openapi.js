@@ -2,9 +2,9 @@
 import { tr, tk, currentLocale } from '../i18n/index.js';
 import { VERSION } from '../version.js';
 
-const E = (method, path, summary, role, { body, query, tag, scope } = {}) => ({ method, path, summary, role, body, query, tag, scope });
-// 確認端點：負責人，或持此附加權限的 API 金鑰（只能確認斷言，必須附 reviewVersion）
-const CONFIRM_SCOPE = 'assertions:confirm';
+const E = (method, path, summary, role, { body, query, tag, scopes } = {}) => ({ method, path, summary, role, body, query, tag, scopes });
+// 確認端點：負責人，或持附加權限的 API 金鑰（按種類：斷言、關係、客體綁定各一項；必須附 reviewVersion）
+const CONFIRM_SCOPES = ['assertions:confirm', 'relations:confirm', 'bindings:confirm'];
 
 const ENDPOINTS = [
   E('get', '/prompt', tk('拉取智能體教程（Markdown）；?role=producer|consumer&format=json'), 'public', { tag: tk('教程'), query: ['role', 'format'] }),
@@ -21,7 +21,7 @@ const ENDPOINTS = [
   E('get', '/graph', tk('圖譜子圖'), 'consumer', { tag: tk('消費'), query: ['focus', 'depth', 'domain', 'types', 'relationTypes', 'levels', 'aliases', 'e1'] }),
   E('get', '/objects', tk('客體列表'), 'consumer', { tag: tk('消費'), query: ['category', 'status', 'q'] }),
   E('get', '/assertions', tk('斷言列表（含 reviewVersion）'), 'consumer', { tag: tk('消費'), query: ['level', 'type', 'subjectId', 'q', 'pending'] }),
-  E('post', '/assertions/confirm-batch', tk('批量確認所選 L1 / L2 斷言為 L0：每條附審閱版本，沒有證據時附 evidence，任何一條不符整批拒絕；note 只寫入審計'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { items: '[{id,version:reviewVersion,evidence?:{objectIds,sourceRef}}]', note: 'string' } }),
+  E('post', '/assertions/confirm-batch', tk('批量確認所選 L1 / L2 斷言為 L0：每條附審閱版本，沒有證據時附 evidence，任何一條不符整批拒絕；note 只寫入審計'), 'owner', { tag: tk('負責人'), scopes: ['assertions:confirm'], body: { items: '[{id,version:reviewVersion,evidence?:{objectIds,sourceRef}}]', note: 'string' } }),
   E('get', '/relations', tk('關係列表（含 reviewVersion）'), 'consumer', { tag: tk('消費'), query: ['type', 'level', 'subjectId'] }),
   E('get', '/items/{id}', tk('帶有效性的條目（B-/A-/R-），含 reviewVersion'), 'consumer', { tag: tk('消費') }),
   E('post', '/actions/{id}/invoke', tk('調用取值 Action 獲取實時動態值'), 'consumer', { tag: tk('消費'), body: { inputs: 'object' } }),
@@ -33,7 +33,7 @@ const ENDPOINTS = [
   E('post', '/subjects/import', tk('批量導入主體與別名；dryRun 返回每行的查重與校驗結果'), 'contributor', { tag: tk('生產'), body: { rows: '[{name, type, domain, definition, owner, aliases, tags, errorCost}]', dryRun: 'boolean' } }),
   E('post', '/relations/batch', tk('所選主體逐個與目標主體建立同一種關係；dryRun 返回計畫'), 'contributor', { tag: tk('生產'), body: { subjectIds: 'string[]', type: 'string', target: 'string', direction: 'out|in', evidence: '{objectIds,sourceRef}', level: 'L1|L2', dryRun: 'boolean' } }),
   E('post', '/validate-batch', tk('校驗所選主體下全部可校驗的條目'), 'contributor', { tag: tk('生產'), body: { subjectIds: 'string[]' } }),
-  E('post', '/items/confirmable', tk('列出所選主體下可以確認為 L0 的條目（附證據的 L1，含審閱版本）'), 'contributor', { tag: tk('負責人'), body: { subjectIds: 'string[]' } }),
+  E('post', '/items/confirmable', tk('列出所選主體下可以確認為 L0 的條目（附證據的 L1 / L2，含審閱版本；canConfirm 按調用者的權限判斷）'), 'contributor', { tag: tk('負責人'), body: { subjectIds: 'string[]' } }),
   E('post', '/objects', tk('登記客體'), 'contributor', { tag: tk('生產'), body: { name: 'string', category: '數字|制度|物理', kind: 'string', locator: 'string', description: 'string', actionIds: 'string[]' } }),
   E('patch', '/objects/{id}', tk('修改客體（status=下線 觸發級聯）'), 'contributor', { tag: tk('生產'), body: { status: '在用|下線', reason: 'string' } }),
   E('post', '/subjects/{id}/bindings', tk('綁定客體'), 'contributor', { tag: tk('生產'), body: { objectId: 'string', note: 'string', level: 'L1|L2|E1' } }),
@@ -52,9 +52,9 @@ const ENDPOINTS = [
   E('get', '/gaps', tk('知識缺口（未收錄查詢）'), 'contributor', { tag: tk('治理') }),
   E('get', '/queue', tk('重驗隊列（按 使用頻率 × 出錯代價 排序）'), 'contributor', { tag: tk('治理') }),
   E('get', '/metrics', tk('健康指標'), 'contributor', { tag: tk('治理'), query: ['days'] }),
-  E('post', '/items/{id}/confirm', tk('確認 L1 / L2 → L0：負責人，或疊加了 assertions:confirm 的智能體金鑰（只限斷言，必須附 version）'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { version: 'reviewVersion', evidence: '{objectIds, sourceRef}', note: 'string', expiryDays: 'integer' } }),
-  E('post', '/items/confirm-batch', tk('批量確認條目為 L0：每條附審閱版本，條目已變更時整批拒絕；assertions:confirm 金鑰只能包含斷言'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { items: '[{id,version:reviewVersion,evidence?:{objectIds,sourceRef}}]', note: 'string' } }),
-  E('post', '/subjects/renew', tk('主體續期：所選主體下的 L0 條目有效期從現在重新起算；dryRun 返回計畫與每條的審閱版本；不指定 items 時續期全部能續期的（其餘列在 skipped），指定 items 時逐條核對、任何一條不符整批拒絕；assertions:confirm 金鑰只能續期斷言，必須用 items 附版本'), 'owner', { tag: tk('負責人'), scope: CONFIRM_SCOPE, body: { subjectIds: 'string[]', kinds: '(assertion|binding|relation)[]', withinDays: 'number', items: '[{id,version:reviewVersion}]', note: 'string', expiryDays: 'integer', dryRun: 'boolean' } }),
+  E('post', '/items/{id}/confirm', tk('確認 L1 / L2 → L0：負責人，或疊加了確認權限的智能體金鑰（assertions:confirm 斷言、relations:confirm 關係、bindings:confirm 客體綁定；必須附 version）'), 'owner', { tag: tk('負責人'), scopes: CONFIRM_SCOPES, body: { version: 'reviewVersion', evidence: '{objectIds, sourceRef}', note: 'string', expiryDays: 'integer' } }),
+  E('post', '/items/confirm-batch', tk('批量確認條目為 L0：每條附審閱版本，條目已變更時整批拒絕；授權金鑰只能包含它有確認權限的種類'), 'owner', { tag: tk('負責人'), scopes: CONFIRM_SCOPES, body: { items: '[{id,version:reviewVersion,evidence?:{objectIds,sourceRef}}]', note: 'string' } }),
+  E('post', '/subjects/renew', tk('主體續期：所選主體下的 L0 條目有效期從現在重新起算；dryRun 返回計畫與每條的審閱版本；不指定 items 時續期全部能續期的（其餘列在 skipped），指定 items 時逐條核對、任何一條不符整批拒絕；授權金鑰只能續期它有確認權限的種類，必須用 items 附版本'), 'owner', { tag: tk('負責人'), scopes: CONFIRM_SCOPES, body: { subjectIds: 'string[]', kinds: '(assertion|binding|relation)[]', withinDays: 'number', items: '[{id,version:reviewVersion}]', note: 'string', expiryDays: 'integer', dryRun: 'boolean' } }),
   E('post', '/items/{id}/invalidate', tk('判定失效 → E1'), 'owner', { tag: tk('負責人'), body: { reason: 'string', replacedBy: 'string' } }),
   E('post', '/conflicts/{id}/resolve', tk('裁決衝突'), 'owner', { tag: tk('負責人'), body: { winner: 'string', reason: 'string' } }),
   E('post', '/validate-all', tk('對全部可校驗知識執行校驗'), 'owner', { tag: tk('負責人'), body: { onlyPending: 'boolean' } }),
@@ -128,12 +128,12 @@ export function buildOpenApi(baseUrl) {
       summary: tr(e.summary),
       tags: [tr(e.tag)],
       operationId: `${e.method}_${e.path.replace(/[{}]/g, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')}`,
-      description: e.scope ? tr('所需角色：{role}；或 API 金鑰附加權限 {scope}', { role: e.role, scope: e.scope }) : tr('所需角色：{role}', { role: e.role }),
+      description: e.scopes ? tr('所需角色：{role}；或 API 金鑰附加權限 {scope}', { role: e.role, scope: e.scopes.join(' / ') }) : tr('所需角色：{role}', { role: e.role }),
       'x-role': e.role,
-      'x-scopes': e.scope ? [e.scope] : undefined,
+      'x-scopes': e.scopes ? [...e.scopes] : undefined,
       parameters: params.length ? params : undefined,
       requestBody: e.body ? { required: true, content: { 'application/json': { schema: schemaFor(e.body) } } } : undefined,
-      responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.scope ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
+      responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.scopes ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
       security: e.role === 'public' ? [] : undefined
     };
     (paths[e.path] ||= {})[e.method] = op;

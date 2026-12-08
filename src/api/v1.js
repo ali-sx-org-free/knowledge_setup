@@ -6,7 +6,7 @@ import { buildPrompt, buildSchema } from '../services/prompt.js';
 import { buildOpenApi } from './openapi.js';
 import { VERSION } from '../version.js';
 import { RuleError } from '../store/validity.js';
-import { kindOfId, SCOPE_CONFIRM_ASSERTIONS, hasScope } from '../store/model.js';
+import { kindOfId, CONFIRM_SCOPES, confirmScopesOf } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
 import { reviewState, reviewPlan, adoptedAction, REVIEWABLE } from '../services/rpa-review.js';
@@ -338,7 +338,8 @@ export function v1Router(ctx) {
     ok(res, await ctx.actions.validateSubjects(ids, req.principal));
   });
   // 確認為 L0（單條與批量共用同一套權限與核對）：
-  //   負責人（人）照舊；疊加了 assertions:confirm 的智能體金鑰只能確認斷言，且必須附讀取時拿到的審閱版本（reviewVersion）。
+  //   負責人（人）照舊；疊加了確認權限的智能體金鑰只能確認它有權限的種類（assertions:confirm 斷言、relations:confirm 關係、
+  //   bindings:confirm 客體綁定），且必須附讀取時拿到的審閱版本（reviewVersion）。
   //   L1、L2 都可以確認為 L0；L0 必須有證據，沒有時在每條的 evidence 中一併提供。
   //   批量在一個事務裡：任何一條不符（已變更、已是 L0、沒有證據、越權…）整批回滾，不會部分成功。note 只寫入審計。
   const badEvidence = e => e != null && (typeof e !== 'object' || Array.isArray(e));
@@ -350,35 +351,40 @@ export function v1Router(ctx) {
     }
     return { items, note };
   };
-  const confirmedBy = p => (p.isAdmin || p.role === 'owner' ? `負責人 ${p.name}` : `授權金鑰 ${p.name}（${p.id}，${SCOPE_CONFIRM_ASSERTIONS}）`);
+  // 提交說明：負責人寫名稱；授權金鑰寫名稱、金鑰 ID 和這次用到的權限（按條目種類）
+  const isDelegated = p => !p.isAdmin && p.role !== 'owner' && confirmScopesOf(p).length > 0;
+  const confirmedBy = (p, ids) => {
+    if (!isDelegated(p)) return `負責人 ${p.name}`;
+    const used = [...new Set(ids.map(id => CONFIRM_SCOPES[kindOfId(id)]).filter(Boolean))];
+    return `授權金鑰 ${p.name}（${p.id}，${(used.length ? used : confirmScopesOf(p)).join('、')}）`;
+  };
   r.post('/items/confirmable', contributor, (req, res) => ok(res, confirmableItems(S(), req.body?.subjectIds, req.principal)));
   r.post('/items/confirm-batch', requireConfirm, async (req, res) => {
     const { items, note } = confirmBody(req.body, 'item');
-    const out = await S().tx(req.principal, `${confirmItemsMessage(S(), items)}（${confirmedBy(req.principal)}）`, t => S().confirmItems(t, items, note, req.principal));
+    const out = await S().tx(req.principal, `${confirmItemsMessage(S(), items)}（${confirmedBy(req.principal, items.map(x => x.id))}）`, t => S().confirmItems(t, items, note, req.principal));
     txOut(res, out);
   });
   r.post('/items/:id/confirm', requireConfirm, async (req, res) => {
     const body = req.body || {};
     if ((body.version != null && typeof body.version !== 'string') || (body.note != null && typeof body.note !== 'string')) throw new HttpError(400, tr('version 與 note 必須為字串'), 'invalid_input');
     if (badEvidence(body.evidence)) throw new HttpError(400, tr('evidence 必須為物件：{ objectIds, sourceRef }'), 'invalid_input');
-    const out = await S().tx(req.principal, `[確認] ${req.params.id} → L0（${confirmedBy(req.principal)}）`, t => S().confirm(t, req.params.id, body, req.principal));
+    const out = await S().tx(req.principal, `[確認] ${req.params.id} → L0（${confirmedBy(req.principal, [req.params.id])}）`, t => S().confirm(t, req.params.id, body, req.principal));
     txOut(res, out);
   });
   r.post('/assertions/confirm-batch', requireConfirm, async (req, res) => {
     const { items, note } = confirmBody(req.body, 'assertion');
-    const out = await S().tx(req.principal, `[批量審批] ${items.length} 條斷言 → L0（${confirmedBy(req.principal)}）`, t => S().confirmAssertions(t, items, note, req.principal));
+    const out = await S().tx(req.principal, `[批量審批] ${items.length} 條斷言 → L0（${confirmedBy(req.principal, items.map(x => x.id))}）`, t => S().confirmAssertions(t, items, note, req.principal));
     txOut(res, out);
   });
   // 主體續期：所選主體下的 L0 條目有效期從現在重新起算（L0 → L0）。權限同確認；dryRun 只返回計畫（含每條的審閱版本）。
   //   不指定 items：負責人續期全部能續期的條目，其餘列在 skipped；指定 items：只續期它們，任何一條不符整批回滾。
-  //   疊加了 assertions:confirm 的金鑰只能續期斷言，必須先 dryRun 讀取版本、再用 items 指定。
+  //   授權金鑰只能續期它有確認權限的種類，必須先 dryRun 讀取版本、再用 items 指定。
   r.post('/subjects/renew', requireConfirm, async (req, res) => {
     const input = renewInput(req.body);
     const p = req.principal;
     if (input.dryRun) return ok(res, renewPlan(S(), input, p));
-    const delegated = !p.isAdmin && p.role !== 'owner' && hasScope(p, SCOPE_CONFIRM_ASSERTIONS);
-    if (delegated && !input.items) throw new HttpError(400, tr('授權續期必須逐條附審閱版本：先用 dryRun 讀取每條的 version，再在 items 中指定要續期的條目'), 'version_required');
-    const out = await S().tx(p, x => `${renewMessage(S(), x.renewed.map(r => r.id))}（${confirmedBy(p)}）`, t => applyRenew(S(), t, input, p));
+    if (isDelegated(p) && !input.items) throw new HttpError(400, tr('授權續期必須逐條附審閱版本：先用 dryRun 讀取每條的 version，再在 items 中指定要續期的條目'), 'version_required');
+    const out = await S().tx(p, x => `${renewMessage(S(), x.renewed.map(r => r.id))}（${confirmedBy(p, x.renewed.map(r => r.id))}）`, t => applyRenew(S(), t, input, p));
     txOut(res, out);
   });
   r.post('/items/:id/invalidate', owner, async (req, res) => {

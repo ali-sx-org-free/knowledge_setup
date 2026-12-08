@@ -290,10 +290,9 @@ test('管理員授予與收回權限：只改傳入欄位，立即生效；管�
 
 test('OpenAPI 與教程說明確認權限與審閱版本', async () => {
   const oa = (await t.call('GET', '/api/v1/openapi.json')).body;
-  for (const p of ['/assertions/confirm-batch', '/items/confirm-batch', '/items/{id}/confirm']) {
-    assert.deepEqual(oa.paths[p].post['x-scopes'], [SCOPE], p);
-    assert.ok(oa.paths[p].post.responses[409], p);
-  }
+  assert.deepEqual(oa.paths['/assertions/confirm-batch'].post['x-scopes'], [SCOPE]);
+  for (const p of ['/items/confirm-batch', '/items/{id}/confirm', '/subjects/renew']) assert.deepEqual(oa.paths[p].post['x-scopes'], [SCOPE, 'relations:confirm', 'bindings:confirm'], p);
+  for (const p of ['/assertions/confirm-batch', '/items/confirm-batch', '/items/{id}/confirm']) assert.ok(oa.paths[p].post.responses[409], p);
   assert.ok(oa.paths['/items/{id}/confirm'].post.requestBody.content['application/json'].schema.properties.version);
   const prompt = (await t.call('GET', '/api/v1/prompt')).body;
   for (const s of ['assertions:confirm', 'reviewVersion', 'scope_mismatch', '你不能寫入 L0']) assert.ok(prompt.includes(s), s);

@@ -1,7 +1,7 @@
 // 身份與權限：API 金鑰（三方智能體 / 人 / 管道）與後台會話。
 import crypto from 'node:crypto';
 import { tr } from '../i18n/index.js';
-import { API_KEY_SCOPES, SCOPE_CONFIRM_ASSERTIONS, hasScope } from '../store/model.js';
+import { API_KEY_SCOPES, confirmScopesOf } from '../store/model.js';
 
 export const ROLE_ORDER = { consumer: 0, contributor: 1, owner: 2 };
 const SESSION_TTL_MS = 12 * 3600 * 1000;
@@ -120,14 +120,14 @@ export function requireRole(role) {
 }
 
 /**
- * 確認端點的入口：負責人角色，或持 assertions:confirm 權限的金鑰。這裡只放行；
- * 能確認哪些條目（金鑰只限斷言、指定負責人、層級與審閱版本）由 store.confirmMode / assertReviewed 逐條判斷。
+ * 確認端點的入口：負責人角色，或持任一確認權限（assertions:confirm、relations:confirm、bindings:confirm）的金鑰。這裡只放行；
+ * 能確認哪些條目（金鑰只限它有權限的種類、指定負責人、層級與審閱版本）由 store.confirmMode / assertReviewed 逐條判斷。
  */
 export function requireConfirm(req, res, next) {
   const p = req.principal;
   if (!p) return next(new HttpError(401, tr('需要身份驗證：請帶 Authorization: Bearer <API 金鑰>'), 'unauthorized'));
-  if (p.isAdmin || (p.kind !== 'pipeline' && p.role === 'owner') || (p.kind === 'agent' && p.role === 'contributor' && hasScope(p, SCOPE_CONFIRM_ASSERTIONS))) return next();
-  next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scope}（只能確認斷言）', { scope: SCOPE_CONFIRM_ASSERTIONS }), 'forbidden'));
+  if (p.isAdmin || (p.kind !== 'pipeline' && p.role === 'owner') || (p.kind === 'agent' && p.role === 'contributor' && confirmScopesOf(p).length)) return next();
+  next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scopes}（每項只能確認對應種類的條目）', { scopes: API_KEY_SCOPES.join(' / ') }), 'forbidden'));
 }
 
 export function requireAdmin(req, res, next) {
