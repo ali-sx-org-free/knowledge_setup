@@ -806,7 +806,7 @@ function timelineHtml(d, history, { compact = false } = {}) {
   for (const ev of history.events) {
     if (ev.type === 'publish') {
       const kind = Number(ev.version) === firstVersion ? t('首次發布') : ev.major ? t('重大修訂') : t('小修');
-      items.push(`<li class="tl-publish"><strong>v${esc(ev.version)} · ${esc(kind)}</strong>${ev.note ? ` ${esc(ev.note)}` : ''}<span class="cell-sub">${esc(t('{who} 發布', { who: ev.publishedBy ? who(ev.publishedBy) : td(ev.author) }))} · ${esc(fmtTime(ev.date))}${ev.fromGit ? ` · ${esc(t('確認 Git 中的修改'))}` : ''}</span>${compact ? '' : `<span class="tl-ops"><a class="text-btn" href="#doc/${esc(d.id)}?version=${esc(ev.version)}">${t('查看此版本')}</a>${Number(ev.version) !== firstVersion ? `<button type="button" class="text-btn" data-diff-to="${esc(ev.version)}">${t('與上一版比較')}</button>` : ''}</span>`}</li>`);
+      items.push(`<li class="tl-publish"><strong>v${esc(ev.version)} · ${esc(kind)}</strong>${ev.note ? ` ${esc(ev.note)}` : ''}<span class="cell-sub">${esc(t('{who} 發布', { who: ev.publishedBy ? who(ev.publishedBy) : td(ev.author) }))} · ${esc(fmtTime(ev.date))}${ev.fromGit ? ` · ${esc(t('確認 Git 中的修改'))}` : ''}${ev.via === 'api' ? ` · ${esc(t('經 API'))}` : ''}</span>${compact ? '' : `<span class="tl-ops"><a class="text-btn" href="#doc/${esc(d.id)}?version=${esc(ev.version)}">${t('查看此版本')}</a>${Number(ev.version) !== firstVersion ? `<button type="button" class="text-btn" data-diff-to="${esc(ev.version)}">${t('與上一版比較')}</button>` : ''}</span>`}</li>`);
       continue;
     }
     const detail = ev.type === 'move' ? `${ev.from} → ${ev.to}` : ev.type === 'rename' ? `${ev.from} → ${ev.to}` : ev.type === 'tags' ? [...(ev.added || []).map(x => `+${x}`), ...(ev.removed || []).map(x => `−${x}`)].join(' ') : ev.type === 'review' ? t('下次複審 {date}', { date: day(ev.nextAt) }) : ev.type === 'obsolete' ? td(ev.reason) || '' : '';
@@ -1101,7 +1101,7 @@ async function pageDoc({ param }) {
   const published = !!d.version && !draftMode;
   const firstVersion = history.versions.length ? Math.min(...history.versions.map(v => Number(v.version))) : null;
   const kind = d.change ? (Number(d.version) === firstVersion ? t('首次發布') : d.change.major ? t('重大修訂') : t('小修')) : null;
-  const metaLine = [d.id, tpl?.label || d.template, draftMode ? t('修訂草稿') : d.version ? `v${d.version}` : tv(d.status), d.change?.publishedAt && !draftMode ? t('{who} 於 {date} 發布（{kind}）', { who: who(d.change.publishedBy), date: day(d.change.publishedAt), kind }) : null].filter(Boolean).join(' · ');
+  const metaLine = [d.id, tpl?.label || d.template, draftMode ? t('修訂草稿') : d.version ? `v${d.version}` : tv(d.status), d.change?.publishedAt && !draftMode ? t('{who} 於 {date} 發布（{kind}）', { who: who(d.change.publishedBy), date: day(d.change.publishedAt), kind }) : null, d.change?.via === 'api' && !draftMode ? t('經 API') : null].filter(Boolean).join(' · ');
   setHeading(d.title, metaLine, [t('文檔庫'), t('文檔'), ...d.folder.split('/')].join(' › '));
   document.title = `${d.title} · ${ctx.title}`;
   const obsolete = d.status === '已廢止';

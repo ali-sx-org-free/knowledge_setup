@@ -91,7 +91,7 @@ const ENDPOINTS = [
   E('delete', '/docs/{id}/draft', tk('放棄草稿或修訂'), 'contributor', { tag: tk('文檔') }),
   E('patch', '/docs/{id}', tk('整理：標籤、關聯、負責人、移動（移動限人）'), 'contributor', { tag: tk('文檔'), body: { tags: 'string[]', subjects: 'string[]', objects: 'string[]', related: 'string[]', folder: 'string', owner: 'string', ownerIds: 'string[]' } }),
   E('post', '/docs/{id}/submit', tk('提交審閱（體檢有錯誤時返回 422 lint_failed）'), 'contributor', { tag: tk('文檔') }),
-  E('post', '/docs/{id}/publish', tk('發布或審閱通過（智能體返回 403 agent_cannot_publish）'), 'contributor', { tag: tk('文檔'), body: { major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]' } }),
+  E('post', '/docs/{id}/publish', tk('發布或審閱通過：權限與後台相同，人員金鑰經 API 即可發布（模板 approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單；四眼模板不能發布自己參與編寫的版本）；智能體和管道返回 403 agent_cannot_publish。經 API 發布的版本記 change.via = api；dryRun 只做全部檢查並返回會發生什麼，不寫入'), 'contributor', { tag: tk('文檔'), body: { major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
   E('post', '/docs/{id}/reject', tk('退回待審的文檔'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
   E('post', '/docs/{id}/obsolete', tk('廢止：文檔客體下線並級聯；migrate=true 時把依據遷移到替代文檔'), 'owner', { tag: tk('文檔'), body: { reason: 'string', replacedBy: 'string', migrate: 'boolean' } }),
   E('post', '/docs/{id}/review', tk('確認複審（不改版本）'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),

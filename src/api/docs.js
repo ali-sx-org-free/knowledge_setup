@@ -256,8 +256,13 @@ export function docRoutes(r, ctx, { consumer, contributor, baseUrlOf }) {
     const out = await tx(req, docMessages.submit, t => L().submit(t, req.params.id, req.principal));
     json(res, out);
   });
+  // 發布：權限與後台相同（按模板 approval、指定審閱人、四眼），人員金鑰經 API 調用即可發布，智能體和管道返回 403。
+  // 經 API 金鑰發布時記下 change.via = 'api'；dryRun 只做全部檢查並返回會發生什麼，不寫入。
   r.post('/docs/:id/publish', contributor, async (req, res) => {
-    const out = await tx(req, docMessages.publish, t => L().publish(t, req.params.id, req.body || {}, req.principal));
+    const body = req.body || {};
+    const via = req.authVia === 'api_key' ? 'api' : null;
+    if (body.dryRun === true || req.query.dryRun === '1') return json(res, { result: L().publishDryRun(req.params.id, body, req.principal, { via }) });
+    const out = await tx(req, docMessages.publish, t => L().publish(t, req.params.id, body, req.principal, { via }));
     json(res, out);
   });
   r.post('/docs/:id/reject', contributor, async (req, res) => {

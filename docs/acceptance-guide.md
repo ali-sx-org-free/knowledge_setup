@@ -85,12 +85,12 @@ npm test
 **預期**：最後幾行為
 
 ```
-# tests 138
-# pass 138
+# tests 141
+# pass 141
 # fail 0
 ```
 
-其中 SSH 部署金鑰相關的 3 項需要本機有 OpenSSH（端到端一項還需要 `sshd`），沒有時會自動跳過（例如顯示為 `# skipped 3`，`# pass 135`）。
+其中 SSH 部署金鑰相關的 3 項需要本機有 OpenSSH（端到端一項還需要 `sshd`），沒有時會自動跳過（例如顯示為 `# skipped 3`，`# pass 138`）。
 
 這些測試覆蓋模型規則（寫入上限、晉升與降級、衝突、反饋、擁有關係唯一）、端到端流程（教程 API、權限、批量提交、6 個問答示例、Action 校驗、OpenRouter 模擬、Git 遠端推送與回拉、後台登入）、多語言（字典完整、錯誤與教程按語言返回、倉庫內容保持繁體）和文檔庫（生命週期與權限、修訂與降級、草稿衝突、文件夾與標籤、體檢、接管與廢止、Git 直接修改、段級搜索、Markdown 渲染安全），文檔庫第二期（Word 與 PDF 轉換、手冊、四眼審閱、內置校驗 Action、按章節預選、提取斷言、問答引用文檔、全局搜索、壓縮包導出、AI 起草），以及主體管理（多值篩選與排除、聯動計數、分頁、批量整理的權限與撤銷、批量校驗與確認、導入查重、批量關係、標籤共用、我的視圖，和 5000 個主體時的查詢耗時），以及授權金鑰確認為 L0（`assertions:confirm`、`relations:confirm`、`bindings:confirm` 按種類的權限、審閱版本、越權與整批回滾、指定負責人、「擁有」唯一、客體下線、審計記錄），以及主體續期（計畫、按種類與到期天數篩選、整批回滾、授權金鑰只限有權限的種類、內容為空的斷言不能確認或續期），以及動力層的 RPA 接入與批量審閱（版本狀態、契約差異、映射檢查、一次提交採用、對不上的要先修改）。自動化測試通過後，下面的手動驗收主要確認「你親眼看到的」與設計一致。
 
@@ -922,7 +922,7 @@ api $CONT POST /api/v1/docs/DOC-0005/submit '{}'
 **預期**
 
 1. HTTP 201，`data.id` 為 **DOC-0005**，`data.status` 為「草稿」；`problems` 只有「建議」級別的提示。寫之前也可以用 `POST /api/v1/docs/lint` 只做體檢、不保存。
-2. HTTP **403**，`code` 為 `agent_cannot_publish`：「智能體和管道不能發布、審閱或廢止文檔；請提交審閱，由人發布」。
+2. HTTP **403**，`code` 為 `agent_cannot_publish`：「智能體和管道不能發布、審閱或廢止文檔；請提交審閱，由具備發布權限的人在後台或用自己的人員金鑰經 API 發布」。
 3. HTTP 200，`data.status` 為「待審」。
 
 回到後台，**智能視圖 › 待我審閱** 出現 DOC-0005。打開它可以看到提示條「草稿待審閱，從未發布。」；負責人可以 **發布**，或在發布對話框中 **退回修改** 並寫明原因。這裡用負責人的金鑰發布：
@@ -1686,11 +1686,83 @@ npm run demo:rpa
 
 ---
 
+## R. 人員身份經 API 發布文檔
+
+具備發布權限的人用自己的人員金鑰（類型「人」）經 API 發布文檔，權限與後台相同；智能體和管道仍然不能發布。設計與錯誤碼見 [docs/api/doc-publish.md](api/doc-publish.md)。這一節回到前面驗收用的服務（做過 Q 節的話先按 Ctrl+C 結束演示環境，再按 A1 啟動原來的服務），沿用 C1 的 `api` 函數和金鑰：`$OWN`（庫存域架構師，人 · 負責人）、`$CONT`（冷啟動智能體）、`$CONS`（問答智能體）。本節建立的文檔是虛構的驗收資料。
+
+### R1 發放人員貢獻者金鑰
+
+進入 **接入 › API 金鑰**，點 **發放金鑰**：名稱「文檔編輯」、類型「人」、角色「貢獻者」，發放後保存金鑰：
+
+```bash
+export EDIT='kk_…文檔編輯的金鑰…'
+```
+
+**預期**：頁面上方的說明多了一段「人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同……經 API 發布的版本在歷史裡標「經 API」。」列表中「文檔編輯」的類型是「人」、角色是「貢獻者」，沒有附加權限。
+
+![API 金鑰：人員金鑰的說明](images/acceptance/71-keys-person-help.png)
+
+### R2 知識條目：人類貢獻者經 API 發布
+
+知識條目（TPL-0001）允許人類貢獻者直接發布。先用冷啟動智能體寫一篇並提交審閱，再依次試智能體和文檔編輯：
+
+```bash
+api $CONT POST /api/v1/docs '{"template":"TPL-0001","title":"驗收：經 API 發布","folder":"庫存","summary":"驗收人員金鑰經 API 發布的示例條目。","body":"## 概述\n\n這是驗收用的虛構條目，見 [[S-INV-0012]]。\n\n## 詳細說明\n\n只用於驗收。\n"}'
+export RID='<上一步返回的 data.id>'
+api $CONT POST /api/v1/docs/$RID/submit '{}'
+api $CONT POST /api/v1/docs/$RID/publish '{}'
+api $CONF POST /api/v1/docs/$RID/publish '{}'
+api $EDIT POST /api/v1/docs/$RID/publish '{"note":"第一版","dryRun":true}'
+api $EDIT POST /api/v1/docs/$RID/publish '{"note":"第一版"}'
+```
+
+**預期**
+
+1. HTTP 201，`data.status` 為「草稿」。
+2. HTTP 200，`data.status` 為「待審」。
+3. HTTP 403，`agent_cannot_publish`，訊息是「智能體和管道不能發布、審閱或廢止文檔；請提交審閱，由具備發布權限的人在後台或用自己的人員金鑰經 API 發布」。
+4. HTTP 403，`agent_cannot_publish`：O 節疊加了確認權限的審核助手也不能發布（沒做 O 節、沒有 `$CONF` 時跳過這一步）。
+5. HTTP 200，**沒有** `commit`；`data.dryRun` 為 true、`version` 為 1、`registered` 為 true（首次發布會登記制度客體）、`approval` 為 `contributor`、`via` 為 `api`、`publishedBy` 是文檔編輯的金鑰 ID。在後台打開這篇文檔，仍是「待審」。
+6. HTTP 200，有 `commit`；`data.version` 為 1，`data.via` 為 `api`，`data.path` 與上一步預告的相同。
+
+在後台打開這篇文檔：標題下方是「文檔編輯 於 … 發布（首次發布） · 經 API」，右側 **版本** 的「v1 · 首次發布」下面一行是「文檔編輯 發布 · 時間 · 經 API」。**總覽 › 變更記錄** 最新一條的作者是「文檔編輯」，說明是「[文檔] 發布 DOC-… v1（首次發布，登記客體 O-…，經 API）：第一版」。
+
+![經 API 發布的版本：標題下方和版本歷史都標「經 API」](images/acceptance/70-doc-publish-via-api.png)
+
+### R3 負責人模板：經 API 審閱並發布
+
+口徑定義（TPL-0004）要負責人審閱後發布。在後台打開 **DOC-0001《庫存口徑定義》**，點 **修訂**，在任意一節末尾加一句「驗收：經 API 發布。」，保存後 **提交審閱**。然後：
+
+```bash
+api $EDIT POST /api/v1/docs/DOC-0001/publish '{"dryRun":true}'
+api $OWN POST /api/v1/docs/DOC-0001/publish '{"note":"驗收：經 API 發布","dryRun":true}'
+api $OWN POST /api/v1/docs/DOC-0001/publish '{"note":"驗收：經 API 發布"}'
+```
+
+**預期**
+
+1. HTTP 403，`approval_required`（人類貢獻者不能發布負責人模板）。
+2. HTTP 200，沒有 `commit`；`version` 是目前版本加 1，`approval` 為 `owner`，`objectId` 為 O-0001，`registered` 為 false，`via` 為 `api`。
+3. HTTP 200，`data.via` 為 `api`。後台的版本歷史和變更記錄同 R2，發布人是「庫存域架構師」，說明是「[文檔] 發布 DOC-0001 v…（小修，經 API）：驗收：經 API 發布」。
+
+### R4 拒絕的情況
+
+| 操作 | 預期 |
+| --- | --- |
+| 不帶金鑰：`curl -s -X POST $BASE/api/v1/docs/DOC-0001/publish` | HTTP 401，`unauthorized` |
+| 用 `$CONS`（智能體 · 消費者）發布 | HTTP 403，`forbidden` |
+| 在 DOC-0001 頁面右側 **標籤與關聯 › 編輯** 裡把「審閱人」填成 `admin` 並保存，再修訂、提交，用 `$OWN` 帶 `dryRun` 發布 | HTTP 403，`forbidden`「你不是 DOC-0001 的指定負責人」。把審閱人清空後再試，HTTP 200 |
+| R3 發布後沒有修訂時，用 `$OWN` 再 `dryRun` 一次 | HTTP 409，`no_draft` |
+
+用管理員密碼登入的後台發布照舊；後台發布的版本歷史裡沒有「經 API」。
+
+---
+
 ## 驗收記錄表
 
 | 編號 | 驗收項 | 預期結果 | 結果 |
 | --- | --- | --- | --- |
-| 1 | 自動化測試 | 全部通過（138 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
+| 1 | 自動化測試 | 全部通過（141 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
 | A1 | 啟動服務 | 打印服務地址、知識倉庫、教程地址 | ☐ |
 | A2 | 登入保護 | 錯誤密碼被拒，正確密碼進入後台 | ☐ |
 | B1 | 載入示例資料 | 26 個主體；重複載入被拒 | ☐ |
@@ -1773,6 +1845,10 @@ npm run demo:rpa
 | Q3 | 修改後採用 | 對不上的寫明原因、不能勾選；表單裡改好判定規則後採用 v5，狀態變成最新 | ☐ |
 | Q4 | 場景目錄與新建 Action | Action 數與狀態彙總、點開看清單、說明兩行截斷；新建 Action 直接打開四步表單，只讀確認就是主按鈕 | ☐ |
 | Q5 | 動力層審閱 API | status、review-plan 不寫入、review 一次提交並列出 skipped；不帶 readOnly 400、貢獻者 403、映射對不上 422 | ☐ |
+| R1 | 發放人員貢獻者金鑰 | 金鑰頁說明人員金鑰可以直接調用 API；類型「人」、角色「貢獻者」 | ☐ |
+| R2 | 人類貢獻者經 API 發布知識條目 | 智能體（含授權確認金鑰）403 並指路；dryRun 200、不提交；發布 200、via api；歷史和變更記錄標「經 API」，作者是文檔編輯 | ☐ |
+| R3 | 負責人經 API 審閱並發布 | 人類貢獻者 403 approval_required；負責人 dryRun 預告版本與客體，發布 200、via api | ☐ |
+| R4 | 拒絕的情況 | 未登入 401；消費者 403；不在審閱人名單 403；沒有修訂 409 | ☐ |
 
 ---
 

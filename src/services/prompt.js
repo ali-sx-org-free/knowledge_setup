@@ -226,7 +226,7 @@ ${table([tr('模板'), tr('名稱'), tr('類別'), tr('發布'), tr('複審')], 
 1. ${tr('`GET {api}/doc-templates` 看有哪些模板；`POST {api}/doc-templates/{id}/render` 取得正文骨架和欄位說明。', { api })}
 2. ${tr('`POST {api}/docs` 建立草稿，可以一次帶齊正文；回應帶 `problems`（體檢結果）。', { api })}
 3. ${tr('按體檢結果修改：`PUT {api}/docs/{id}/draft`，帶上次回應中的 `etag`；別人改過時返回 409 `draft_conflict`，先讀取再合併。', { api })}
-4. ${tr('`POST {api}/docs/{id}/submit` 提交審閱。**你不能發布**：智能體發布返回 403 `agent_cannot_publish`，由人審閱後發布。', { api })}
+4. ${tr('`POST {api}/docs/{id}/submit` 提交審閱。**你不能發布**：智能體金鑰發布返回 403 `agent_cannot_publish`。發布由具備發布權限的人員身份完成：在後台，或由這個人用自己的人員金鑰（類型「人」）調用 `POST {api}/docs/{id}/publish`（可以先帶 `"dryRun": true` 檢查權限和影響）；版本記在該人名下，並標「經 API」。', { api })}
 5. ${tr('冷啟動時可以在 `/batch` 中用 `doc.create`、`doc.link` 與客體、主體、斷言一起提交。')}
 6. ${tr('從已發布的文檔提取斷言：`POST {api}/docs/{id}/extract-suggestions` 取建議，`POST {api}/docs/{id}/extract` 寫入（證據是文檔客體，`sourceRef` 寫「DOC-0001§計算公式 v4」，最高 L1）。', { api })}
 7. ${tr('`POST {api}/docs/ai-draft` 按模板和主體的 L0、L1 知識起草，結果是草稿；`POST {api}/docs/import?name=x.docx` 把 Word、PDF 轉成草稿。', { api })}

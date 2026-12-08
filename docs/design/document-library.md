@@ -519,7 +519,7 @@ POST /api/v1/docs
 }
 ```
 
-- 智能體調用發布返回 403 `agent_cannot_publish`。
+- 智能體調用發布返回 403 `agent_cannot_publish`。具備發布權限的人可以用自己的人員金鑰經 API 發布，權限與後台相同（§11），見 [人員身份經 API 發布](../api/doc-publish.md)。
 - `/batch` 增加 `doc.create`、`doc.link` 兩個 op：冷啟動時可以在同一個事務裡提交客體、主體、斷言和文檔，用 `$ref` 互相引用。
 - 智能體教程（`GET /prompt`）新增「文檔」一章：什麼時候寫斷言、什麼時候寫文檔（一句話能說清、要單獨驗證的寫斷言；需要背景、步驟、上下文的寫文檔），寫作規範（§9.3），以及上面的流程。
 
@@ -632,6 +632,7 @@ POST /api/v1/docs
 - **機密**：D10 拒絕保存疑似機密的內容；附件只收圖片。
 - **防 XSS**：正文中的 HTML 一律轉義，只認 Markdown；鏈接只允許 `http`、`https`、`mailto` 和站內鏈接；圖片只顯示本倉庫的附件，外部圖片顯示為鏈接（也避免閱讀時向外部發請求）。
 - **審計**：所有寫入都是 Git 提交，作者是操作的身份。
+- **後台與 API 相同**：上表對後台和 API 一樣適用，人員金鑰（`kind: human`）經 API 調用時按同一張表判斷。經 API 金鑰發布的版本在 `change.via` 記 `api`，提交說明和歷史標「經 API」；`dryRun` 先做全部檢查、不寫入（見 [人員身份經 API 發布](../api/doc-publish.md)）。
 
 ### 12. API
 
@@ -652,7 +653,7 @@ POST /api/v1/docs
 | DELETE | `/docs/{id}/draft` | contributor | 放棄草稿或修訂 |
 | PATCH | `/docs/{id}` | contributor | 整理：`tags`、`subjects`、`objects`、`related`；`folder`（移動，限人）；`ownerIds`（限負責人） |
 | POST | `/docs/{id}/submit` | contributor | 提交審閱 |
-| POST | `/docs/{id}/publish` | 見 §11 | 發布或審閱通過：`{ major, note, affect: [條目 ID], bindSubjects: [主體 ID] }` |
+| POST | `/docs/{id}/publish` | 見 §11 | 發布或審閱通過：`{ major, note, affect: [條目 ID], bindSubjects: [主體 ID], dryRun }`；人員金鑰經 API 調用即可，`dryRun: true` 只檢查不寫入 |
 | POST | `/docs/{id}/reject` | owner | 退回 `{ note }` |
 | POST | `/docs/{id}/obsolete` | owner | 廢止 `{ reason, replacedBy? }` |
 | POST | `/docs/{id}/review` | owner | 確認複審 |
