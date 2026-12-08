@@ -53,7 +53,7 @@ test('人員金鑰經 API 發布：知識條目由人類貢獻者發布，記下
     }
   }
   const denied = await agent.call('POST', `/api/v1/docs/${id}/publish`, {});
-  assert.match(denied.body.error.message, /人員金鑰經 API 發布/, '錯誤訊息指出由誰、怎樣發布');
+  assert.match(denied.body.error.message, /由具備發布權限的人發布.*docs:publish/, '錯誤訊息指出由誰發布、可以授予哪項權限');
 
   // dryRun：返回會發生什麼，不寫入
   const before = (await s.admin('GET', '/admin/api/log?limit=1')).body.data[0].hash;

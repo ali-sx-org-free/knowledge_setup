@@ -531,7 +531,6 @@ export default {
   "教程內容": "Guide content",
   "發放金鑰": "Issue key",
   "角色：消費者只能讀取與問答；貢獻者可提交知識（最高 L1）；負責人（只能是人）可確認晉升、裁決衝突、判定失效。管道金鑰提交的知識按管道校驗結果直接定級。": "Roles: consumers can only read and ask; contributors can submit knowledge (up to L1); owners (people only) can confirm promotions, resolve conflicts and invalidate. Knowledge submitted with a pipeline key is levelled by the pipeline's validation result.",
-  "人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同。發布文檔就是一例：貢獻者可以發布模板允許直接發布的文檔，負責人還能審閱並發布其他模板（文檔指定了審閱人時只限名單）；智能體和管道金鑰不能發布。經 API 發布的版本在歷史裡標「經 API」。": "Person keys (type “Person”) can sign in to the admin console and can also call the API directly, with the same permissions. Publishing documents is one example: contributors can publish documents whose template allows direct publishing, and owners can also review and publish the other templates (only the listed reviewers when a document names them); agent and pipeline keys cannot publish. Versions published through the API are marked “via API” in the history.",
   "API 金鑰（{n}）": "API keys ({n})",
   "角色": "Role",
   "前綴": "Prefix",
@@ -1821,5 +1820,12 @@ export default {
   "「{name}」（{id}）可以把哪些種類的條目確認為 L0？取消勾選即收回，之後確認該種類會返回 403。": "Which kinds of items may “{name}” ({id}) confirm as L0? Unticking revokes the permission; confirming that kind then returns 403.",
   "這把金鑰不是「智能體 + 貢獻者」，附加權限不生效，只能收回。": "This key is not an “agent + contributor” key, so extra permissions have no effect and can only be revoked.",
   "授權確認（API 金鑰 relations:confirm）": "Delegated confirmation (API key relations:confirm)",
-  "授權確認（API 金鑰 bindings:confirm）": "Delegated confirmation (API key bindings:confirm)"
+  "授權確認（API 金鑰 bindings:confirm）": "Delegated confirmation (API key bindings:confirm)",
+  "發布文檔": "Publish documents",
+  "發布權限 docs:publish 同樣疊加在「智能體 + 貢獻者」金鑰上：持有的金鑰可以在用戶審閱並明確同意後經 API 發布文檔（任何模板都可以；必須附審閱過的草稿版本 etag；文檔指定了審閱人時只限名單；四眼模板不能發布自己參與編寫的版本）。退回、廢止、複審仍由負責人執行。審計記為這把金鑰，歷史標「授權發布」。": "The publish permission docs:publish is also added on top of “agent + contributor” keys: a key that holds it may publish documents through the API after the user has reviewed them and explicitly agreed (any template; it must pass the reviewed draft etag; only listed reviewers when the document names some; on four-eyes templates it cannot publish a version it helped write). Sending back, retiring and periodic review stay with owners. The audit records this key, and the history shows “Delegated publish”.",
+  "人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同，例如經 API 發布文檔（歷史標「經 API」）。": "Person keys (type “Person”) can sign in to the admin console and can also call the API directly, with the same permissions as in the console, for example to publish documents through the API (the history shows “via API”).",
+  "發布權限": "Publish permission",
+  "附加權限：允許發布文檔": "Extra permissions: allow publishing documents",
+  "「{name}」（{id}）可以經 API 發布文檔嗎？取消勾選即收回，之後發布會返回 403。": "May “{name}” ({id}) publish documents through the API? Untick to revoke; publishing then returns 403.",
+  "授權發布（{scope}）": "Delegated publish ({scope})"
 };

@@ -519,7 +519,7 @@ POST /api/v1/docs
 }
 ```
 
-- 智能體調用發布返回 403 `agent_cannot_publish`。具備發布權限的人可以用自己的人員金鑰經 API 發布，權限與後台相同（§11），見 [人員身份經 API 發布](../api/doc-publish.md)。
+- 智能體調用發布默認返回 403 `agent_cannot_publish`。具備發布權限的人可以用自己的人員金鑰經 API 發布，權限與後台相同（§11）；管理員在「智能體 + 貢獻者」金鑰上疊加 `docs:publish` 後，智能體可以在用戶審閱並同意後代為發布（授權發布，§11），見 [經 API 發布文檔](../api/doc-publish.md)。
 - `/batch` 增加 `doc.create`、`doc.link` 兩個 op：冷啟動時可以在同一個事務裡提交客體、主體、斷言和文檔，用 `$ref` 互相引用。
 - 智能體教程（`GET /prompt`）新增「文檔」一章：什麼時候寫斷言、什麼時候寫文檔（一句話能說清、要單獨驗證的寫斷言；需要背景、步驟、上下文的寫文檔），寫作規範（§9.3），以及上面的流程。
 
@@ -617,13 +617,15 @@ POST /api/v1/docs
 | 新建和編輯草稿、提交審閱、放棄自己的草稿 | — | ✓ | ✓ | ✓ | ✓ |
 | 加標籤、改關聯 | — | ✓ | ✓ | ✓ | ✓ |
 | 移動文檔、新建和重命名文件夾 | — | — | ✓ | ✓ | ✓ |
-| 發布（模板 `approval: contributor`） | — | — | ✓ | ✓ | ✓ |
-| 審閱並發布、退回（模板 `approval: owner`） | — | — | — | ✓ ¹ | ✓ |
+| 發布（模板 `approval: contributor`） | — | ² | ✓ | ✓ | ✓ |
+| 審閱並發布、退回（模板 `approval: owner`） | — | 只能發布 ² | — | ✓ ¹ | ✓ |
 | 廢止、確認複審、改負責人 | — | — | — | ✓ ¹ | ✓ |
 | 管理模板和標籤字典、刪除空文件夾 | — | — | — | ✓ | ✓ |
 | 刪除已發布的文檔 | — | — | — | — | ✓ |
 
 ¹ 文檔或所在文件夾指定了 `ownerIds` 時，必須是其中之一（與主體的 `ownerIds` 規則相同）。
+
+² 只有疊加了附加權限 `docs:publish` 的「智能體 + 貢獻者」金鑰（授權發布）：兩種模板都能發布，但不能退回、廢止、複審；必須附審閱過的草稿 `etag`，同樣受 ¹ 和四眼限制。其他智能體和管道 403 `agent_cannot_publish`。
 
 其他：
 
@@ -632,7 +634,8 @@ POST /api/v1/docs
 - **機密**：D10 拒絕保存疑似機密的內容；附件只收圖片。
 - **防 XSS**：正文中的 HTML 一律轉義，只認 Markdown；鏈接只允許 `http`、`https`、`mailto` 和站內鏈接；圖片只顯示本倉庫的附件，外部圖片顯示為鏈接（也避免閱讀時向外部發請求）。
 - **審計**：所有寫入都是 Git 提交，作者是操作的身份。
-- **後台與 API 相同**：上表對後台和 API 一樣適用，人員金鑰（`kind: human`）經 API 調用時按同一張表判斷。經 API 金鑰發布的版本在 `change.via` 記 `api`，提交說明和歷史標「經 API」；`dryRun` 先做全部檢查、不寫入（見 [人員身份經 API 發布](../api/doc-publish.md)）。
+- **後台與 API 相同**：上表對後台和 API 一樣適用，人員金鑰（`kind: human`）經 API 調用時按同一張表判斷。經 API 金鑰發布的版本在 `change.via` 記 `api`，提交說明和歷史標「經 API」；`dryRun` 先做全部檢查、不寫入（見 [經 API 發布文檔](../api/doc-publish.md)）。
+- **授權發布**：與授權確認 L0 同一套做法，不新增類型或角色。管理員在「智能體 + 貢獻者」金鑰上單獨授予 `docs:publish`，隨時收回；這把金鑰在用戶審閱並同意後代為發布，必須附審閱時讀到的草稿 `etag`（不附 400 `etag_required`，內容變了 409 `stale_draft`）。版本的 `change` 記 `method: delegated`、`scope`、`reviewedEtag`，發布人是這把金鑰；提交說明寫「授權金鑰 名稱（金鑰 ID，docs:publish）」，歷史標「授權發布」。
 
 ### 12. API
 
@@ -653,7 +656,7 @@ POST /api/v1/docs
 | DELETE | `/docs/{id}/draft` | contributor | 放棄草稿或修訂 |
 | PATCH | `/docs/{id}` | contributor | 整理：`tags`、`subjects`、`objects`、`related`；`folder`（移動，限人）；`ownerIds`（限負責人） |
 | POST | `/docs/{id}/submit` | contributor | 提交審閱 |
-| POST | `/docs/{id}/publish` | 見 §11 | 發布或審閱通過：`{ major, note, affect: [條目 ID], bindSubjects: [主體 ID], dryRun }`；人員金鑰經 API 調用即可，`dryRun: true` 只檢查不寫入 |
+| POST | `/docs/{id}/publish` | 見 §11 | 發布或審閱通過：`{ etag, major, note, affect: [條目 ID], bindSubjects: [主體 ID], dryRun }`；人員金鑰經 API 調用即可；疊加了 `docs:publish` 的智能體金鑰必須附審閱過的 `etag`；`dryRun: true` 只檢查不寫入 |
 | POST | `/docs/{id}/reject` | owner | 退回 `{ note }` |
 | POST | `/docs/{id}/obsolete` | owner | 廢止 `{ reason, replacedBy? }` |
 | POST | `/docs/{id}/review` | owner | 確認複審 |
