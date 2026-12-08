@@ -6,7 +6,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import {
   SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, OBJECT_STATUS, ACTION_KINDS, PIPELINE_TYPES,
-  DEFAULT_EXPIRY_DAYS, DEFAULT_DOMAINS, LEVEL_INFO, LEVEL_RANK, ID_PREFIX, kindOfId, maxLevel, hasScope, SCOPE_CONFIRM_ASSERTIONS
+  DEFAULT_EXPIRY_DAYS, DEFAULT_DOMAINS, LEVEL_INFO, LEVEL_RANK, ID_PREFIX, kindOfId, maxLevel, hasScope, CONFIRM_SCOPES, confirmScopesOf
 } from './model.js';
 import {
   RuleError, normalizeValidity, hasEvidence, sourceOf, capSubmittedLevel, transition, setPending, clearPending,
@@ -37,8 +37,9 @@ const nowIso = () => new Date().toISOString();
 const canonical = v => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
 const reviewVersion = item => createHash('sha256').update(canonical(compact(item))).digest('hex');
 const clean = v => (typeof v === 'string' ? v.trim() : v);
-/** 授權確認只疊加在「智能體 + 貢獻者」金鑰上，不新增類型或角色。 */
-const canDelegateConfirm = p => p?.kind === 'agent' && p.role === 'contributor' && hasScope(p, SCOPE_CONFIRM_ASSERTIONS);
+/** 授權確認只疊加在「智能體 + 貢獻者」金鑰上，不新增類型或角色；持有任一確認權限（斷言、關係、綁定）就走授權路徑。 */
+const canDelegateConfirm = p => p?.kind === 'agent' && p.role === 'contributor' && confirmScopesOf(p).length > 0;
+const ITEM_KIND_LABEL = { assertion: tk('斷言'), relation: tk('關係'), binding: tk('綁定') };
 const notFound = (what, id) => new RuleError(tr('找不到{what} {id}', { what: tr(what), id }), 404, 'not_found');
 
 function compact(value) {
@@ -632,14 +633,21 @@ export class KnowledgeStore {
   /**
    * 誰能把條目確認為 L0。返回確認方式：
    *   manual     管理員、負責人（人）：原有規則不變（智能體、管道不能晉升；有指定負責人時只有他們能確認）。
-   *   delegated  疊加了 assertions:confirm 的「智能體 + 貢獻者」金鑰，代為執行用戶已授權的確認：
-   *              只能確認斷言（綁定、關係仍需負責人），同樣受指定負責人限制。不新增類型或角色。
+   *   delegated  疊加了確認權限的「智能體 + 貢獻者」金鑰，代為執行用戶已授權的確認。權限按種類分開：
+   *              assertions:confirm 確認斷言、relations:confirm 確認關係、bindings:confirm 確認客體綁定；
+   *              沒有對應權限的種類仍需負責人（403 scope_mismatch），同樣受指定負責人限制。不新增類型或角色。
+   *              關係的指定負責人看起點主體（與負責人確認相同）。
    * 請求中的說明（note）只寫入審計，從不參與這裡的判斷。
    */
   confirmMode(principal, ref) {
     if (!principal) throw new RuleError(tr('需要身份驗證'), 401, 'unauthorized');
     if (canDelegateConfirm(principal)) {
-      if (ref.kind !== 'assertion') throw new RuleError(tr('金鑰權限 assertions:confirm 只能確認斷言；{id} 不是斷言，需要負責人確認', { id: ref.item.id }), 403, 'scope_mismatch');
+      const scope = CONFIRM_SCOPES[ref.kind];
+      if (!hasScope(principal, scope)) {
+        const held = confirmScopesOf(principal);
+        const kinds = Object.keys(CONFIRM_SCOPES).filter(k => held.includes(CONFIRM_SCOPES[k])).map(k => tr(ITEM_KIND_LABEL[k])).join(tr('、'));
+        throw new RuleError(tr('這把金鑰只能確認{kinds}（{held}）；{id} 是{kind}，需要負責人確認，或請管理員授予 {scope}', { kinds, held: held.join(', '), id: ref.item.id, kind: tr(ITEM_KIND_LABEL[ref.kind]), scope }), 403, 'scope_mismatch');
+      }
       if (ref.subject?.ownerIds?.length && !ref.subject.ownerIds.includes(principal.id)) throw new RuleError(tr('你不是 {id} 的指定負責人', { id: ref.subject.id }), 403, 'forbidden');
       return 'delegated';
     }
@@ -1016,7 +1024,7 @@ export class KnowledgeStore {
     return items.map(({ id, version, evidence }) => {
       const ref = this.getItem(id);
       if (ref.kind !== 'assertion') {
-        this.confirmMode(principal, ref); // 只有斷言權限的金鑰在這裡就被拒絕（403）
+        this.confirmMode(principal, ref); // 沒有這個種類確認權限的金鑰在這裡就被拒絕（403）
         throw new RuleError(tr('{id} 不是斷言；確認綁定、關係請用 POST /items/confirm-batch', { id }), 400, 'not_assertion');
       }
       return this.confirm(t, id, { note, version, evidence }, principal, { staleCode: 'stale_assertion' });
@@ -1051,7 +1059,7 @@ export class KnowledgeStore {
     }
     const at = nowIso();
     const days = this.confirmDays(t, ref, input, mode);
-    const audit = mode === 'delegated' ? { version, scope: SCOPE_CONFIRM_ASSERTIONS } : version ? { version } : null;
+    const audit = mode === 'delegated' ? { version, scope: CONFIRM_SCOPES[ref.kind] } : version ? { version } : null;
     promoteToL0(v, { method: mode, by: principal.id, expiresAt: addDays(at, days), note: clean(input?.note), audit, at });
     this.touchItem(t, ref);
     this.resolveFeedbackFor(t, id, mode === 'delegated' ? `授權金鑰 ${principal.name || principal.id}（${principal.id}）已確認` : `負責人 ${principal.name || principal.id} 已確認`);
@@ -1071,7 +1079,7 @@ export class KnowledgeStore {
 
   /**
    * 續期：L0 → L0，有效期從現在重新起算（層級歷史記一條「重新驗證，延長有效期」）。
-   * 權限與確認相同（confirmMode）：負責人、管理員可續期斷言、綁定、關係；疊加了 assertions:confirm 的金鑰只能續期斷言，且必須附審閱版本。
+   * 權限與確認相同（confirmMode）：負責人、管理員可續期斷言、綁定、關係；授權金鑰只能續期它有確認權限的種類，且必須附審閱版本。
    * 只接受 L0：L1、L2 要先確認（confirm），到期已降為 L1 的也一樣。
    * input：{ version?, note?, expiryDays? }
    */
@@ -1087,7 +1095,7 @@ export class KnowledgeStore {
     if (!hasEvidence(v)) throw new RuleError(tr('{id} 沒有客體證據或來源，不能續期；請先補充證據', { id }), 409, 'missing_evidence');
     const at = nowIso();
     const previousExpiresAt = v.expiresAt || null;
-    const audit = mode === 'delegated' ? { version, scope: SCOPE_CONFIRM_ASSERTIONS } : version ? { version } : null;
+    const audit = mode === 'delegated' ? { version, scope: CONFIRM_SCOPES[ref.kind] } : version ? { version } : null;
     promoteToL0(v, { method: mode, by: principal.id, expiresAt: addDays(at, this.confirmDays(t, ref, input, mode)), note: clean(input?.note), audit, at });
     this.touchItem(t, ref);
     return { id, kind: ref.kind, level: v.level, previousExpiresAt, expiresAt: v.expiresAt, method: v.method, verifiedBy: v.verifiedBy };

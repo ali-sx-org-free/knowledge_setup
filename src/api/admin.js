@@ -136,7 +136,7 @@ export function adminRouter(ctx) {
   // ---- API 金鑰
   r.get('/keys', requireAdmin, (req, res) => res.json({ data: ctx.settings.listApiKeys() }));
   r.post('/keys', requireAdmin, (req, res) => res.status(201).json({ data: ctx.settings.createApiKey(req.body || {}) }));
-  // 只改傳入的欄位：{ disabled } 停用 / 啟用；{ scopes: ['assertions:confirm'] } 授予附加權限，{ scopes: [] } 收回
+  // 只改傳入的欄位：{ disabled } 停用 / 啟用；{ scopes: ['assertions:confirm', 'relations:confirm', 'bindings:confirm'] } 是完整的附加權限列表（授予、收回都傳完整列表），{ scopes: [] } 全部收回
   r.patch('/keys/:id', requireAdmin, (req, res) => {
     const { disabled, scopes } = req.body || {};
     if (disabled === undefined && scopes === undefined) throw new HttpError(400, tr('請提供 disabled 或 scopes'), 'invalid_input');
