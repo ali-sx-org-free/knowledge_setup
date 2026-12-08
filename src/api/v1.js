@@ -1,15 +1,15 @@
 // /api/v1：生產型 API（三方智能體生產與管理知識）+ 消費型 API（獲取結構化知識與自然語言答案）。
 import path from 'node:path';
 import express from 'express';
-import { requireRole, requireAdmin, requireConfirm, HttpError } from './auth.js';
+import { requireRole, requireAdmin, requireConfirm, requireActionRegister, HttpError } from './auth.js';
 import { buildPrompt, buildSchema } from '../services/prompt.js';
 import { buildOpenApi } from './openapi.js';
 import { VERSION } from '../version.js';
 import { RuleError } from '../store/validity.js';
-import { kindOfId, CONFIRM_SCOPES, confirmScopesOf } from '../store/model.js';
+import { kindOfId, CONFIRM_SCOPES, confirmScopesOf, SCOPE_REGISTER_ACTIONS, canDelegateRegister } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
-import { reviewState, reviewPlan, adoptedAction, REVIEWABLE } from '../services/rpa-review.js';
+import { reviewState, reviewPlan, adoptedAction, actionDrift, REVIEWABLE } from '../services/rpa-review.js';
 import { executionView } from '../services/executions.js';
 import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
@@ -22,6 +22,8 @@ import { sourceOf } from '../store/validity.js';
 const consumer = requireRole('consumer');
 const contributor = requireRole('contributor');
 const owner = requireRole('owner');
+// 註冊 Action：負責人，或疊加了 actions:register 的智能體金鑰（必須附審閱版本，見 store.planAction）
+const registrar = requireActionRegister;
 
 const list = v => (v === undefined || v === '' ? undefined : String(v).split(',').map(s => s.trim()).filter(Boolean));
 
@@ -428,7 +430,7 @@ export function v1Router(ctx) {
   r.post('/pipelines/:id/test', owner, async (req, res) => ok(res, await ctx.actions.testPipeline(req.params.id)));
 
   // RPA 場景目錄：已發布、未歸檔的場景（?all=1 含未發布與已歸檔），標出登入角色狀態與已登記的 Action
-  r.get('/pipelines/:id/scenes', owner, async (req, res) => {
+  r.get('/pipelines/:id/scenes', registrar, async (req, res) => {
     const p = rpaPipeline(req.params.id);
     const client = clientOf(p);
     const scenes = listOf(await rpaCall(() => client.scenes({ q: req.query.q, domain: req.query.domain, category: req.query.category })), 'scenes');
@@ -442,7 +444,7 @@ export function v1Router(ctx) {
     })), { roles });
   });
   // 一個場景的契約：發布版本（或 ?revision=n）的入參、出參、登入角色、期限；按 §5 檢查；生成 Action 草稿（?objectKind=）
-  r.get('/pipelines/:id/scenes/:sceneId', owner, async (req, res) => {
+  r.get('/pipelines/:id/scenes/:sceneId', registrar, async (req, res) => {
     const p = rpaPipeline(req.params.id);
     const client = clientOf(p);
     const scene = await rpaCall(() => client.scene(req.params.sceneId));
@@ -463,7 +465,7 @@ export function v1Router(ctx) {
     });
   });
   // 預覽：用一個客體（或一個定位字串）算出定位分組、提交給 RPA 的入參與守衛期望值，不派發運行
-  r.post('/actions/:id/preview', owner, async (req, res) => {
+  r.post('/actions/:id/preview', registrar, async (req, res) => {
     const { action, pipeline } = rpaAction(req.params.id);
     const object = req.body?.objectId ? S().getObject(req.body.objectId) : { id: null, name: null, locator: String(req.body?.locator || '') };
     const out = { objectId: object.id, locator: object.locator, groups: null, inputs: null, expect: null, problems: [], warnings: [] };
@@ -485,7 +487,7 @@ export function v1Router(ctx) {
     ok(res, out);
   });
   // 版本狀態：每個 RPA Action 鎖定的版本對比場景目前的發布版本（每條管道只讀一次場景清單）
-  r.get('/actions/status', owner, async (req, res) => {
+  r.get('/actions/status', registrar, async (req, res) => {
     const byPipe = new Map();
     for (const a of S().actions.values()) {
       if (!a.rpa || S().pipelines.get(a.pipelineId)?.type !== 'rpa') continue;
@@ -507,8 +509,10 @@ export function v1Router(ctx) {
     }
     ok(res, data, { pipelines });
   });
+  // 要審閱的 Action：ids，或 items（[{ id, version }]，授權金鑰用它附上審閱計劃返回的每個 reviewVersion）
   const reviewIds = body => {
-    const ids = [...new Set((Array.isArray(body?.ids) ? body.ids : []).map(x => String(x).trim()).filter(Boolean))];
+    const raw = Array.isArray(body?.items) ? body.items.map(x => x?.id) : Array.isArray(body?.ids) ? body.ids : [];
+    const ids = [...new Set(raw.map(x => String(x ?? '').trim()).filter(Boolean))];
     if (!ids.length) throw new HttpError(400, tr('ids 必填：要審閱的 Action ID 列表'), 'invalid_input');
     if (ids.length > 500) throw new HttpError(400, tr('一次最多審閱 {n} 個 Action', { n: 500 }), 'invalid_input');
     return ids;
@@ -517,6 +521,8 @@ export function v1Router(ctx) {
     const found = ids.map(id => S().actions.get(id)).filter(Boolean);
     const plan = await reviewPlan({ actions: found, pipelines: S().pipelines, clientOf });
     plan.skipped.unshift(...ids.filter(id => !S().actions.has(id)).map(id => ({ id, code: 'not_found', reason: tr('找不到 Action {id}', { id }) })));
+    // 每個能採用的 Action 帶審閱版本（Action 目前的內容 + 要採用的版本），授權金鑰採用時逐個附上
+    for (const g of plan.groups) if (g.to) for (const e of g.actions) e.reviewVersion = S().adoptionVersion(S().actions.get(e.id), g);
     return plan;
   };
   /** 審閱計劃裡哪些 Action 可以採用；其餘說明原因。 */
@@ -534,27 +540,45 @@ export function v1Router(ctx) {
     }
     return { adopt, skipped };
   };
-  const adoptTx = (req, adopt, message, patch = () => ({})) => S().tx(req.principal, message, t => {
+  /**
+   * 授權採用：每個 Action 都要附審閱計劃返回的 reviewVersion（400 version_required）；
+   * Action 或場景的發布版本在審閱後變了時整批拒絕（409 stale_action），不會部分採用。
+   */
+  const assertAdoptionReviewed = (p, plan, versions) => {
+    if (!canDelegateRegister(p)) return;
+    for (const g of plan.groups) {
+      for (const e of g.actions) {
+        const v = versions.get(e.id);
+        if (typeof v !== 'string' || !v) throw new HttpError(400, tr('授權採用必須逐個附審閱版本：先用 POST /actions/review-plan 讀取每個 Action 的 reviewVersion，把計劃交給用戶審閱，同意後在 items 中附上'), 'version_required');
+        if (e.reviewVersion && v !== e.reviewVersion) throw new HttpError(409, tr('{id} 或場景的發布版本在審閱後變了：請重新讀取審閱計劃並請用戶再審', { id: e.id }), 'stale_action', { current: { id: e.id, reviewVersion: e.reviewVersion, to: g.to } });
+      }
+    }
+  };
+  // 提交說明：授權金鑰寫名稱、金鑰 ID 和所用權限；負責人保持原樣
+  const registeredBy = p => (canDelegateRegister(p) ? `（授權金鑰 ${p.name}（${p.id}，${SCOPE_REGISTER_ACTIONS}））` : '');
+  const adoptTx = (req, adopt, message, patch = () => ({})) => S().tx(req.principal, `${message}${registeredBy(req.principal)}`, t => {
     for (const { action, group, entry } of adopt) {
       entry.problems.filter(p => p.level === 'warn').forEach(p => t.warn(`${entry.id}：${p.text}`));
-      S().upsertAction(t, { ...adoptedAction(action, group), ...patch(action) }, req.principal);
+      S().upsertAction(t, { ...adoptedAction(action, group), ...patch(action) }, req.principal, { verified: canDelegateRegister(req.principal) ? entry.reviewVersion : null });
     }
     return adopt.map(({ group, entry }) => ({ id: entry.id, from: entry.from, to: group.to, sceneId: group.sceneId }));
   });
-  // 審閱計劃：按場景分組，給出版本差異與每個 Action 的映射檢查（只讀，不寫）
-  r.post('/actions/review-plan', owner, async (req, res) => ok(res, await planFor(reviewIds(req.body))));
-  // 批量審閱：負責人確認這些場景的新版本仍然只讀，一次把 Action 鎖到目前的發布版本（一次 Git 提交）
-  r.post('/actions/review', owner, async (req, res) => {
+  // 審閱計劃：按場景分組，給出版本差異與每個 Action 的映射檢查和審閱版本（只讀，不寫）
+  r.post('/actions/review-plan', registrar, async (req, res) => ok(res, await planFor(reviewIds(req.body))));
+  // 批量審閱：負責人（或授權金鑰代為）確認這些場景的新版本仍然只讀，一次把 Action 鎖到目前的發布版本（一次 Git 提交）
+  r.post('/actions/review', registrar, async (req, res) => {
     if (req.body?.readOnly !== true) throw new HttpError(400, tr('審閱需要確認場景只讀、沒有業務副作用（readOnly: true）'), 'review_required');
-    const { adopt, skipped } = adoptable(await planFor(reviewIds(req.body)));
+    const plan = await planFor(reviewIds(req.body));
+    assertAdoptionReviewed(req.principal, plan, new Map((Array.isArray(req.body?.items) ? req.body.items : []).map(x => [String(x?.id ?? '').trim(), x?.version])));
+    const { adopt, skipped } = adoptable(plan);
     if (!adopt.length) return ok(res, { updated: [], skipped }, { commit: null, warnings: [] });
     const scenes = new Map();
     for (const { group } of adopt) scenes.set(group.sceneId, { to: group.to, n: (scenes.get(group.sceneId)?.n || 0) + 1 });
     const out = await adoptTx(req, adopt, `[動力層] 審閱 ${adopt.length} 個 Action：${[...scenes].map(([id, x]) => `${id} → v${x.to}（${x.n}）`).join('、')}`);
     res.json({ data: { updated: out.result, skipped }, commit: out.commit, warnings: out.warnings });
   });
-  // 審閱新版本（單個）：負責人確認只讀後，把 Action 鎖到場景目前的發布版本
-  r.post('/actions/:id/review', owner, async (req, res) => {
+  // 審閱新版本（單個）：負責人（或授權金鑰代為）確認只讀後，把 Action 鎖到場景目前的發布版本；授權金鑰附審閱計劃返回的 version
+  r.post('/actions/:id/review', registrar, async (req, res) => {
     const { action } = rpaAction(req.params.id);
     if (req.body?.readOnly !== true) throw new HttpError(400, tr('審閱需要確認場景只讀、沒有業務副作用（readOnly: true）'), 'review_required');
     const plan = await planFor([action.id]);
@@ -562,6 +586,7 @@ export function v1Router(ctx) {
     if (group.error) throw new HttpError({ scene_missing: 404, not_published: 409, archived: 409 }[group.errorCode] || 502, group.error, group.errorCode);
     const number = Number(req.body?.revision) || group.to;
     if (number !== group.to) throw new HttpError(409, tr('只能審閱目前的發布版本 v{n}', { n: group.to }), 'revision_not_published');
+    assertAdoptionReviewed(req.principal, plan, new Map([[action.id, req.body?.version]]));
     const entry = group.actions[0];
     if (entry.blocked) throw new HttpError(422, entry.problems.filter(p => p.level === 'error').map(p => p.text).join(tr('；')), 'review_blocked', { problems: entry.problems });
     const out = await adoptTx(req, [{ action, group, entry }], `[動力層] 審閱 Action ${action.id}：${group.sceneId} v${entry.from} → v${group.to}`, a => (req.body?.enabled === undefined ? {} : { enabled: req.body.enabled !== false }));
@@ -574,14 +599,48 @@ export function v1Router(ctx) {
     const { execution } = ctx.executions.start({ ref: null, action, object, principal: req.principal, dryRun: true });
     ok(res, { executionId: execution.id, state: execution.state, statusUrl: `/api/v1/action-executions/${execution.id}`, execution: executionView(execution) }, {}, 202);
   });
-  r.post('/actions', owner, async (req, res) => {
-    const out = await S().tx(req.principal, a => `[動力層] Action ${a.id} ${a.name}（${a.kind}）`, t => S().upsertAction(t, req.body || {}, req.principal));
-    txOut(res, out, 201);
-  });
-  r.put('/actions/:id', owner, async (req, res) => {
+  /**
+   * 授權註冊時向 RPA 核對要鎖定的場景版本：必須是場景目前的發布版本，內容雜湊與讀到的一致（用戶審閱的就是它）；
+   * 映射按這個版本的契約檢查（與審閱計劃相同），對不上的不能啟用（422 review_blocked），提醒返回給調用者。
+   * 只在這次寫入會新記只讀確認時核對；存為草稿（不啟用）、沿用上次確認的版本時不核對。
+   */
+  const assertSceneReviewed = async plan => {
+    if (plan.mode !== 'delegated' || !plan.newReview) return [];
+    const { sceneId, revision, contentHash } = plan.action.rpa;
+    const client = clientOf(S().pipelines.get(plan.action.pipelineId));
+    const scene = await rpaCall(() => client.scene(sceneId));
+    if (scene.archived) throw new HttpError(409, tr('場景 {id} 已歸檔，不能採用', { id: sceneId }), 'archived');
+    if (!scene.publishedRevision) throw new HttpError(409, tr('場景 {id} 沒有發布的版本', { id: sceneId }), 'not_published');
+    if (scene.publishedRevision !== revision) throw new HttpError(409, tr('授權註冊只能鎖定場景目前的發布版本 v{n}（請求是 v{m}）：請重新讀取場景並請用戶再審', { n: scene.publishedRevision, m: revision }), 'revision_not_published', { current: { revision: scene.publishedRevision } });
+    const { revision: rev, contract } = await rpaCall(() => client.contract(sceneId, revision));
+    if (rev.contentHash !== contentHash) throw new HttpError(409, tr('場景 {id} v{n} 的內容雜湊與請求不同：請重新讀取場景並請用戶再審', { id: sceneId, n: revision }), 'content_hash_mismatch', { current: { revision, contentHash: rev.contentHash } });
+    const problems = actionDrift(plan.action, contract, revision);
+    if (problems.some(x => x.level === 'error')) throw new HttpError(422, problems.filter(x => x.level === 'error').map(x => x.text).join(tr('；')), 'review_blocked', { problems });
+    return problems.map(x => x.text);
+  };
+  /**
+   * 註冊、修改 Action：dryRun 只做全部檢查，返回寫入後的 Action、修改前的 Action 和審閱版本（reviewVersion），不寫入。
+   * 疊加了 actions:register 的金鑰必須先 dryRun，把計劃交給用戶審閱，同意後附 version（即 reviewVersion）寫入。
+   */
+  const saveAction = async (req, res, input, { status = 200, message }) => {
+    const p = req.principal;
+    const plan = S().planAction(input, p);
+    const drift = await assertSceneReviewed(plan);
+    if (req.body?.dryRun === true) {
+      const { mode, id, action, previous, reviewVersion: version, warnings } = plan;
+      return ok(res, { dryRun: true, id, created: !previous, action, before: previous, reviewVersion: version, ...(mode === 'delegated' ? { method: 'delegated', scope: SCOPE_REGISTER_ACTIONS } : {}) }, { warnings: [...warnings, ...drift] });
+    }
+    const version = req.body?.version == null || req.body.version === '' ? null : String(req.body.version);
+    const out = await S().tx(p, a => `${message(a)}${registeredBy(p)}`, t => {
+      drift.forEach(w => t.warn(w));
+      return S().upsertAction(t, input, p, { version });
+    });
+    txOut(res, out, status);
+  };
+  r.post('/actions', registrar, (req, res) => saveAction(req, res, req.body || {}, { status: 201, message: a => `[動力層] Action ${a.id} ${a.name}（${a.kind}）` }));
+  r.put('/actions/:id', registrar, (req, res) => {
     if (!S().actions.has(req.params.id)) throw new HttpError(404, tr('找不到 Action {id}', { id: req.params.id }), 'not_found');
-    const out = await S().tx(req.principal, `[動力層] 更新 Action ${req.params.id}`, t => S().upsertAction(t, { ...req.body, id: req.params.id }, req.principal));
-    txOut(res, out);
+    return saveAction(req, res, { ...req.body, id: req.params.id }, { message: () => `[動力層] 更新 Action ${req.params.id}` });
   });
 
   // ------------------------------------------------------------ 規則參數（管理員）
