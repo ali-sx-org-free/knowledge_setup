@@ -1805,11 +1805,106 @@ api $PUB POST /api/v1/docs/$PID/publish "{\"etag\":\"$PETAG\",\"note\":\"用戶�
 
 ---
 
+## S. 授權註冊和綁定 Action
+
+管理員在「智能體 + 貢獻者」金鑰上疊加附加權限 `actions:register`，智能體就可以在用戶審閱並同意後經 API 註冊 Action（綁到管道、鎖定場景版本並確認只讀）、修改 Action、採用場景的新發布版本，規則與 O 節的授權確認相同：先 dryRun 拿到審閱版本、寫入時必須附上；審計記為這把金鑰。管道本身和試運行仍只限負責人；把 Action 掛到客體只要貢獻者。設計與錯誤碼見 [docs/api/action-register.md](api/action-register.md)。
+
+這一節用 Q 節的演示環境（`npm run demo:rpa`，http://127.0.0.1:8090，密碼 `demo-pass`），沿用 C1 的 `api` 函數，先 `export BASE=http://127.0.0.1:8090`。每次啟動都重建資料，以下編號按剛啟動、沒做 Q2、Q3 時寫。本節建立的 Action 是虛構的驗收資料。
+
+### S1 授予權限
+
+進入 **接入 › API 金鑰**，點 **發放金鑰**：名稱「註冊助手」、類型「智能體」、角色「貢獻者」。**預期**：對話框裡有三組附加權限，最下面是 **附加權限：允許註冊和綁定 Action**，勾選框寫「註冊和綁定 Action（actions:register）」，下面一段說明它能做什麼、哪些仍只限負責人。把類型改成「人」或角色改成「消費者」時，三組勾選框一起隱藏。
+
+![發放金鑰：附加權限「註冊和綁定 Action」](images/acceptance/74-keys-register-issue.png)
+
+勾選 **註冊和綁定 Action**（其他不勾），發放後保存金鑰：
+
+```bash
+export REG='kk_…註冊助手的金鑰…'
+```
+
+**預期**：列表的「附加權限」欄顯示 `actions:register` 和授予時間；「智能體 + 貢獻者」的行操作欄有 **確認權限**、**發布權限**、**Action 權限**，消費者金鑰沒有。頁面上方的說明多了一段「註冊權限 actions:register 同樣疊加在「智能體 + 貢獻者」金鑰上……標「授權註冊」。」
+
+![API 金鑰：actions:register 與「Action 權限」按鈕](images/acceptance/75-keys-register-scope.png)
+
+點註冊助手那一行的 **Action 權限**。**預期**：對話框問「「註冊助手」（agent-…）可以經 API 註冊和綁定 Action 嗎？」，勾選框已勾上；關閉不改。
+
+![Action 權限對話框](images/acceptance/76-keys-register-dialog.png)
+
+### S2 智能體在用戶同意後註冊 Action
+
+讀場景目錄和契約，按「dryRun → 交給用戶審閱 → 附 reviewVersion 寫入」的順序註冊一個 Action：
+
+```bash
+api $REG GET /api/v1/pipelines/P-0005/scenes
+api $REG GET "/api/v1/pipelines/P-0005/scenes/tech-dms-list-databases?objectKind=%E6%95%B8%E6%93%9A%E5%BA%AB"
+export ACT='{"name":"驗收：列出數據庫","kind":"校驗","pipelineId":"P-0005","objectKinds":["數據庫"],"rpa":{"sceneId":"tech-dms-list-databases","revision":2,"contentHash":"hash-tech-dms-list-databases-v2","loginRole":"dev4dms","inputs":{"databasePrefix":"{locator.databasePrefix}","environment":"生产"}},"locator":{"pattern":"^(?<databasePrefix>[^.\\s]+)$","example":"adb_wdk_scm_dpartner"},"check":{"mode":"exists","expect":[{"output":"databaseName","equals":"{locator.databasePrefix}"},{"output":"environment","equals":"生产"}]},"evidence":{"keep":["databaseName","environment"]},"review":{"readOnly":true}}'
+api $REG POST /api/v1/actions "{\"dryRun\":true,${ACT#\{}"
+export RV='<上一步返回的 data.reviewVersion>'
+api $REG POST /api/v1/actions "$ACT"
+api $REG POST /api/v1/actions "{\"version\":\"$RV\",${ACT#\{}"
+```
+
+（`${ACT#\{}` 是去掉 `$ACT` 開頭的 `{`，在前面加上 `dryRun` 或 `version` 欄位。）
+
+**預期**
+
+1. HTTP 200，6 個場景。
+2. HTTP 200；`revision.contentHash` 是 `hash-tech-dms-list-databases-v2`，`conformance` 全是 ok，`draft` 的入參、判定規則和上面 `$ACT` 相同（`$ACT` 只是補了定位示例、把 `review.readOnly` 改成 `true`）。
+3. HTTP 200，沒有 `commit`；`dryRun: true`、`id: ACT-0028`、`created: true`、`before: null`、`method: delegated`、`scope: actions:register`，`reviewVersion` 是 64 位十六進位；`action.review` 的 `by` 是註冊助手的金鑰 ID。把 `action` 交給用戶審閱。
+4. HTTP 400，`version_required`：「授權註冊必須附審閱版本 version：先帶 dryRun: true 調用……」。
+5. HTTP 201，有 `commit`；`data.review` 是 `{ readOnly: true, by: agent-…, method: delegated, scope: actions:register, reviewedVersion: <第 3 步的 reviewVersion> }`，`data.change.by` 是註冊助手。
+
+打開 **動力層 › Action**，點「驗收：列出數據庫」。**預期**：狀態 **最新**、版本 v2；「只讀確認」寫「agent-… 於 … 確認只讀 · 授權註冊（actions:register）」，下一行「最近修改」寫「註冊助手（agent-…） · 時間 · 授權註冊（actions:register）」。**總覽 › 變更記錄** 最新一條的作者是「註冊助手」，說明是「[動力層] Action ACT-0028 驗收：列出數據庫（校驗）（授權金鑰 註冊助手（agent-…，actions:register））」。
+
+![授權註冊的 Action：只讀確認和最近修改都標「授權註冊」](images/acceptance/77-action-delegated-register.png)
+
+掛到客體不需要這項權限：
+
+```bash
+api $REG POST /api/v1/objects '{"name":"驗收：補貨庫","category":"數字","kind":"數據庫","locator":"adb_wdk_scm_dpartner","actionIds":["ACT-0028"]}'
+export OID='<上一步返回的 data.id>'
+api $REG POST /api/v1/actions/ACT-0028/preview "{\"objectId\":\"$OID\"}"
+```
+
+**預期**：HTTP 201；預覽 HTTP 200，`inputs` 是 `{ databasePrefix: adb_wdk_scm_dpartner, environment: 生产 }`，`problems` 為空，不派發運行。
+
+### S3 智能體在用戶同意後採用新版本
+
+```bash
+api $REG POST /api/v1/actions/review-plan '{"ids":["ACT-0011","ACT-0012"]}'
+api $REG POST /api/v1/actions/review '{"ids":["ACT-0011","ACT-0012"],"readOnly":true}'
+export V11='<第 1 步 ACT-0011 的 reviewVersion>' V12='<第 1 步 ACT-0012 的 reviewVersion>'
+api $REG POST /api/v1/actions/review "{\"readOnly\":true,\"items\":[{\"id\":\"ACT-0011\",\"version\":\"$V11\"},{\"id\":\"ACT-0012\",\"version\":\"$V12\"}]}"
+```
+
+**預期**
+
+1. HTTP 200，沒有 `commit`；一組 tech-dms-sql-query，`to: 6`，`changes` 是 v3 → v6 的差異；兩個 Action 都是 `state: outdated`、`blocked: false`，各有一個 `reviewVersion`。
+2. HTTP 400，`version_required`：授權金鑰必須用 `items` 逐個附版本。
+3. HTTP 200，`updated` 是 ACT-0011、ACT-0012 從 v3 到 v6，一次提交，說明以「（授權金鑰 註冊助手（agent-…，actions:register））」結尾。後台 Action 列表裡這兩個變成 **最新 v6**，詳情的「只讀確認」標「授權註冊」。
+
+### S4 授權註冊的限制
+
+| 操作 | 預期 |
+| --- | --- |
+| 把 S2 第 3 步的 dryRun 再做一次，再把 `$ACT` 的名稱改成「驗收：列出數據庫（改名）」後帶舊的 `$RV` 寫入 | HTTP 409，`stale_action`：「要註冊的 Action 在審閱後變了……」，`error.current.reviewVersion` 是新的版本 |
+| 把 `$ACT` 的 `contentHash` 改成 `made-up` 再 dryRun | HTTP 409，`content_hash_mismatch`；改成 `"revision":1` 時 HTTP 409，`revision_not_published`，`error.current.revision` 是 2 |
+| 把 `$ACT` 的入參改成 `{"environment":"生产","nope":"x"}` 再 dryRun | HTTP 422，`review_blocked`，`problems` 有 `input_removed`（nope）和 `input_unmapped`（databasePrefix） |
+| 用 `$REG` 新建管道：`POST /api/v1/pipelines '{"name":"x","type":"mock"}'`；試運行：`POST /api/v1/actions/ACT-0028/trial "{\"objectId\":\"$OID\"}"` | 都是 HTTP 403，`forbidden`：管道本身和試運行仍只限負責人 |
+| 用一把沒有附加權限的「智能體 · 貢獻者」金鑰讀場景目錄 `GET /api/v1/pipelines/P-0005/scenes` | HTTP 403，`forbidden`，訊息寫明「或金鑰權限 actions:register（註冊和綁定 Action）」 |
+| 在金鑰頁點註冊助手的 **Action 權限**，取消勾選並保存，再做一次 S3 第 1 步 | HTTP 403；「附加權限」欄變成 — |
+| 用管理員密碼試發放「人 · 負責人」金鑰並帶 `"scopes":["actions:register"]`（`POST /admin/api/keys`） | HTTP 400，`invalid_scope`：附加權限只疊加在「智能體 + 貢獻者」上 |
+
+驗收完按 Ctrl+C 結束演示環境。
+
+---
+
 ## 驗收記錄表
 
 | 編號 | 驗收項 | 預期結果 | 結果 |
 | --- | --- | --- | --- |
-| 1 | 自動化測試 | 全部通過（143 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
+| 1 | 自動化測試 | 全部通過（148 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
 | A1 | 啟動服務 | 打印服務地址、知識倉庫、教程地址 | ☐ |
 | A2 | 登入保護 | 錯誤密碼被拒，正確密碼進入後台 | ☐ |
 | B1 | 載入示例資料 | 26 個主體；重複載入被拒 | ☐ |
@@ -1898,6 +1993,10 @@ api $PUB POST /api/v1/docs/$PID/publish "{\"etag\":\"$PETAG\",\"note\":\"用戶�
 | R4 | 拒絕的情況 | 未登入 401；消費者 403；不在審閱人名單 403；沒有修訂 409 | ☐ |
 | R5 | 授權發布 | 發放時勾選 docs:publish；不附 etag 400；dryRun 返回 etag 與 delegated；附 etag 發布 200；標題下方、歷史和變更記錄標「授權發布」，作者是發布助手 | ☐ |
 | R6 | 授權發布的限制 | 審閱後改過 409 stale_draft；廢止 403；不在審閱人名單 403；收回後 403；人員金鑰帶 docs:publish 400 | ☐ |
+| S1 | 授予註冊權限 | 發放時勾選 actions:register；列表顯示權限和「Action 權限」按鈕；只限「智能體 + 貢獻者」 | ☐ |
+| S2 | 授權註冊 Action | dryRun 返回 reviewVersion 與 delegated、不提交；不附 version 400；附 version 201；詳情和變更記錄標「授權註冊」；掛到客體只要貢獻者 | ☐ |
+| S3 | 授權採用新版本 | 審閱計劃帶每個 Action 的 reviewVersion；只給 ids 400；附 items 後一次採用 v6 | ☐ |
+| S4 | 授權註冊的限制 | 審閱後改過 409 stale_action；內容雜湊、版本不符 409；映射對不上 422；管道與試運行 403；沒有權限、收回後 403；人員金鑰帶 actions:register 400 | ☐ |
 
 ---
 

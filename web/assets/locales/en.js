@@ -1827,5 +1827,12 @@ export default {
   "發布權限": "Publish permission",
   "附加權限：允許發布文檔": "Extra permissions: allow publishing documents",
   "「{name}」（{id}）可以經 API 發布文檔嗎？取消勾選即收回，之後發布會返回 403。": "May “{name}” ({id}) publish documents through the API? Untick to revoke; publishing then returns 403.",
-  "授權發布（{scope}）": "Delegated publish ({scope})"
+  "授權發布（{scope}）": "Delegated publish ({scope})",
+  "註冊和綁定 Action": "Register and bind Actions",
+  "註冊權限 actions:register 同樣疊加在「智能體 + 貢獻者」金鑰上：持有的金鑰可以在用戶審閱並明確同意後經 API 在已登記的管道上註冊 Action（RPA Action 鎖定場景目前的發布版本並確認只讀）、修改 Action、採用場景的新發布版本（必須附 dryRun 或審閱計劃返回的審閱版本；啟用時向 RPA 核對版本和內容雜湊）。管道本身的新建、修改、測試和 Action 試運行仍由負責人執行；把 Action 掛到客體只需貢獻者。審計記為這把金鑰，標「授權註冊」。": "The register permission actions:register is also added to “agent + contributor” keys: a key with it may, after the user has reviewed and explicitly agreed, register Actions on existing pipelines through the API (an RPA Action locks the scene's current published revision and is confirmed read-only), modify Actions and adopt a scene's new published revision (the review version returned by dryRun or the review plan is required; when enabling, the revision and content hash are checked with the RPA). Creating, modifying and testing pipelines and trial runs of Actions are still done by owners; attaching an Action to objects only needs a contributor. The audit records this key and marks it “Delegated registration”.",
+  "Action 權限": "Action permission",
+  "附加權限：允許註冊和綁定 Action": "Extra permission: allow registering and binding Actions",
+  "「{name}」（{id}）可以經 API 註冊和綁定 Action 嗎？取消勾選即收回，之後註冊、修改、採用新版本會返回 403。": "May “{name}” ({id}) register and bind Actions through the API? Untick to revoke; registering, modifying and adopting new revisions then return 403.",
+  "授權註冊（{scope}）": "Delegated registration ({scope})",
+  "最近修改": "Last changed"
 };

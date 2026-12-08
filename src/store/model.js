@@ -112,19 +112,24 @@ export const ID_PREFIX = {
 //   bindings:confirm    確認客體綁定 L1 / L2 → L0
 // 發布權限與確認權限規則相同（必須附審閱版本 = 草稿的 etag、受指定審閱人與四眼限制；見 docs/api/doc-publish.md）：
 //   docs:publish        發布文檔（草稿或修訂成為新版本）
+// 註冊權限與確認權限規則相同（必須附審閱版本 = dryRun 或審閱計劃返回的 reviewVersion；見 docs/api/action-register.md）：
+//   actions:register    註冊 Action（綁到管道、鎖定場景版本並確認只讀）、修改 Action、採用場景的新發布版本
 export const SCOPE_CONFIRM_ASSERTIONS = 'assertions:confirm';
 export const SCOPE_CONFIRM_RELATIONS = 'relations:confirm';
 export const SCOPE_CONFIRM_BINDINGS = 'bindings:confirm';
 export const SCOPE_PUBLISH_DOCS = 'docs:publish';
+export const SCOPE_REGISTER_ACTIONS = 'actions:register';
 /** 條目種類 → 確認它需要的權限。 */
 export const CONFIRM_SCOPES = { assertion: SCOPE_CONFIRM_ASSERTIONS, relation: SCOPE_CONFIRM_RELATIONS, binding: SCOPE_CONFIRM_BINDINGS };
 export const CONFIRM_SCOPE_LIST = Object.values(CONFIRM_SCOPES);
-export const API_KEY_SCOPES = [...CONFIRM_SCOPE_LIST, SCOPE_PUBLISH_DOCS];
+export const API_KEY_SCOPES = [...CONFIRM_SCOPE_LIST, SCOPE_PUBLISH_DOCS, SCOPE_REGISTER_ACTIONS];
 export const hasScope = (principal, scope) => Array.isArray(principal?.scopes) && principal.scopes.includes(scope);
 /** 金鑰持有的確認權限（按 API_KEY_SCOPES 的順序）。 */
 export const confirmScopesOf = principal => CONFIRM_SCOPE_LIST.filter(s => hasScope(principal, s));
 /** 疊加了發布權限的「智能體 + 貢獻者」金鑰（授權發布）。 */
 export const canDelegatePublish = principal => principal?.kind === 'agent' && principal.role === 'contributor' && hasScope(principal, SCOPE_PUBLISH_DOCS);
+/** 疊加了註冊權限的「智能體 + 貢獻者」金鑰（授權註冊 Action）。 */
+export const canDelegateRegister = principal => principal?.kind === 'agent' && principal.role === 'contributor' && hasScope(principal, SCOPE_REGISTER_ACTIONS);
 
 // 文檔庫（見 docs/design/document-library.md）：狀態、修訂狀態、模板類別、欄位類型。枚舉值是 API 的值，保持繁體原文。
 export const DOC_STATUS = ['草稿', '待審', '已發布', '已廢止'];

@@ -162,6 +162,8 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 **場景發布新版本後的審閱：** **動力層 › Action** 頁頂部提示「N 個 Action 等你審閱」，表格可以按 全部 / 待審閱 / 最新 / 不可用 篩選，版本欄寫成 `v3 → v6`。勾選多個（或點 **審閱全部**）後，審閱窗口按場景分組：同一個場景只看一次版本變化（新增、刪除、改了哪些入參和出參），並逐個 Action 檢查原來的入參和判定規則是否還對得上。對得上的整組按 **確認只讀並採用** 一次提交；對不上的（例如入參改名）標「要先修改」，點 **修改後採用** 在表單裡改好再採用。API 是 `GET /api/v1/actions/status`、`POST /api/v1/actions/review-plan` 和 `POST /api/v1/actions/review`。
 
+**智能體經 API 註冊（授權註冊）：** 管理員在「智能體 + 貢獻者」金鑰上疊加附加權限 `actions:register`（**接入 › API 金鑰** 的 **Action 權限**），這把金鑰就可以在用戶審閱並同意後經 API 讀場景目錄和契約、註冊 Action（綁到管道、鎖定場景目前的發布版本並確認只讀）、修改 Action、採用新發布版本。規則與授權確認 L0 相同：先 `dryRun` 拿到 `reviewVersion` 交給用戶審閱，寫入時必須附上（不附 400，審閱後變了 409）；啟用時向 RPA 核對版本、內容雜湊和映射；審計記為這把金鑰並標「授權註冊」。管道本身和試運行仍只限負責人；把 Action 掛到客體只要貢獻者。見 [docs/api/action-register.md](docs/api/action-register.md)。
+
 想不接真實 RPA 先看一遍：`npm run demo:rpa` 會啟動示意 RPA 和一個預填了 22 個 Action（16 個待審閱）的知識庫，打開 http://127.0.0.1:8090，密碼 `demo-pass`。
 
 執行記錄存在 `DATA_DIR/executions/<倉庫>/`，不進知識倉庫；服務重啟後未結束的執行會用原冪等鍵繼續，不會重複派發。
@@ -211,6 +213,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 有效期初值 30 / 90 / 180 天，負責人可按主體調整 | `config.yaml`、主體 `expiryDays` |
 | 動態值不存儲，經取值 Action 實時獲取；MVP 只讀 | `src/services/actions.js` |
 | RPA 管道與校驗 Action：場景契約、草稿、版本鎖定、異步執行與判定、寫回前的過期檢查 | `src/store/rpa.js`、`src/services/rpa.js`、`src/services/executions.js`、`KnowledgeStore.applyExecutionResult` |
+| 註冊和修改 Action 只限負責人，除非管理員在「智能體 + 貢獻者」金鑰上疊加 `actions:register`（dryRun 後必須附審閱版本，啟用時向 RPA 核對版本與映射；管道本身仍只限負責人，見 [授權註冊](docs/api/action-register.md)） | `actionMode`、`planAction`、`upsertAction`、`requireActionRegister` |
 | 智能體使用規約 6 步（解析、動態值、按層級、引用、未收錄、反饋） | `src/services/ask.js` |
 | 三類保鮮觸發（時間、客體變更、使用反饋）；重驗按「使用頻率 × 出錯代價」排序 | 排程任務、`revalidationQueue` |
 | 健康指標：L0 覆蓋率、待重驗數、未收錄查詢數、L0 錯誤反饋數 | `KnowledgeStore.health`、後台「健康指標」 |
@@ -220,7 +223,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 ## API 概覽
 
-認證：`Authorization: Bearer <API 金鑰>`。角色：`consumer`（讀與問答）、`contributor`（另可提交知識）、`owner`（只能是人；確認晉升、裁決、判定失效、配置動力層）。管道金鑰提交的知識按管道校驗結果直接定級。不新增類型或角色：管理員可以在「智能體 + 貢獻者」金鑰上按種類疊加附加權限：`assertions:confirm`（斷言）、`relations:confirm`（關係）、`bindings:confirm`（客體綁定），讓智能體在用戶明確同意後把已審閱的 L1、L2 條目確認為 L0（只限有權限的種類、必須附 `reviewVersion`，L0 仍需證據，沒有時在確認請求中附來源；審計記為該金鑰和所用權限），用法、授予方法和錯誤碼見 [docs/api/assertion-confirm.md](docs/api/assertion-confirm.md)。主體續期用 `POST /api/v1/subjects/renew`：所選主體下的 L0 條目有效期從現在重新起算，可按種類、到期天數篩選，`dryRun` 先看計畫（授權金鑰只能續期它有確認權限的種類，必須逐條附審閱版本），見 [docs/api/subject-renew.md](docs/api/subject-renew.md)。回應格式 `{ data, commit?, warnings? }`，錯誤 `{ error: { code, message } }`。完整列表見後台「接入 › API 參考」或 `GET /api/v1/openapi.json`。
+認證：`Authorization: Bearer <API 金鑰>`。角色：`consumer`（讀與問答）、`contributor`（另可提交知識）、`owner`（只能是人；確認晉升、裁決、判定失效、配置動力層）。管道金鑰提交的知識按管道校驗結果直接定級。不新增類型或角色：管理員可以在「智能體 + 貢獻者」金鑰上按種類疊加附加權限：`assertions:confirm`（斷言）、`relations:confirm`（關係）、`bindings:confirm`（客體綁定），讓智能體在用戶明確同意後把已審閱的 L1、L2 條目確認為 L0（只限有權限的種類、必須附 `reviewVersion`，L0 仍需證據，沒有時在確認請求中附來源；審計記為該金鑰和所用權限），用法、授予方法和錯誤碼見 [docs/api/assertion-confirm.md](docs/api/assertion-confirm.md)。主體續期用 `POST /api/v1/subjects/renew`：所選主體下的 L0 條目有效期從現在重新起算，可按種類、到期天數篩選，`dryRun` 先看計畫（授權金鑰只能續期它有確認權限的種類，必須逐條附審閱版本），見 [docs/api/subject-renew.md](docs/api/subject-renew.md)。動力層的註冊權限 `actions:register` 同樣疊加在「智能體 + 貢獻者」金鑰上：在用戶審閱並同意後註冊、修改 Action 和採用場景新版本（先 `dryRun` 取 `reviewVersion`，寫入時必須附上），見 [docs/api/action-register.md](docs/api/action-register.md)。回應格式 `{ data, commit?, warnings? }`，錯誤 `{ error: { code, message } }`。完整列表見後台「接入 › API 參考」或 `GET /api/v1/openapi.json`。
 
 ```bash
 # 三方智能體拉取教程（公開）

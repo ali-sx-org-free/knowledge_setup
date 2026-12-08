@@ -7,6 +7,9 @@ const E = (method, path, summary, role, { body, query, tag, scopes, conflict } =
 const CONFIRM_SCOPES = ['assertions:confirm', 'relations:confirm', 'bindings:confirm'];
 // 發布端點：人按模板規則；疊加了 docs:publish 的智能體金鑰代為發布（必須附審閱過的草稿 etag）
 const PUBLISH_SCOPES = ['docs:publish'];
+// 註冊 Action（讀場景、預覽、審閱計劃、註冊、修改、採用新版本）：負責人；疊加了 actions:register 的智能體金鑰代為註冊（必須附 reviewVersion）
+const REGISTER_SCOPES = ['actions:register'];
+const REGISTER_CONFLICT = tk('Action 或場景在審閱後已變更（stale_action、revision_not_published、content_hash_mismatch、archived、not_published）');
 
 const ENDPOINTS = [
   E('get', '/prompt', tk('拉取智能體教程（Markdown）；?role=producer|consumer&format=json'), 'public', { tag: tk('教程'), query: ['role', 'format'] }),
@@ -61,15 +64,16 @@ const ENDPOINTS = [
   E('post', '/conflicts/{id}/resolve', tk('裁決衝突'), 'owner', { tag: tk('負責人'), body: { winner: 'string', reason: 'string' } }),
   E('post', '/validate-all', tk('對全部可校驗知識執行校驗'), 'owner', { tag: tk('負責人'), body: { onlyPending: 'boolean' } }),
   E('post', '/pipelines', tk('新增管道'), 'owner', { tag: tk('動力層') }),
-  E('post', '/actions', tk('新增 Action'), 'owner', { tag: tk('動力層') }),
+  E('post', '/actions', tk('註冊 Action（綁到管道；RPA Action 鎖定場景版本，啟用時確認只讀）；dryRun 只做全部檢查，返回寫入後的 Action 和 reviewVersion，不寫入。疊加了 actions:register 的智能體金鑰必須附 version（dryRun 返回的 reviewVersion）'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: REGISTER_CONFLICT, body: { name: 'string', kind: '校驗|取值', pipelineId: 'string', objectKinds: 'string[]', rpa: '{sceneId,revision,contentHash,inputs}', locator: '{pattern,example}', check: '{mode,expect}', evidence: '{keep,digest}', review: '{readOnly}', enabled: 'boolean', permission: 'consumer|contributor|owner', dryRun: 'boolean', version: 'reviewVersion' } }),
+  E('put', '/actions/{id}', tk('修改 Action（欄位同註冊）；dryRun 返回修改前後與 reviewVersion，不寫入；授權金鑰必須附 version'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: REGISTER_CONFLICT, body: { name: 'string', pipelineId: 'string', rpa: '{sceneId,revision,contentHash,inputs}', review: '{readOnly}', enabled: 'boolean', dryRun: 'boolean', version: 'reviewVersion' } }),
   E('post', '/pipelines/{id}/test', tk('測試管道；RPA 管道另做最小權限體檢'), 'owner', { tag: tk('動力層') }),
-  E('get', '/pipelines/{id}/scenes', tk('RPA 場景目錄（已發布、未歸檔；?all=1 全部）'), 'owner', { tag: tk('動力層'), query: ['q', 'domain', 'category', 'all'] }),
-  E('get', '/pipelines/{id}/scenes/{sceneId}', tk('RPA 場景契約、可註冊規範檢查與 Action 草稿'), 'owner', { tag: tk('動力層'), query: ['revision', 'objectKind', 'source'] }),
-  E('post', '/actions/{id}/preview', tk('RPA Action 預覽：定位分組、RPA 入參與守衛期望值（不派發）'), 'owner', { tag: tk('動力層'), body: { objectId: 'string', locator: 'string' } }),
-  E('get', '/actions/status', tk('全部 Action 的版本狀態：current / outdated / draft / unpublished / archived / scene_missing / unknown；附各 RPA 管道是否連得上'), 'owner', { tag: tk('動力層') }),
-  E('post', '/actions/review-plan', tk('批量審閱計劃（不寫入）：按管道和場景分組，給出每個舊版本到新發布版本的契約差異，以及每個 Action 的映射檢查（error 會擋住採用）'), 'owner', { tag: tk('動力層'), body: { ids: 'string[]' } }),
-  E('post', '/actions/review', tk('批量審閱並採用新發布版本：一次提交；檢查不通過或已是最新的列在 skipped'), 'owner', { tag: tk('動力層'), body: { ids: 'string[]', readOnly: 'true' } }),
-  E('post', '/actions/{id}/review', tk('RPA Action 審閱新發布版本並鎖定；映射對不上時返回 422 review_blocked 和 problems'), 'owner', { tag: tk('動力層'), body: { readOnly: 'boolean', revision: 'integer', enabled: 'boolean' } }),
+  E('get', '/pipelines/{id}/scenes', tk('RPA 場景目錄（已發布、未歸檔；?all=1 全部）'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: false, query: ['q', 'domain', 'category', 'all'] }),
+  E('get', '/pipelines/{id}/scenes/{sceneId}', tk('RPA 場景契約、可註冊規範檢查與 Action 草稿'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: false, query: ['revision', 'objectKind', 'source'] }),
+  E('post', '/actions/{id}/preview', tk('RPA Action 預覽：定位分組、RPA 入參與守衛期望值（不派發）'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: false, body: { objectId: 'string', locator: 'string' } }),
+  E('get', '/actions/status', tk('全部 Action 的版本狀態：current / outdated / draft / unpublished / archived / scene_missing / unknown；附各 RPA 管道是否連得上'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: false }),
+  E('post', '/actions/review-plan', tk('批量審閱計劃（不寫入）：按管道和場景分組，給出每個舊版本到新發布版本的契約差異，以及每個 Action 的映射檢查（error 會擋住採用）和審閱版本 reviewVersion'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: false, body: { ids: 'string[]' } }),
+  E('post', '/actions/review', tk('批量審閱並採用新發布版本：一次提交；檢查不通過或已是最新的列在 skipped；授權金鑰用 items 逐個附審閱計劃的 reviewVersion，任何一個已變更整批拒絕'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: REGISTER_CONFLICT, body: { ids: 'string[]', items: '[{id,version:reviewVersion}]', readOnly: 'true' } }),
+  E('post', '/actions/{id}/review', tk('RPA Action 審閱新發布版本並鎖定；映射對不上時返回 422 review_blocked 和 problems；授權金鑰必須附審閱計劃的 version'), 'owner', { tag: tk('動力層'), scopes: REGISTER_SCOPES, conflict: REGISTER_CONFLICT, body: { readOnly: 'boolean', revision: 'integer', enabled: 'boolean', version: 'reviewVersion' } }),
   E('post', '/actions/{id}/trial', tk('RPA Action 試運行（走完整流程，不寫回）'), 'owner', { tag: tk('動力層'), body: { objectId: 'string' } }),
   E('get', '/docs', tk('文檔列表與搜索；view 是智能視圖名'), 'consumer', { tag: tk('文檔'), query: ['q', 'folder', 'tags', 'tagMode', 'template', 'status', 'subjectId', 'objectId', 'owner', 'view', 'drafts', 'obsolete', 'sort', 'limit', 'cursor'] }),
   E('get', '/doc-sections', tk('段級搜索：返回命中的章節、錨點、摘錄與引用寫法'), 'consumer', { tag: tk('文檔'), query: ['q', 'folder', 'limit', 'full'] }),
@@ -135,7 +139,7 @@ export function buildOpenApi(baseUrl) {
       'x-scopes': e.scopes ? [...e.scopes] : undefined,
       parameters: params.length ? params : undefined,
       requestBody: e.body ? { required: true, content: { 'application/json': { schema: schemaFor(e.body) } } } : undefined,
-      responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.conflict ? { 409: { description: tr(e.conflict) } } : e.scopes ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
+      responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.conflict ? { 409: { description: tr(e.conflict) } } : e.scopes && e.conflict !== false ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
       security: e.role === 'public' ? [] : undefined
     };
     (paths[e.path] ||= {})[e.method] = op;

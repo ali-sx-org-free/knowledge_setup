@@ -164,6 +164,25 @@ POST ${api}/items/confirm-batch
 \`\`\`
 ${tr('這個例子要求金鑰同時有 `assertions:confirm`、`relations:confirm`、`bindings:confirm`；缺少任何一項，整批返回 403 `scope_mismatch`。')}
 
+### ${tr('授權註冊 Action（僅限疊加了註冊權限的金鑰）')}
+${tr('管理員可以在你的「智能體 + 貢獻者」金鑰上疊加註冊權限 `actions:register`（不改變類型和角色，規則與授權確認相同）。有了它，你可以在**用戶已審閱並明確同意**之後，代為在已登記的管道上註冊 Action（RPA Action 鎖定場景目前的發布版本並確認只讀）、修改 Action、採用場景的新發布版本。沒有用戶的明確同意時不要調用；管道本身的新建、修改、測試和 Action 試運行仍由負責人執行。')}
+
+1. ${tr('讀場景：`GET {api}/pipelines` 找到 RPA 管道；`GET {api}/pipelines/{id}/scenes` 列出已發布的場景；`GET {api}/pipelines/{id}/scenes/{sceneId}?objectKind=數據表` 返回場景契約、可註冊規範檢查（`conformance`）和 Action 草稿（`draft`，已鎖定目前的發布版本和 `contentHash`）。', { api })}
+2. ${tr('先帶 `"dryRun": true` 調用 `POST {api}/actions`（修改用 `PUT {api}/actions/{id}`）：做全部檢查（啟用時還向 RPA 核對要鎖定的版本），返回寫入後的 Action（`action`）、修改前的 Action（`before`）和 `reviewVersion`，不寫入。把場景、鎖定的版本、定位格式、入參映射、判定規則、適用的客體種類原樣交給用戶審閱。', { api })}
+3. ${tr('用戶同意後用同一個請求體再調用一次，去掉 `dryRun`，附 `version`（即 reviewVersion）。啟用 RPA Action 要帶 `"review": {"readOnly": true}`，表示用戶確認這個場景只讀、沒有下單、審批、修改數據等業務副作用；還沒確認就帶 `"enabled": false` 存為草稿。')}
+4. ${tr('場景發布新版本後：`POST {api}/actions/review-plan` 帶 `{"ids": [...]}` 讀審閱計劃（版本差異、映射檢查、每個 Action 的 `reviewVersion`），交給用戶審閱；同意後調用 `POST {api}/actions/review`，帶 `"readOnly": true` 和 `"items": [{"id": "ACT-0007", "version": "<reviewVersion>"}]`（單個用 `POST {api}/actions/{id}/review` 帶 `version`）。', { api })}
+5. ${tr('掛到客體（綁定）：`PATCH {api}/objects/{id}` 帶完整的 `actionIds` 列表，貢獻者即可，不需要這項權限；掛上後用 `POST {api}/validate/{id}` 帶 `actionId` 在綁定上發起校驗。', { api })}
+6. ${tr('400 `version_required`：沒有附 version；409 `stale_action`：Action 或請求在審閱後變了，重新 dryRun（或重新讀審閱計劃）並請用戶再審；409 `revision_not_published` / `content_hash_mismatch`：要鎖定的不是場景目前的發布版本，或內容雜湊對不上，重新讀取場景；403 `forbidden`：這把金鑰沒有註冊權限。')}
+7. ${tr('Action 的 `change` 和這次新記的只讀確認 `review` 記下你的金鑰、`method: delegated`、所用權限和審閱版本；Git 提交說明寫「授權金鑰 名稱（金鑰 ID，actions:register）」，提交作者是你的金鑰，不會記成負責人。')}
+
+\`\`\`json
+POST ${api}/actions
+{ "name": "DMS 查詢建表語句", "kind": "校驗", "pipelineId": "P-0002", "objectKinds": ["數據表"],
+  "rpa": { "sceneId": "tech-dms-sql-show-create-table", "revision": 6, "contentHash": "<contentHash>", "inputs": { "databasePrefix": "{locator.databasePrefix}", "tableName": "{locator.tableName}", "environment": "生產" } },
+  "locator": { "pattern": "^(?<databasePrefix>[^.]+)\\\\.(?<tableName>[^.]+)$" }, "check": { "mode": "exists", "expect": [{ "output": "tableName", "equals": "{locator.tableName}" }] },
+  "review": { "readOnly": true }, "version": "<reviewVersion>" }
+\`\`\`
+
 ### ${tr('錯誤')}
 ${tr('錯誤回應為 {format}。常見 code：{codes}。按 message 修正後重試，不要繞過規則。', { format: '`{"error": {"code": "...", "message": "..."}}`', codes: list(['duplicate_name', 'relation_direction', 'alias_rule', 'unknown_object', 'agent_cannot_promote', 'single_owner'].map(c => `\`${c}\``)) })}
 ${tr('錯誤訊息按請求語言返回：`?lang=zh-TW|zh-CN|en` 或 `Accept-Language` 標頭。')}

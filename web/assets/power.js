@@ -391,11 +391,15 @@ async function editRpaAction(ctx, a) {
 }
 
 // ------------------------------------------------------------------ Action 詳情
+/** 授權註冊（actions:register 金鑰代為註冊、修改、採用）的標記；值是 API 的值，不翻譯。 */
+export const delegatedNote = x => (x?.method === 'delegated' ? ` · ${t('授權註冊（{scope}）', { scope: x.scope || 'actions:register' })}` : '');
+/** 最近一次修改：誰、何時；授權金鑰另標權限。 */
+const changeRow = a => (a.change?.by ? `<dt>${esc(t('最近修改'))}</dt><dd>${esc(`${a.change.by.name || a.change.by.id}${a.change.by.name && a.change.by.id ? `（${a.change.by.id}）` : ''}${a.updatedAt ? ` · ${fmtTime(a.updatedAt)}` : ''}${delegatedNote(a.change)}`)}</dd>` : '');
 function rpaDetailHtml(a, row, ctx, pipeName) {
   const ins = Object.entries(a.rpa.inputs || {}).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="mono wrap">${esc(typeof v === 'string' ? v : JSON.stringify(v))}</td><td class="muted nowrap">${/\{locator\./.test(String(v)) ? esc(t('從客體定位取')) : /\{object\./.test(String(v)) ? esc(t('取客體欄位')) : esc(t('固定值'))}</td></tr>`);
   const guards = (a.check?.expect || []).map(e => `<tr><td class="mono">${esc(e.output)}</td><td>${e.nonEmpty ? esc(t('非空')) : `${esc(t('等於'))} <code>${esc(String(e.equals))}</code>`}</td></tr>`);
   const ev = a.evidence || {};
-  const reviewed = a.review?.readOnly ? t('{by} 於 {at} 確認只讀', { by: a.review.by || '—', at: a.review.at ? fmtTime(a.review.at) : '—' }) : t('還沒確認只讀');
+  const reviewed = a.review?.readOnly ? `${t('{by} 於 {at} 確認只讀', { by: a.review.by || '—', at: a.review.at ? fmtTime(a.review.at) : '—' })}${delegatedNote(a.review)}` : t('還沒確認只讀');
   return `${facts([
     [t('狀態'), `${statePill(row.state)}${a.enabled === false && row.state !== 'draft' ? ` ${pill(t('已停用'))}` : ''}`],
     [t('場景'), `${esc(row.sceneName || a.rpa.sceneId)}<span class="cell-sub mono">${esc(a.rpa.sceneId)}</span>`],
@@ -404,7 +408,7 @@ function rpaDetailHtml(a, row, ctx, pipeName) {
     [t('客體種類'), esc((a.objectKinds || []).map(k => tv(k)).join(t('、')) || t('不限'))],
     [t('誰可以發起'), esc(ctx.mapText(ctx.ROLE_TEXT, a.permission) || '—')]
   ])}
-  <dl class="kv detail-kv"><dt>${esc(t('只讀確認'))}</dt><dd>${esc(reviewed)}</dd>${a.locator ? `<dt>${esc(t('定位格式'))}</dt><dd><code class="wrap-code">${esc(a.locator.pattern)}</code>${a.locator.example ? `<span class="cell-sub">${esc(t('例如 {example}', { example: a.locator.example }))}</span>` : ''}</dd>` : ''}${a.description ? `<dt>${esc(t('說明'))}</dt><dd>${esc(a.description)}</dd>` : ''}</dl>
+  <dl class="kv detail-kv"><dt>${esc(t('只讀確認'))}</dt><dd>${esc(reviewed)}</dd>${changeRow(a)}${a.locator ? `<dt>${esc(t('定位格式'))}</dt><dd><code class="wrap-code">${esc(a.locator.pattern)}</code>${a.locator.example ? `<span class="cell-sub">${esc(t('例如 {example}', { example: a.locator.example }))}</span>` : ''}</dd>` : ''}${a.description ? `<dt>${esc(t('說明'))}</dt><dd>${esc(a.description)}</dd>` : ''}</dl>
   <div class="contract-cols"><div><h4 class="dialog-h">${esc(t('入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}</div><div><h4 class="dialog-h">${esc(t('怎樣算通過'))}</h4>${table([t('出參'), t('規則')], guards, '—')}<p class="muted ed-hint">${esc(t('證據保留原值：{keep}；只存雜湊：{digest}', { keep: (ev.keep || []).join(t('、')) || '—', digest: (ev.digest || []).join(t('、')) || '—' }))}</p></div></div>`;
 }
 
@@ -425,7 +429,7 @@ function actionDetail(a, row, ctx, pipeName) {
     [t('請求'), `<span class="mono">${esc(a.request?.method || '')} ${esc(a.request?.path || '')}</span>`],
     [t('輸入 / 輸出'), `${(a.inputs || []).map(i => tag(i.name)).join(' ') || '—'}${a.output?.path ? `<span class="cell-sub">${esc(t('輸出 {path}', { path: a.output.path }))}</span>` : ''}`],
     [t('調用權限'), esc(ctx.mapText(ctx.ROLE_TEXT, a.permission) || '—')]
-  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}${changeRow(a)}</dl>`;
   modal(`${a.id} · ${a.name}`, `${body}${ops ? `<div class="detail-ops">${ops}</div>` : ''}`, null, { wide: !!a.rpa });
 }
 

@@ -6,7 +6,8 @@ import path from 'node:path';
 import YAML from 'yaml';
 import {
   SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, OBJECT_STATUS, ACTION_KINDS, PIPELINE_TYPES,
-  DEFAULT_EXPIRY_DAYS, DEFAULT_DOMAINS, LEVEL_INFO, LEVEL_RANK, ID_PREFIX, kindOfId, maxLevel, hasScope, CONFIRM_SCOPES, confirmScopesOf
+  DEFAULT_EXPIRY_DAYS, DEFAULT_DOMAINS, LEVEL_INFO, LEVEL_RANK, ID_PREFIX, kindOfId, maxLevel, hasScope, CONFIRM_SCOPES, confirmScopesOf,
+  SCOPE_REGISTER_ACTIONS, canDelegateRegister
 } from './model.js';
 import {
   RuleError, normalizeValidity, hasEvidence, sourceOf, capSubmittedLevel, transition, setPending, clearPending,
@@ -40,6 +41,11 @@ const clean = v => (typeof v === 'string' ? v.trim() : v);
 /** 授權確認只疊加在「智能體 + 貢獻者」金鑰上，不新增類型或角色；持有任一確認權限（斷言、關係、綁定）就走授權路徑。 */
 const canDelegateConfirm = p => p?.kind === 'agent' && p.role === 'contributor' && confirmScopesOf(p).length > 0;
 const ITEM_KIND_LABEL = { assertion: tk('斷言'), relation: tk('關係'), binding: tk('綁定') };
+/** Action 審閱版本裡算的部分：寫入後生效的設定（不含時間、審計欄位；只讀確認只看是否確認；新建時不含預計的 ID）。 */
+const actionSpec = (a, creating) => {
+  const { updatedAt, change, review, id, ...rest } = a;
+  return { ...rest, ...(creating ? {} : { id }), ...(review ? { review: { readOnly: review.readOnly === true } } : {}) };
+};
 const notFound = (what, id) => new RuleError(tr('找不到{what} {id}', { what: tr(what), id }), 404, 'not_found');
 
 function compact(value) {
@@ -210,6 +216,11 @@ export class KnowledgeStore {
     const n = (this.counters.get(prefix) || 0) + 1;
     this.counters.set(prefix, n);
     return `${prefix}-${String(n).padStart(4, '0')}`;
+  }
+
+  /** 下一個 ID（不佔用）：dryRun 預告用。 */
+  peekId(prefix) {
+    return `${prefix}-${String((this.counters.get(prefix) || 0) + 1).padStart(4, '0')}`;
   }
 
   fileOf(kind, id) {
@@ -1317,44 +1328,101 @@ export class KnowledgeStore {
     return p;
   }
 
-  upsertAction(t, input, principal) {
+  /**
+   * 誰能註冊、修改 Action（含採用場景的新發布版本）。返回方式：
+   *   manual     管理員、負責人（人）：原有規則不變。
+   *   delegated  疊加了 actions:register 的「智能體 + 貢獻者」金鑰，代為執行用戶已審閱並同意的註冊（與授權確認 L0 同一套規則）：
+   *              必須附審閱版本（dryRun 或審閱計劃返回的 reviewVersion），內容在審閱後變了就拒絕；審計記為這把金鑰。
+   *              不新增類型或角色；管道本身的新建和修改、內置（文檔庫）Action 仍只限負責人。
+   * 其他智能體和管道：403 agent_cannot_register。
+   */
+  actionMode(principal) {
+    if (!principal) throw new RuleError(tr('需要身份驗證'), 401, 'unauthorized');
+    if (canDelegateRegister(principal)) return 'delegated';
+    if (principal.kind === 'agent' || principal.kind === 'pipeline') throw new RuleError(tr('智能體和管道不能註冊或修改 Action：請由負責人註冊；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}', { scope: SCOPE_REGISTER_ACTIONS }), 403, 'agent_cannot_register');
     this.assertOwner(principal);
+    return 'manual';
+  }
+
+  /**
+   * 註冊或修改 Action 的計劃（不寫入）：權限、校驗與規範化，返回寫入後的 Action、修改前的 Action 和審閱版本。
+   * upsertAction 與 dryRun 共用，所以兩者的判斷完全一致。
+   *   reviewVersion  修改前的 Action（新建時為空）+ 寫入後生效的設定 的 SHA-256：任何一邊變了都會不同。
+   *   newReview      這次寫入會新記一次只讀確認（RPA Action 啟用，且場景、版本、內容雜湊與上次確認的不同）。
+   *   reviewed       採用新版本時調用者已核對過的審閱版本（審閱計劃的 reviewVersion），只用於審計。
+   */
+  planAction(input, principal, { reviewed = null } = {}) {
+    const mode = this.actionMode(principal);
     if (!ACTION_KINDS[input.kind]) throw new RuleError(tr('Action 種類必須為 校驗 / 取值（MVP 只讀不寫）'), 400);
     if (!clean(input.name)) throw new RuleError(tr('Action 名稱必填'), 400);
     if (!this.pipelines.has(input.pipelineId)) throw new RuleError(tr('管道 {id} 不存在', { id: input.pipelineId }), 422);
     if (this.pipelines.get(input.pipelineId).type === 'docs' || this.actions.get(input.id)?.builtin) throw new RuleError(tr('內置 Action 由系統建立和維護，不能手動新增或修改'), 400, 'builtin');
-    if (this.pipelines.get(input.pipelineId).type === 'rpa') return this.upsertRpaAction(t, input, principal);
-    if (input.request?.method && !['GET', 'HEAD', 'POST'].includes(String(input.request.method).toUpperCase())) throw new RuleError(tr('MVP 只讀：請求方法限 GET / HEAD / POST（查詢類）'), 400);
-    const id = input.id && this.actions.has(input.id) ? input.id : this.nextId(ID_PREFIX.action);
-    const a = {
-      id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
-      objectKinds: Array.isArray(input.objectKinds) ? input.objectKinds : [],
-      pipelineId: input.pipelineId,
-      request: { method: (input.request?.method || 'GET').toUpperCase(), path: input.request?.path || '/', query: input.request?.query || {}, body: input.request?.body ?? null },
-      inputs: Array.isArray(input.inputs) ? input.inputs : [],
-      output: input.output || null,
-      check: input.kind === '校驗' ? { mode: input.check?.mode || 'exists' } : null,
-      permission: ['consumer', 'contributor', 'owner'].includes(input.permission) ? input.permission : 'consumer',
-      updatedAt: nowIso()
-    };
-    this.actions.set(id, a);
-    t.touch('action', id);
+    const previous = input.id && this.actions.has(input.id) ? this.actions.get(input.id) : null;
+    const id = previous ? previous.id : this.peekId(ID_PREFIX.action);
+    const warnings = [];
+    const by = sourceOf(principal);
+    let a;
+    let newReview = false;
+    if (this.pipelines.get(input.pipelineId).type === 'rpa') {
+      ({ action: a, newReview } = this.buildRpaAction(input, id, previous, by, warnings));
+    } else {
+      if (input.request?.method && !['GET', 'HEAD', 'POST'].includes(String(input.request.method).toUpperCase())) throw new RuleError(tr('MVP 只讀：請求方法限 GET / HEAD / POST（查詢類）'), 400);
+      a = {
+        id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
+        objectKinds: Array.isArray(input.objectKinds) ? input.objectKinds : [],
+        pipelineId: input.pipelineId,
+        request: { method: (input.request?.method || 'GET').toUpperCase(), path: input.request?.path || '/', query: input.request?.query || {}, body: input.request?.body ?? null },
+        inputs: Array.isArray(input.inputs) ? input.inputs : [],
+        output: input.output || null,
+        check: input.kind === '校驗' ? { mode: input.check?.mode || 'exists' } : null,
+        permission: ['consumer', 'contributor', 'owner'].includes(input.permission) ? input.permission : 'consumer',
+        updatedAt: nowIso()
+      };
+    }
+    const version = reviewVersion({ before: previous || null, after: actionSpec(a, !previous) });
+    if (mode === 'delegated') {
+      // 審計：這次寫入用的權限和用戶審閱過的版本；新記的只讀確認同樣標出授權金鑰
+      const audit = { method: 'delegated', scope: SCOPE_REGISTER_ACTIONS, reviewedVersion: reviewed || version };
+      a.change = { by, ...audit };
+      if (newReview) a.review = { ...a.review, ...audit };
+    } else a.change = { by };
+    return { mode, id, action: a, previous, reviewVersion: version, newReview, warnings };
+  }
+
+  /**
+   * 寫入 Action（權限、校驗見 planAction）。授權金鑰必須附審閱版本：
+   *   version   dryRun 返回的 reviewVersion，這裡重新計算並核對（不符 409 stale_action）；
+   *   verified  採用新版本時，路由已對審閱計劃核對過的 reviewVersion。
+   * 負責人附了 version 就核對，沒附時保持原行為。
+   */
+  upsertAction(t, input, principal, { version = null, verified = null } = {}) {
+    const plan = this.planAction(input, principal, { reviewed: verified });
+    if (plan.mode === 'delegated' && !verified && (typeof version !== 'string' || !version)) throw new RuleError(tr('授權註冊必須附審閱版本 version：先帶 dryRun: true 調用，把返回的計劃交給用戶審閱，同意後附上返回的 reviewVersion'), 400, 'version_required');
+    if (version != null && !verified && version !== plan.reviewVersion) throw Object.assign(new RuleError(plan.previous ? tr('Action {id} 或這次的修改在審閱後變了：請重新 dryRun 並請用戶再審', { id: plan.previous.id }) : tr('要註冊的 Action 在審閱後變了：請重新 dryRun 並請用戶再審'), 409, 'stale_action'), { current: { reviewVersion: plan.reviewVersion } });
+    const a = plan.action;
+    if (!plan.previous) a.id = this.nextId(ID_PREFIX.action);
+    plan.warnings.forEach(w => t.warn(w));
+    this.actions.set(a.id, a);
+    t.touch('action', a.id);
     return a;
   }
 
-  /** RPA Action：鎖定審閱過的場景版本；啟用前負責人必須確認只讀（沒有業務副作用）。 */
-  upsertRpaAction(t, input, principal) {
-    const previous = input.id ? this.actions.get(input.id) : null;
+  /** 採用場景新版本前的審閱版本：Action 目前的內容 + 要採用的版本號與內容雜湊。審閱計劃返回它，授權金鑰採用時附上。 */
+  adoptionVersion(action, group) {
+    return reviewVersion({ action, to: group.to, contentHash: group.contentHash });
+  }
+
+  /** RPA Action：鎖定審閱過的場景版本；啟用前負責人（或授權金鑰）必須確認只讀（沒有業務副作用）。 */
+  buildRpaAction(input, id, previous, by, warnings) {
     const spec = normalizeRpaAction(input);
     const enabled = input.enabled !== false;
     const readOnly = input.review?.readOnly === true;
     if (enabled && !readOnly) throw new RuleError(tr('啟用 RPA Action 前，負責人需要審閱場景並確認只讀（review.readOnly: true）：場景不能有下單、審批、修改數據等業務副作用'), 400, 'review_required');
     const objectKinds = Array.isArray(input.objectKinds) ? input.objectKinds.map(String).filter(Boolean) : [];
-    if (!objectKinds.length) t.warn(tr('沒有限定適用的客體種類（objectKinds）：任何客體都能掛這個 Action'));
-    const id = previous ? previous.id : this.nextId(ID_PREFIX.action);
+    if (!objectKinds.length) warnings.push(tr('沒有限定適用的客體種類（objectKinds）：任何客體都能掛這個 Action'));
     const sameReview = previous?.review?.readOnly && previous.rpa?.revision === spec.rpa.revision && previous.rpa?.contentHash === spec.rpa.contentHash && previous.rpa?.sceneId === spec.rpa.sceneId;
-    const review = readOnly ? (sameReview ? previous.review : { readOnly: true, by: sourceOf(principal).id, at: nowIso() }) : { readOnly: false };
-    const a = {
+    const review = readOnly ? (sameReview ? previous.review : { readOnly: true, by: by.id, at: nowIso() }) : { readOnly: false };
+    const action = {
       id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
       objectKinds, pipelineId: input.pipelineId,
       ...spec,
@@ -1364,10 +1432,8 @@ export class KnowledgeStore {
       permission: ['consumer', 'contributor', 'owner'].includes(input.permission) ? input.permission : 'contributor',
       updatedAt: nowIso()
     };
-    if (a.permission === 'consumer') t.warn(tr('RPA 校驗會真實派發運行，建議調用權限至少為 contributor'));
-    this.actions.set(id, a);
-    t.touch('action', id);
-    return a;
+    if (action.permission === 'consumer') warnings.push(tr('RPA 校驗會真實派發運行，建議調用權限至少為 contributor'));
+    return { action, newReview: readOnly && !sameReview };
   }
 
   /** RPA Action 的配置雜湊（執行開始時快照，寫回前比對）。 */

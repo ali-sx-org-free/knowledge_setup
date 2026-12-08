@@ -392,6 +392,7 @@ lastCheck:
 
 - RPA 金鑰只以 `${env:RPA_META_KEY}` 引用，寫進 `config.env`，不進知識倉庫（沿用現有檢查）。
 - 註冊、修改管道和 Action：`owner`（現狀）。發起 RPA 校驗：`contributor` 且滿足 Action 的 `permission`（本次修補）。
+- 2026-12-08 起，Action 的註冊、修改和採用新版本也可以由疊加了附加權限 `actions:register` 的「智能體 + 貢獻者」金鑰在用戶審閱並同意後代為執行（授權註冊，規則與授權確認 L0 相同：dryRun 取 `reviewVersion`、寫入時必須附上；啟用時向 RPA 核對版本、內容雜湊和映射；審計記為這把金鑰）。管道本身、試運行仍只限負責人。見 [docs/api/action-register.md](../api/action-register.md)。
 - 只讀有三道保障：RPA 領域隔離、負責人的只讀聲明、知識庫不接受調用者入參也不傳 `baseUrl`。
 - 傳輸：RPA 的 Agent API 是 HTTP，金鑰明文（ADR 0017 決定局域網內不強制 HTTPS）。知識庫與 RPA 不在同一個受信網段時，要在 RPA 前加 HTTPS 反向代理。
 - 證據：不代理報告和截圖。建表語句這類大欄位只存雜湊和長度；要看原文就點 RPA Portal 連結，權限由 RPA 判斷。
@@ -514,4 +515,5 @@ lastCheck:
 - **終態在寫回之後才出現。** 判定通過時先寫回，再把狀態轉為 `done`，讀到 `done` 時 `effect` 和 `commit` 已確定。
 - **多語言。** 錯誤、體檢、規範檢查和後台文字按請求語言返回（繁體、簡體、英文）。執行說明以「原文 + 參數」保存，`detail` 是繁體原文，API 另外返回按請求語言翻譯的 `detailText`、`reasonText`、`stateName`；寫進知識倉庫的提交說明、`lastCheck.detail` 和層級歷史備註保持繁體原文，後台顯示時再翻譯。
 - **主要程式位置：** `src/store/rpa.js`（規範化、定位解析、入參渲染、守衛、證據）、`src/services/rpa.js`（Agent API 客戶端、場景契約解析、規範檢查、草稿）、`src/services/rpa-review.js`（版本狀態、契約差異、映射檢查、批量審閱計劃）、`src/services/executions.js`（執行服務）、`KnowledgeStore.applyExecutionResult`（寫回前的過期檢查）、`web/assets/power.js`（Action 列表、批量審閱、場景目錄、Action 編輯器）、`test/rpa.test.js`（模擬 RPA 的端到端測試）、`test/power.test.js`（審閱與編輯器的純函數）。
+- **授權註冊（2026-12-08）：** `actions:register` 金鑰可以讀場景目錄、契約、版本狀態、審閱計劃和預覽，並註冊、修改 Action、採用新版本（`requireActionRegister`、`KnowledgeStore.actionMode` / `planAction` / `upsertAction`）。`POST /actions`、`PUT /actions/{id}` 支持 `dryRun`（返回寫入後的 Action、修改前的 Action 和 `reviewVersion`）與 `version`；審閱計劃的每個 Action 帶 `reviewVersion`（Action 目前的內容 + 要採用的版本和內容雜湊），`POST /actions/review` 用 `items: [{id, version}]` 附上。Action 新增 `change`（修改人；授權時另記 `method`、`scope`、`reviewedVersion`），新記的只讀確認同樣記這三項。測試見 `test/action-register-delegated.test.js`。
 - **演示環境：** `npm run demo:rpa` 啟動示意 RPA（6 個場景）和預填好的知識庫（22 個 Action：16 個待審閱、其中 2 個映射對不上，5 個最新，1 個草稿），用來驗收後台交互。

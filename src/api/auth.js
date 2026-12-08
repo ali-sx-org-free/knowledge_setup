@@ -1,7 +1,7 @@
 // 身份與權限：API 金鑰（三方智能體 / 人 / 管道）與後台會話。
 import crypto from 'node:crypto';
 import { tr } from '../i18n/index.js';
-import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, confirmScopesOf } from '../store/model.js';
+import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, confirmScopesOf, canDelegateRegister } from '../store/model.js';
 
 export const ROLE_ORDER = { consumer: 0, contributor: 1, owner: 2 };
 const SESSION_TTL_MS = 12 * 3600 * 1000;
@@ -128,6 +128,18 @@ export function requireConfirm(req, res, next) {
   if (!p) return next(new HttpError(401, tr('需要身份驗證：請帶 Authorization: Bearer <API 金鑰>'), 'unauthorized'));
   if (p.isAdmin || (p.kind !== 'pipeline' && p.role === 'owner') || (p.kind === 'agent' && p.role === 'contributor' && confirmScopesOf(p).length)) return next();
   next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scopes}（每項只能確認對應種類的條目）', { scopes: CONFIRM_SCOPE_LIST.join(' / ') }), 'forbidden'));
+}
+
+/**
+ * 註冊 Action 的入口（讀場景目錄與契約、預覽、審閱計劃、註冊、修改、採用新版本）：負責人角色，或持 actions:register 的金鑰。
+ * 這裡只放行；授權金鑰必須附審閱版本、場景版本核對等由路由與 store.actionMode / upsertAction 判斷。
+ * 管道本身的新建、修改、測試和試運行仍只限負責人。
+ */
+export function requireActionRegister(req, res, next) {
+  const p = req.principal;
+  if (!p) return next(new HttpError(401, tr('需要身份驗證：請帶 Authorization: Bearer <API 金鑰>'), 'unauthorized'));
+  if (p.isAdmin || (p.kind !== 'pipeline' && p.role === 'owner') || canDelegateRegister(p)) return next();
+  next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scope}（註冊和綁定 Action）', { scope: SCOPE_REGISTER_ACTIONS }), 'forbidden'));
 }
 
 export function requireAdmin(req, res, next) {
