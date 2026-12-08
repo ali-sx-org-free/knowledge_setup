@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
 import { RuleError, sourceOf, demoteToL1 } from './validity.js';
-import { OBJECT_CATEGORIES, ID_PREFIX, kindOfId, ASSERTION_TYPES } from './model.js';
+import { OBJECT_CATEGORIES, ID_PREFIX, kindOfId, ASSERTION_TYPES, SCOPE_PUBLISH_DOCS, canDelegatePublish } from './model.js';
 import { normalizeTemplate, checkFields, skeleton, localizeTemplate, HANDBOOK_TEMPLATE } from './doc-templates.js';
 import { lintDoc, hasErrors } from '../services/doc-lint.js';
 import { DocSearch } from '../services/doc-search.js';
@@ -321,7 +321,7 @@ export class DocLibrary {
 
   assertReviewer(p, doc) {
     if (!p) throw fail(401, 'unauthorized', tr('需要身份驗證'));
-    if (p.kind === 'agent' || p.kind === 'pipeline') throw fail(403, 'agent_cannot_publish', tr('智能體和管道不能發布、審閱或廢止文檔；請提交審閱，由人發布'));
+    if (p.kind === 'agent' || p.kind === 'pipeline') throw fail(403, 'agent_cannot_publish', tr('智能體和管道不能退回、廢止或複審文檔，也不能改指定審閱人；這些操作由負責人（人）執行'));
     if (!p.isAdmin && p.role !== 'owner') throw fail(403, 'forbidden', tr('只有負責人可以執行此操作'));
     const ids = doc ? this.reviewersOf(doc) : [];
     if (!p.isAdmin && ids.length && !ids.includes(p.id)) throw fail(403, 'forbidden', tr('你不是 {id} 的指定負責人', { id: doc.id }));
@@ -333,13 +333,27 @@ export class DocLibrary {
     if (!p.isAdmin && p.role !== 'owner') throw fail(403, 'forbidden', tr('只有負責人可以執行此操作'));
   }
 
+  /**
+   * 誰能發布。返回發布方式：
+   *   manual     人（後台或人員金鑰經 API）：模板 approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單。
+   *   delegated  疊加了發布權限 docs:publish 的「智能體 + 貢獻者」金鑰，代為執行用戶已審閱並同意的發布（與授權確認 L0 同一套規則）：
+   *              任何模板都可以，但文檔（或文件夾）指定了審閱人時只限名單；必須附審閱過的草稿版本 etag（publishCheck 核對）。
+   *              不新增類型或角色；退回、廢止、複審、改指定審閱人仍只限負責人。
+   * 其他智能體和管道：403 agent_cannot_publish。
+   */
   assertCanPublish(p, tpl, doc) {
     if (!p) throw fail(401, 'unauthorized', tr('需要身份驗證'));
-    if (p.kind === 'agent' || p.kind === 'pipeline') throw fail(403, 'agent_cannot_publish', tr('智能體和管道不能發布、審閱或廢止文檔；請提交審閱，由人發布'));
+    if (canDelegatePublish(p)) {
+      const ids = doc ? this.reviewersOf(doc) : [];
+      if (ids.length && !ids.includes(p.id)) throw fail(403, 'forbidden', tr('你不是 {id} 的指定負責人', { id: doc.id }));
+      return 'delegated';
+    }
+    if (p.kind === 'agent' || p.kind === 'pipeline') throw fail(403, 'agent_cannot_publish', tr('智能體和管道不能發布文檔：請提交審閱，由具備發布權限的人發布；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}', { scope: SCOPE_PUBLISH_DOCS }));
     if (tpl.approval === 'owner') {
       if (!p.isAdmin && p.role !== 'owner') throw fail(403, 'approval_required', tr('模板「{name}」的文檔要由負責人審閱後發布；請提交審閱', { name: tpl.name }));
       this.assertReviewer(p, doc);
     } else this.store.assertCanContribute(p);
+    return 'manual';
   }
 
   // ------------------------------------------------------------ 視圖
@@ -895,10 +909,10 @@ export class DocLibrary {
   }
 
   /**
-   * 發布：草稿或修訂成為新版本（版本加 1）。首次發布時登記制度客體（或寫回接管的客體）；
-   * affect 中的知識降為 L1 並排入重驗（客體已變化）；bindSubjects 為這些主體綁定文檔客體（L1）。一次提交。
+   * 發布前的全部檢查（不寫入）：權限、四眼、體檢、同名、受影響的知識、順手綁定。publish 先調用它，
+   * dryRun 只返回它的結果，所以兩者的判斷完全一致；經 API 發布的人可以先確認自己有權限、發布後會發生什麼。
    */
-  publish(t, id, input = {}, principal) {
+  publishCheck(id, input = {}, principal, { dryRun = false } = {}) {
     const st = this.store;
     const doc = this.get(id);
     let source = doc.draft;
@@ -909,28 +923,80 @@ export class DocLibrary {
     if (doc.pub?.meta.status === '已廢止') throw fail(409, 'doc_obsolete', tr('{id} 已廢止，不能修改', { id }));
     if (doc.pub?.meta.generated) throw this.generatedError(id);
     const tpl = this.getTemplate(source.meta.template);
-    this.assertCanPublish(principal, tpl, doc);
+    const mode = this.assertCanPublish(principal, tpl, doc);
+    // 審閱版本：授權發布（delegated）必須附讀到的草稿 etag（dryRun 時可以不附，回應裡返回 etag）；附了就核對，內容在審閱後變了就拒絕
+    const etag = input.etag == null || input.etag === '' ? null : String(input.etag);
+    if (mode === 'delegated' && !dryRun && !etag) throw fail(400, 'etag_required', tr('授權發布必須附審閱過的草稿版本 etag（讀取草稿時返回的 etag，或 dryRun 返回的 etag）'));
+    if (etag && etag !== source.etag) throw fail(409, 'stale_draft', tr('{id} 的內容在審閱後已變更（目前 etag {etag}）：請重新讀取並請用戶再審', { id, etag: source.etag }), { current: { etag: source.etag, updatedAt: source.meta.updatedAt || null, updatedBy: source.meta.updatedBy || null } });
     const authors = source === doc.pub ? [] : authorsOf(source.meta, { firstVersion: !doc.pub });
     if (tpl.requireOtherApprover && authors.includes(principal.id)) throw fail(403, 'four_eyes_required', tr('模板「{name}」要求四眼審閱：這一版有你參與編寫，需要另一位負責人審閱並發布', { name: tpl.name }));
     const folder = doc.pub ? folderOfPath(doc.pub.path) : source.meta.folder || DEFAULT_FOLDER;
     const problems = this.lintCurrent(doc, 'publish', source);
     if (hasErrors(problems)) throw this.lintFailed(problems);
     this.assertUniqueTitle(folder, source.meta.title, id);
+
+    // 文檔自己的客體：已發布過的沿用；首次發布時接管草稿指定的客體；都沒有（或客體已不存在）時發布時登記新的
+    let objectId = doc.pub?.meta.objectId || null;
+    let takeover = null;
+    if (!objectId && source.meta.objectId) {
+      takeover = this.checkTakeover(source.meta.objectId, id);
+      objectId = takeover.id;
+    }
+    if (objectId && !st.objects.get(objectId)) objectId = null;
+
+    // 受影響的知識：只能從「以本文檔為依據」的條目中選
+    const impact = new Map(this.impactOf(objectId).map(x => [x.id, x]));
+    const affect = uniq(idList(input.affect));
+    for (const iid of affect) if (!impact.has(iid)) throw fail(400, 'invalid_affect', tr('{id} 不是以本文檔為依據的知識（或已是 E1）', { id: iid }));
+
+    // 順手綁定：已經綁了本文檔客體的主體跳過
+    const bindSubjects = [];
+    for (const sid of uniq(idList(input.bindSubjects))) {
+      const s = st.getSubject(sid);
+      if (s.type === '別名') throw fail(422, 'alias_rule', tr('別名主體自身不掛客體、斷言或其他關係；知識只掛在規範主體上'));
+      if (objectId && s.bindings.some(b => b.objectId === objectId && b.validity.level !== 'E1')) continue;
+      bindSubjects.push(sid);
+    }
+    const version = doc.pub ? (Number(doc.pub.meta.version) || 0) + 1 : Number(source.meta.startVersion) || 1;
+    return { doc, source, tpl, folder, problems, objectId, takeover, impact, affect, bindSubjects, version, mode, etag: source.etag };
+  }
+
+  /** 發布預演（dryRun）：只做 publishCheck，按發布的回應格式返回會發生什麼，不寫入、不提交。 */
+  publishDryRun(id, input = {}, principal, { via = null } = {}) {
+    const c = this.publishCheck(id, input, principal, { dryRun: true });
+    return {
+      dryRun: true, id, title: c.source.meta.title, version: c.version, first: !c.doc.pub, major: input.major === true, note: clean(input.note) || null,
+      template: c.tpl.id, approval: c.tpl.approval, folder: c.folder, path: `${DOCS}/${c.folder}/${fileNameFor(id, c.source.meta.title)}`,
+      objectId: c.objectId, registered: !c.objectId, tookOver: !!c.takeover,
+      affected: c.affect.length, demoted: c.affect.filter(x => c.impact.get(x).level === 'L0').length, queued: c.affect.length,
+      bound: c.bindSubjects.map(subjectId => ({ subjectId })),
+      publishedBy: sourceOf(principal), ...(via === 'api' ? { via } : {}), ...delegation(c.mode, c.etag), etag: c.etag, problems: c.problems
+    };
+  }
+
+  /**
+   * 發布：草稿或修訂成為新版本（版本加 1）。首次發布時登記制度客體（或寫回接管的客體）；
+   * affect 中的知識降為 L1 並排入重驗（客體已變化）；bindSubjects 為這些主體綁定文檔客體（L1）。一次提交。
+   * via：經 API 金鑰調用時為 'api'，記在本版本的 change.via 和提交說明裡（後台發布不記）。
+   * 授權發布（docs:publish）另記 change.method = delegated、scope 和審閱過的草稿版本 reviewedEtag，提交說明寫出授權金鑰。
+   */
+  publish(t, id, input = {}, principal, { via = null } = {}) {
+    const st = this.store;
+    const { doc, source, tpl, folder, problems, version, takeover, affect, bindSubjects, objectId: checkedObjectId, mode, etag } = this.publishCheck(id, input, principal);
+    const delegated = delegation(mode, etag);
     const at = nowIso();
     const by = sourceOf(principal);
     const hadPub = !!doc.pub;
-    const version = doc.pub ? (Number(doc.pub.meta.version) || 0) + 1 : Number(source.meta.startVersion) || 1;
     const major = input.major === true;
     const note = clean(input.note) || null;
+    const viaApi = via === 'api';
 
-    // 文檔自己的客體：已發布過的沿用；首次發布時寫回接管的客體，或登記新的制度客體
-    let objectId = doc.pub?.meta.objectId || null;
+    // 文檔自己的客體：已發布過的沿用；首次發布時寫回接管的客體，或登記新的制度客體（publishCheck 已核對過）
+    let objectId = checkedObjectId;
     let registered = false;
     let tookOver = false;
-    if (!objectId && source.meta.objectId) {
-      const o = this.checkTakeover(source.meta.objectId, id);
-      o.docId = id;
-      objectId = o.id;
+    if (takeover) {
+      takeover.docId = id;
       tookOver = true;
     }
     let obj = objectId ? st.objects.get(objectId) : null;
@@ -949,10 +1015,7 @@ export class DocLibrary {
     obj.updatedAt = at;
     t.touch('object', obj.id);
 
-    // 受影響的知識：只能從「以本文檔為依據」的條目中選
-    const impact = new Map(this.impactOf(objectId).map(x => [x.id, x]));
-    const affect = uniq(idList(input.affect));
-    for (const iid of affect) if (!impact.has(iid)) throw fail(400, 'invalid_affect', tr('{id} 不是以本文檔為依據的知識（或已是 E1）', { id: iid }));
+    // 受影響的知識降為 L1、排入重驗（publishCheck 已核對都以本文檔為依據）
     let demoted = 0;
     const kindText = major ? '重大修訂' : '小修';
     for (const iid of affect) {
@@ -965,9 +1028,7 @@ export class DocLibrary {
 
     // 順手綁定：為關聯的主體建立以本文檔為依據的綁定（L1）
     const bound = [];
-    for (const sid of uniq(idList(input.bindSubjects))) {
-      const s = st.getSubject(sid);
-      if (s.bindings.some(b => b.objectId === objectId && b.validity.level !== 'E1')) continue;
+    for (const sid of bindSubjects) {
       const b = st.createBinding(t, sid, { objectId, note: `文檔 ${id} 發布時綁定` }, principal);
       bound.push({ subjectId: sid, bindingId: b.id, level: b.validity.level });
     }
@@ -983,7 +1044,7 @@ export class DocLibrary {
     const everyDays = Number(doc.pub?.meta.review?.everyDays) || Number(tpl.reviewEveryDays) || null;
     meta.review = everyDays ? { everyDays, nextAt: dateOnly(Date.now() + everyDays * DAY), lastAt: at, lastBy: by.id } : null;
     const author = source.meta.updatedBy?.id || source.meta.createdBy?.id || null;
-    meta.change = { major, note, publishedAt: at, publishedBy: by, approvedBy: by, ...(author === by.id ? { selfApproved: true } : {}), ...(source === doc.pub ? { fromGit: true } : {}), ...(editors.length ? { authors: editors } : {}), ...(aiDraft ? { aiDraft } : {}) };
+    meta.change = { major, note, publishedAt: at, publishedBy: by, approvedBy: by, ...(author === by.id ? { selfApproved: true } : {}), ...(source === doc.pub ? { fromGit: true } : {}), ...(editors.length ? { authors: editors } : {}), ...(aiDraft ? { aiDraft } : {}), ...(viaApi ? { via: 'api' } : {}), ...(delegated.method ? { method: delegated.method, scope: delegated.scope, reviewedEtag: delegated.reviewedEtag } : {}) };
     meta.updatedAt = at;
     meta.updatedBy = by;
     const rel = `${DOCS}/${folder}/${fileNameFor(id, meta.title)}`;
@@ -993,7 +1054,7 @@ export class DocLibrary {
     doc.draft = null;
     if (!this.folders.has(folder)) this.createFolderEntry(t, folder, {});
     this.writeEntry(t, doc, 'pub');
-    return { id, title: meta.title, version, first: !hadPub, major, note, objectId, registered, tookOver, affected: affect.length, demoted, queued: affect.length, bound, path: rel, problems };
+    return { id, title: meta.title, version, first: !hadPub, major, note, objectId, registered, tookOver, affected: affect.length, demoted, queued: affect.length, bound, path: rel, publishedBy: by, ...(viaApi ? { via: 'api' } : {}), ...delegated, problems };
   }
 
   obsolete(t, id, input = {}, principal) {
@@ -1769,6 +1830,11 @@ function sniffImage(buf, type) {
   return false;
 }
 
+/** 授權發布的審計欄位（method、scope、審閱過的草稿版本）；其他發布方式返回空物件。 */
+function delegation(mode, etag) {
+  return mode === 'delegated' ? { method: 'delegated', scope: SCOPE_PUBLISH_DOCS, reviewedEtag: etag } : {};
+}
+
 /** 文檔相關的提交說明（繁體原文，寫入 Git）。 */
 export const docMessages = {
   create: r => `[文檔] 新建草稿 ${r.id}《${r.title}》`,
@@ -1782,6 +1848,8 @@ export const docMessages = {
     if (r.tookOver) parts.push(`接管客體 ${r.objectId}`);
     if (r.affected) parts.push(`${r.demoted} 條知識降為 L1，${r.queued} 條排入重驗`);
     if (r.bound.length) parts.push(`綁定 ${r.bound.length} 個主體`);
+    if (r.method === 'delegated') parts.push(`授權金鑰 ${r.publishedBy?.name || r.publishedBy?.id}（${r.publishedBy?.id}，${r.scope}）`);
+    else if (r.via === 'api') parts.push('經 API');
     return `[文檔] 發布 ${r.id} v${r.version}（${parts.join('，')}）${r.note ? `：${String(r.note).slice(0, 80)}` : ''}`;
   },
   obsolete: r => `[文檔] 廢止 ${r.id}${r.replacedBy ? `，由 ${r.replacedBy} 替代` : ''}${r.objectId ? `（客體 ${r.objectId} 下線）` : ''}${r.migrated?.length ? `，依據遷移到 ${r.replacedBy}（${r.migrated.length} 個主體）` : ''}`,

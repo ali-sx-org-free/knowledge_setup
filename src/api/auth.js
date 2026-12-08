@@ -1,7 +1,7 @@
 // 身份與權限：API 金鑰（三方智能體 / 人 / 管道）與後台會話。
 import crypto from 'node:crypto';
 import { tr } from '../i18n/index.js';
-import { API_KEY_SCOPES, confirmScopesOf } from '../store/model.js';
+import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, confirmScopesOf } from '../store/model.js';
 
 export const ROLE_ORDER = { consumer: 0, contributor: 1, owner: 2 };
 const SESSION_TTL_MS = 12 * 3600 * 1000;
@@ -127,7 +127,7 @@ export function requireConfirm(req, res, next) {
   const p = req.principal;
   if (!p) return next(new HttpError(401, tr('需要身份驗證：請帶 Authorization: Bearer <API 金鑰>'), 'unauthorized'));
   if (p.isAdmin || (p.kind !== 'pipeline' && p.role === 'owner') || (p.kind === 'agent' && p.role === 'contributor' && confirmScopesOf(p).length)) return next();
-  next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scopes}（每項只能確認對應種類的條目）', { scopes: API_KEY_SCOPES.join(' / ') }), 'forbidden'));
+  next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scopes}（每項只能確認對應種類的條目）', { scopes: CONFIRM_SCOPE_LIST.join(' / ') }), 'forbidden'));
 }
 
 export function requireAdmin(req, res, next) {

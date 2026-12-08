@@ -26,7 +26,7 @@ export async function docHistory(lib, doc, { limit = 100 } = {}) {
     const folder = folderOfPath(rel);
     const ev = { hash: c.hash, date: c.date, author: c.author, email: c.email, subject: c.subject, path: rel, folder, title: m.title, version: m.version ?? null };
     const pm = prev?.meta;
-    if (!prev || (Number(m.version) || 0) > (Number(pm.version) || 0)) Object.assign(ev, { type: 'publish', major: !!m.change?.major, note: m.change?.note || null, publishedBy: m.change?.publishedBy || null, selfApproved: !!m.change?.selfApproved, fromGit: !!m.change?.fromGit });
+    if (!prev || (Number(m.version) || 0) > (Number(pm.version) || 0)) Object.assign(ev, { type: 'publish', major: !!m.change?.major, note: m.change?.note || null, publishedBy: m.change?.publishedBy || null, selfApproved: !!m.change?.selfApproved, fromGit: !!m.change?.fromGit, via: m.change?.via || null, method: m.change?.method || null, scope: m.change?.scope || null });
     else if (m.status === '已廢止' && pm.status !== '已廢止') Object.assign(ev, { type: 'obsolete', reason: m.obsoleteReason || null, replacedBy: m.replacedBy || null });
     else if (prev.folder !== folder) Object.assign(ev, { type: 'move', from: prev.folder, to: folder });
     else if (pm.title !== m.title) Object.assign(ev, { type: 'rename', from: pm.title, to: m.title });

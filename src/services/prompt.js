@@ -226,7 +226,7 @@ ${table([tr('模板'), tr('名稱'), tr('類別'), tr('發布'), tr('複審')], 
 1. ${tr('`GET {api}/doc-templates` 看有哪些模板；`POST {api}/doc-templates/{id}/render` 取得正文骨架和欄位說明。', { api })}
 2. ${tr('`POST {api}/docs` 建立草稿，可以一次帶齊正文；回應帶 `problems`（體檢結果）。', { api })}
 3. ${tr('按體檢結果修改：`PUT {api}/docs/{id}/draft`，帶上次回應中的 `etag`；別人改過時返回 409 `draft_conflict`，先讀取再合併。', { api })}
-4. ${tr('`POST {api}/docs/{id}/submit` 提交審閱。**你不能發布**：智能體發布返回 403 `agent_cannot_publish`，由人審閱後發布。', { api })}
+4. ${tr('`POST {api}/docs/{id}/submit` 提交審閱。**默認你不能發布**：智能體金鑰發布返回 403 `agent_cannot_publish`，由具備發布權限的人在後台或用自己的人員金鑰經 API 發布。管理員在你的金鑰上疊加了發布權限 `docs:publish` 時，見下面的「授權發布」。', { api })}
 5. ${tr('冷啟動時可以在 `/batch` 中用 `doc.create`、`doc.link` 與客體、主體、斷言一起提交。')}
 6. ${tr('從已發布的文檔提取斷言：`POST {api}/docs/{id}/extract-suggestions` 取建議，`POST {api}/docs/{id}/extract` 寫入（證據是文檔客體，`sourceRef` 寫「DOC-0001§計算公式 v4」，最高 L1）。', { api })}
 7. ${tr('`POST {api}/docs/ai-draft` 按模板和主體的 L0、L1 知識起草，結果是草稿；`POST {api}/docs/import?name=x.docx` 把 Word、PDF 轉成草稿。', { api })}
@@ -243,6 +243,21 @@ POST ${api}/docs
   "tags": ["口徑"],
   "body": "## 定義\\n\\n[[S-INV-0015]] ……\\n\\n## 計算公式\\n\\n缺貨率 = 可售庫存為 0 的 SKU 數 ÷ 在售 SKU 數\\n\\n## 數據來源\\n\\n- [[O-0002]]\\n"
 }
+\`\`\`
+
+### ${tr('授權發布（僅限疊加了發布權限的金鑰）')}
+${tr('管理員可以在你的「智能體 + 貢獻者」金鑰上疊加發布權限 `docs:publish`（不改變類型和角色，規則與授權確認相同）。有了它，你可以在**用戶已審閱並明確同意**之後代為發布文檔。沒有用戶的明確同意時不要調用，也不要自行判斷發布。')}
+
+1. ${tr('讀取草稿 `GET {api}/docs/{id}?draft=1`，記下 `etag`，把標題、摘要、正文和體檢結果（`problems`）原樣交給用戶審閱；修訂時用 `GET {api}/docs/{id}/impact` 列出以本文檔為依據的知識，請用戶決定哪些降為 L1 重驗（`affect`）。', { api })}
+2. ${tr('先帶 `"dryRun": true` 調用 `POST {api}/docs/{id}/publish`：做全部檢查，返回版本號、文件夾、要登記或接管的客體、降級和排入重驗的條數，不寫入。', { api })}
+3. ${tr('用戶同意後再調用一次，帶 `etag`（審閱時讀到的草稿版本，必填）和 `note`（版本說明），以及用戶選定的 `major`、`affect`。')}
+4. ${tr('任何模板都可以發布，但文檔（或所在文件夾）指定了審閱人時只限名單上的金鑰（403 `forbidden`）；要求四眼審閱的模板不能發布有你參與編寫的版本（403 `four_eyes_required`）。退回、廢止、複審仍由負責人執行。')}
+5. ${tr('400 `etag_required`：沒有附 etag；409 `stale_draft`：草稿在審閱後變了，重新讀取並請用戶再審；422 `lint_failed`：體檢有錯誤，修正後再請用戶審閱。')}
+6. ${tr('這一版的發布人記為你的金鑰，`change.method` 為 `delegated`，並記下所用權限和審閱過的 etag；Git 提交說明寫「授權金鑰 名稱（金鑰 ID，docs:publish）」，不會記成負責人。')}
+
+\`\`\`json
+POST ${api}/docs/DOC-0001/publish
+{ "etag": "<draft etag>", "note": "用戶已在對話中審閱並同意發布：口徑調整", "major": true, "affect": ["A-0001"] }
 \`\`\`
 
 ### ${tr('寫作規範（保存和提交時自動體檢）')}

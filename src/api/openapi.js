@@ -2,9 +2,11 @@
 import { tr, tk, currentLocale } from '../i18n/index.js';
 import { VERSION } from '../version.js';
 
-const E = (method, path, summary, role, { body, query, tag, scopes } = {}) => ({ method, path, summary, role, body, query, tag, scopes });
+const E = (method, path, summary, role, { body, query, tag, scopes, conflict } = {}) => ({ method, path, summary, role, body, query, tag, scopes, conflict });
 // 確認端點：負責人，或持附加權限的 API 金鑰（按種類：斷言、關係、客體綁定各一項；必須附 reviewVersion）
 const CONFIRM_SCOPES = ['assertions:confirm', 'relations:confirm', 'bindings:confirm'];
+// 發布端點：人按模板規則；疊加了 docs:publish 的智能體金鑰代為發布（必須附審閱過的草稿 etag）
+const PUBLISH_SCOPES = ['docs:publish'];
 
 const ENDPOINTS = [
   E('get', '/prompt', tk('拉取智能體教程（Markdown）；?role=producer|consumer&format=json'), 'public', { tag: tk('教程'), query: ['role', 'format'] }),
@@ -91,7 +93,7 @@ const ENDPOINTS = [
   E('delete', '/docs/{id}/draft', tk('放棄草稿或修訂'), 'contributor', { tag: tk('文檔') }),
   E('patch', '/docs/{id}', tk('整理：標籤、關聯、負責人、移動（移動限人）'), 'contributor', { tag: tk('文檔'), body: { tags: 'string[]', subjects: 'string[]', objects: 'string[]', related: 'string[]', folder: 'string', owner: 'string', ownerIds: 'string[]' } }),
   E('post', '/docs/{id}/submit', tk('提交審閱（體檢有錯誤時返回 422 lint_failed）'), 'contributor', { tag: tk('文檔') }),
-  E('post', '/docs/{id}/publish', tk('發布或審閱通過（智能體返回 403 agent_cannot_publish）'), 'contributor', { tag: tk('文檔'), body: { major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]' } }),
+  E('post', '/docs/{id}/publish', tk('發布或審閱通過：人（後台或人員金鑰經 API）按模板規則發布（approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單）；疊加了 docs:publish 的智能體金鑰可在用戶審閱並同意後代為發布，必須附審閱過的草稿 etag，同樣受指定審閱人限制；四眼模板不能發布自己參與編寫的版本；其他智能體和管道返回 403 agent_cannot_publish。經 API 發布記 change.via = api，授權發布另記 method = delegated；dryRun 只做全部檢查並返回會發生什麼（含 etag），不寫入'), 'contributor', { tag: tk('文檔'), scopes: PUBLISH_SCOPES, conflict: tk('草稿狀態不符或已變更（no_draft、stale_draft、doc_obsolete、duplicate_title）'), body: { etag: 'draft.etag', major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
   E('post', '/docs/{id}/reject', tk('退回待審的文檔'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
   E('post', '/docs/{id}/obsolete', tk('廢止：文檔客體下線並級聯；migrate=true 時把依據遷移到替代文檔'), 'owner', { tag: tk('文檔'), body: { reason: 'string', replacedBy: 'string', migrate: 'boolean' } }),
   E('post', '/docs/{id}/review', tk('確認複審（不改版本）'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
@@ -133,7 +135,7 @@ export function buildOpenApi(baseUrl) {
       'x-scopes': e.scopes ? [...e.scopes] : undefined,
       parameters: params.length ? params : undefined,
       requestBody: e.body ? { required: true, content: { 'application/json': { schema: schemaFor(e.body) } } } : undefined,
-      responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.scopes ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
+      responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.conflict ? { 409: { description: tr(e.conflict) } } : e.scopes ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
       security: e.role === 'public' ? [] : undefined
     };
     (paths[e.path] ||= {})[e.method] = op;

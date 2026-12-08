@@ -1021,6 +1021,7 @@ export default {
   "小修": "Minor edit",
   "{who} 發布": "Published by {who}",
   "確認 Git 中的修改": "Confirmed edits made in Git",
+  "經 API": "via API",
   "查看此版本": "View this version",
   "與上一版比較": "Compare with previous",
   "下次複審 {date}": "Next review {date}",
@@ -1819,5 +1820,12 @@ export default {
   "「{name}」（{id}）可以把哪些種類的條目確認為 L0？取消勾選即收回，之後確認該種類會返回 403。": "Which kinds of items may “{name}” ({id}) confirm as L0? Unticking revokes the permission; confirming that kind then returns 403.",
   "這把金鑰不是「智能體 + 貢獻者」，附加權限不生效，只能收回。": "This key is not an “agent + contributor” key, so extra permissions have no effect and can only be revoked.",
   "授權確認（API 金鑰 relations:confirm）": "Delegated confirmation (API key relations:confirm)",
-  "授權確認（API 金鑰 bindings:confirm）": "Delegated confirmation (API key bindings:confirm)"
+  "授權確認（API 金鑰 bindings:confirm）": "Delegated confirmation (API key bindings:confirm)",
+  "發布文檔": "Publish documents",
+  "發布權限 docs:publish 同樣疊加在「智能體 + 貢獻者」金鑰上：持有的金鑰可以在用戶審閱並明確同意後經 API 發布文檔（任何模板都可以；必須附審閱過的草稿版本 etag；文檔指定了審閱人時只限名單；四眼模板不能發布自己參與編寫的版本）。退回、廢止、複審仍由負責人執行。審計記為這把金鑰，歷史標「授權發布」。": "The publish permission docs:publish is also added on top of “agent + contributor” keys: a key that holds it may publish documents through the API after the user has reviewed them and explicitly agreed (any template; it must pass the reviewed draft etag; only listed reviewers when the document names some; on four-eyes templates it cannot publish a version it helped write). Sending back, retiring and periodic review stay with owners. The audit records this key, and the history shows “Delegated publish”.",
+  "人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同，例如經 API 發布文檔（歷史標「經 API」）。": "Person keys (type “Person”) can sign in to the admin console and can also call the API directly, with the same permissions as in the console, for example to publish documents through the API (the history shows “via API”).",
+  "發布權限": "Publish permission",
+  "附加權限：允許發布文檔": "Extra permissions: allow publishing documents",
+  "「{name}」（{id}）可以經 API 發布文檔嗎？取消勾選即收回，之後發布會返回 403。": "May “{name}” ({id}) publish documents through the API? Untick to revoke; publishing then returns 403.",
+  "授權發布（{scope}）": "Delegated publish ({scope})"
 };
