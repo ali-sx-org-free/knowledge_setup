@@ -2,7 +2,7 @@
 import { tr, tk, currentLocale } from '../i18n/index.js';
 import { VERSION } from '../version.js';
 
-const E = (method, path, summary, role, { body, query, tag, scopes, conflict } = {}) => ({ method, path, summary, role, body, query, tag, scopes, conflict });
+const E = (method, path, summary, role, { body, query, tag, scopes, conflict, raw } = {}) => ({ method, path, summary, role, body, query, tag, scopes, conflict, raw });
 // 確認端點：負責人，或持附加權限的 API 金鑰（按種類：斷言、關係、客體綁定各一項；必須附 reviewVersion）
 const CONFIRM_SCOPES = ['assertions:confirm', 'relations:confirm', 'bindings:confirm'];
 // 發布端點：人按模板規則；疊加了 docs:publish 的智能體金鑰代為發布（必須附審閱過的草稿 etag）
@@ -97,13 +97,26 @@ const ENDPOINTS = [
   E('delete', '/docs/{id}/draft', tk('放棄草稿或修訂'), 'contributor', { tag: tk('文檔') }),
   E('patch', '/docs/{id}', tk('整理：標籤、關聯、負責人、移動（移動限人）'), 'contributor', { tag: tk('文檔'), body: { tags: 'string[]', subjects: 'string[]', objects: 'string[]', related: 'string[]', folder: 'string', owner: 'string', ownerIds: 'string[]' } }),
   E('post', '/docs/{id}/submit', tk('提交審閱（體檢有錯誤時返回 422 lint_failed）'), 'contributor', { tag: tk('文檔') }),
-  E('post', '/docs/{id}/publish', tk('發布或審閱通過：人（後台或人員金鑰經 API）按模板規則發布（approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單）；疊加了 docs:publish 的智能體金鑰可在用戶審閱並同意後代為發布，必須附審閱過的草稿 etag，同樣受指定審閱人限制；四眼模板不能發布自己參與編寫的版本；其他智能體和管道返回 403 agent_cannot_publish。經 API 發布記 change.via = api，授權發布另記 method = delegated；dryRun 只做全部檢查並返回會發生什麼（含 etag），不寫入'), 'contributor', { tag: tk('文檔'), scopes: PUBLISH_SCOPES, conflict: tk('草稿狀態不符或已變更（no_draft、stale_draft、doc_obsolete、duplicate_title）'), body: { etag: 'draft.etag', major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
+  E('post', '/docs/{id}/publish', tk('發布或審閱通過：人（後台或人員金鑰經 API）按模板規則發布（approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單）；疊加了 docs:publish 的智能體金鑰可在用戶審閱並同意後代為發布，必須附審閱過的草稿 etag，同樣受指定審閱人限制；四眼模板不能發布自己參與編寫的版本；其他智能體和管道返回 403 agent_cannot_publish。經 API 發布記 change.via = api，授權發布另記 method = delegated；引用的從未發布的附件、在本文檔上傳的附件新版本同一提交一起發布（回應 attachments）；dryRun 只做全部檢查並返回會發生什麼（含 etag），不寫入'), 'contributor', { tag: tk('文檔'), scopes: PUBLISH_SCOPES, conflict: tk('草稿狀態不符或已變更（no_draft、stale_draft、stale_attachment、doc_obsolete、duplicate_title）'), body: { etag: 'draft.etag', major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
   E('post', '/docs/{id}/reject', tk('退回待審的文檔'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
   E('post', '/docs/{id}/obsolete', tk('廢止：文檔客體下線並級聯；migrate=true 時把依據遷移到替代文檔'), 'owner', { tag: tk('文檔'), body: { reason: 'string', replacedBy: 'string', migrate: 'boolean' } }),
   E('post', '/docs/{id}/review', tk('確認複審（不改版本）'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
   E('post', '/docs/{id}/assets', tk('上傳圖片：請求體是圖片本身（PNG、JPEG、GIF、WebP，單張 2 MB）'), 'contributor', { tag: tk('文檔'), query: ['name'] }),
   E('post', '/docs/lint', tk('只體檢、不保存'), 'contributor', { tag: tk('文檔'), body: { id: 'string', template: 'string', title: 'string', summary: 'string', fields: 'object', body: 'string', folder: 'string', phase: 'save|submit|publish' } }),
   E('post', '/docs/bulk', tk('批量整理：移動、加或去標籤、關聯主體、改負責人（一次提交）'), 'contributor', { tag: tk('文檔'), body: { ids: 'string[]', folder: 'string', addTags: 'string[]', removeTags: 'string[]', addSubjects: 'string[]', owner: 'string' } }),
+  E('get', '/files', tk('附件列表（CSV）：讀者只看到已發布的；view=pending 有待發布版本、view=unreferenced 沒被引用；docId= 某篇文檔引用的附件'), 'consumer', { tag: tk('附件'), query: ['q', 'folder', 'sub', 'status', 'tags', 'subjectId', 'docId', 'view', 'obsolete', 'sort', 'limit', 'cursor'] }),
+  E('post', '/files', tk('上傳 CSV 附件：請求體是 CSV 檔案本身（預設 5 MB、10 萬行、500 列以內）；name 或請求頭 X-File-Name 給檔名；docId 表示在這篇文檔裡上傳（隨它發布）。存為 UTF-8 帶 BOM，GBK 自動轉換；同名同內容返回已有的附件（200，duplicate），同名不同內容返回 409 duplicate_name；回應帶 markdown 引用寫法 [[FILE-…]]'), 'contributor', { tag: tk('附件'), query: ['name', 'folder', 'docId', 'summary'], raw: 'text/csv' }),
+  E('post', '/files/register', tk('登記在 Git 裡直接放進 docs/ 的 CSV（限人）：轉成附件並改成帶編號的檔名'), 'contributor', { tag: tk('附件'), body: { path: 'string', name: 'string', folder: 'string', summary: 'string', tags: 'string[]', subjects: 'string[]' } }),
+  E('get', '/files/{id}', tk('附件詳情：列名、行數、版本、待發布版本（contributor）、被哪些文檔引用（linkedBy）、etag'), 'consumer', { tag: tk('附件') }),
+  E('get', '/files/{id}/download', tk('下載 CSV 原檔（UTF-8 帶 BOM）；version= 下載舊版本，pending=1 下載待發布版本（contributor）'), 'consumer', { tag: tk('附件'), query: ['version', 'pending'] }),
+  E('get', '/files/{id}/rows', tk('按行讀取 CSV（解析後的儲存格）：offset、limit（最多 5000），header=0 不把第一行當表頭'), 'consumer', { tag: tk('附件'), query: ['offset', 'limit', 'header', 'version', 'pending'] }),
+  E('get', '/files/{id}/diff', tk('兩個版本的差異：按表格（新增、刪除、修改的行與列）和按行；預設比較待發布版本與當前版本'), 'contributor', { tag: tk('附件'), query: ['from', 'to'] }),
+  E('get', '/files/{id}/history', tk('版本記錄與整理事件（來自 Git 歷史）'), 'consumer', { tag: tk('附件') }),
+  E('post', '/files/{id}/versions', tk('上傳新版本（待發布）：請求體是 CSV 本身；base 帶讀到的 etag 防止覆蓋別人的上傳（409 file_conflict）；docId 表示在這篇文檔裡上傳（隨它發布）'), 'contributor', { tag: tk('附件'), query: ['base', 'docId', 'note'], raw: 'text/csv' }),
+  E('delete', '/files/{id}/pending', tk('丟棄待發布版本（上傳者本人或負責人）；從未發布的附件整個刪除'), 'contributor', { tag: tk('附件') }),
+  E('post', '/files/{id}/publish', tk('單獨發布待發布版本：等於修改引用它的每一篇已發布文檔，需要能發布每一篇（模板審閱規則、指定審閱人、四眼）；沒有文檔引用時人類貢獻者即可。疊加了 docs:publish 的智能體金鑰必須附審閱過的附件 etag。dryRun 返回 alsoUpdates 與 etag'), 'contributor', { tag: tk('附件'), scopes: PUBLISH_SCOPES, conflict: tk('附件狀態不符或已變更（no_pending、stale_attachment、file_obsolete）'), body: { etag: 'string', note: 'string', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
+  E('patch', '/files/{id}', tk('整理附件：說明、標籤、關聯主體；改名稱、移動文件夾限人'), 'contributor', { tag: tk('附件'), body: { summary: 'string', tags: 'string[]', subjects: 'string[]', name: 'string', folder: 'string' } }),
+  E('post', '/files/{id}/obsolete', tk('廢止附件（負責人）：仍可下載，引用它的文檔體檢給出提醒'), 'owner', { tag: tk('附件'), body: { reason: 'string', replacedBy: 'string' } }),
   E('get', '/doc-folders', tk('文件夾樹與數量、智能視圖數量'), 'consumer', { tag: tk('文檔') }),
   E('post', '/doc-folders', tk('新建文件夾（限人）'), 'contributor', { tag: tk('文檔'), body: { path: 'string', description: 'string', defaultTemplate: 'string', defaultTags: 'string[]', ownerIds: 'string[]' } }),
   E('patch', '/doc-folders', tk('文件夾設定，或重命名、移動（newPath；裡面的文檔一起移動）'), 'contributor', { tag: tk('文檔'), body: { path: 'string', newPath: 'string', description: 'string', defaultTemplate: 'string', defaultTags: 'string[]', ownerIds: 'string[]' } }),
@@ -138,7 +151,7 @@ export function buildOpenApi(baseUrl) {
       'x-role': e.role,
       'x-scopes': e.scopes ? [...e.scopes] : undefined,
       parameters: params.length ? params : undefined,
-      requestBody: e.body ? { required: true, content: { 'application/json': { schema: schemaFor(e.body) } } } : undefined,
+      requestBody: e.body ? { required: true, content: { 'application/json': { schema: schemaFor(e.body) } } } : e.raw ? { required: true, content: { [e.raw]: { schema: { type: 'string', format: 'binary' } } } } : undefined,
       responses: { 200: { description: tr('成功：{shape}', { shape: '{ data, commit?, warnings? }' }) }, 202: { description: tr('已受理，異步執行：{shape}', { shape: '{ data: { executionId, state, statusUrl } }' }) }, 400: { description: tr('輸入錯誤') }, 401: { description: tr('未認證') }, 403: { description: tr('權限不足') }, ...(e.conflict ? { 409: { description: tr(e.conflict) } } : e.scopes && e.conflict !== false ? { 409: { description: tr('條目狀態不符或已變更（already_confirmed、invalid_transition、missing_evidence、stale_*）') } } : {}), 422: { description: tr('違反知識規則') } },
       security: e.role === 'public' ? [] : undefined
     };

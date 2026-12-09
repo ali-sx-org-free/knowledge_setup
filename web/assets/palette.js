@@ -14,7 +14,7 @@ let expanded = null;
 
 const norm = s => String(s || '').toLowerCase();
 const matches = (q, ...fields) => !q || fields.some(f => norm(f).includes(q));
-const idHref = id => (id.startsWith('S-') ? `#subject/${id}` : id.startsWith('O-') ? `#object/${id}` : id.startsWith('DOC-') ? `#doc/${id}` : `#item/${id}`);
+const idHref = id => (id.startsWith('S-') ? `#subject/${id}` : id.startsWith('O-') ? `#object/${id}` : id.startsWith('DOC-') ? `#doc/${id}` : id.startsWith('FILE-') ? `#file/${id}` : `#item/${id}`);
 
 function el() {
   let d = $('#palette');

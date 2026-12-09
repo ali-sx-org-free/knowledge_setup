@@ -2,6 +2,7 @@
 // 走真實流程：先以人身份提交（寫入上限 L1/L2），再由 Action 校驗（→ L0 自動）與負責人確認（→ L0 人工）晉升。
 import { RuleError } from '../store/validity.js';
 import { docMessages } from '../store/docs.js';
+import { prepareCsv, fileMessages } from '../store/files.js';
 import { tr } from '../i18n/index.js';
 
 const SUBJECTS = [
@@ -312,5 +313,47 @@ v3 起扣減安全庫存，舊口徑 [[${made.a.old}]] 作廢。
 `
   });
   if (d3.created) await store.tx(principal, docMessages.publish, t => lib.publish(t, d3.id, { note: '第一版' }, principal));
+  await seedFiles(store, principal, d2);
   return { [d1.id]: '庫存口徑定義', [d2.id]: '跨倉調撥作業 SOP', [d3.id]: '知識庫寫作指南' };
+}
+
+// 附件（CSV）：《倉庫代碼對照表》已發布；《調撥單導入模板》在 DOC-0002 裡上傳，隨 SOP 一起發布。數據為示意。
+const WAREHOUSE_CSV = `倉庫代碼,倉庫名稱,城市,類型
+SH01,上海一號倉,上海,自營
+SH02,上海二號倉,上海,自營
+BJ01,北京一號倉,北京,自營
+GZ01,廣州一號倉,廣州,自營
+CD01,成都一號倉,成都,自營
+WH01,武漢一號倉,武漢,自營
+`;
+const TRANSFER_CSV = `調出倉代碼,調入倉代碼,SKU,數量,計劃出庫日,備註
+SH01,BJ01,SKU-10023,20,2026-12-15,示例行：導入前刪除
+`;
+
+async function seedFiles(store, principal, d2) {
+  const lib = store.docs;
+  const files = lib.files;
+  let codes = files.findByName('庫存', '倉庫代碼對照表.csv');
+  if (!codes) {
+    const prep = prepareCsv(Buffer.from(WAREHOUSE_CSV), { maxBytes: Infinity });
+    const { result } = await store.tx(principal, fileMessages.upload, t => files.create(t, prep, { name: '倉庫代碼對照表.csv', folder: '庫存', summary: '倉庫代碼、名稱和所在城市；填寫調撥單、查詢庫存時用。', tags: ['對外'] }, principal));
+    await store.tx(principal, fileMessages.publish, t => files.publish(t, result.id, { note: '第一版' }, principal));
+    codes = files.get(result.id);
+  }
+  // 只在剛建立的 SOP 草稿裡上傳導入模板並引用（已有的文檔不改）
+  if (!d2.created || files.findByName('庫存/SOP', '調撥單導入模板.csv')) return;
+  const prep = prepareCsv(Buffer.from(TRANSFER_CSV), { maxBytes: Infinity });
+  await store.tx(principal, `[示例] 附件：在 ${d2.id}《跨倉調撥作業 SOP》裡上傳《調撥單導入模板》並引用`, async t => {
+    const f = files.create(t, prep, { name: '調撥單導入模板.csv', folder: '庫存/SOP', docId: d2.id, summary: '批量建調撥單時導入的模板：調出倉、調入倉、SKU、數量和計劃出庫日。' }, principal);
+    const doc = lib.get(d2.id);
+    const body = `${doc.draft.body.replace(/\s*$/, '')}
+
+## 記錄與表單
+
+批量建調撥單時用導入模板，一行一個 SKU；倉庫代碼按 [[${codes.id}]] 填寫。
+
+[[${f.id}]]
+`;
+    return lib.saveDraft(t, d2.id, { etag: doc.draft.etag, body }, principal);
+  });
 }

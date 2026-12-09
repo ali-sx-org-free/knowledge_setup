@@ -35,7 +35,7 @@ const NAV = {
       { id: 'relations', name: t('nav|關係'), icon: 'node', desc: t('11 種關係類型的閉集；邊直接帶有效性。') }
     ] },
     { id: 'documents', name: t('文檔庫'), en: 'DOCUMENTS', icon: 'doc', pages: [
-      { id: 'docs', name: t('文檔'), aliases: ['doc', 'doc-edit'], desc: t('知識倉庫中的 Markdown 文檔。文件夾就是 Git 目錄；內容走版本，整理即時生效。') },
+      { id: 'docs', name: t('文檔'), aliases: ['doc', 'doc-edit', 'file'], desc: t('知識倉庫中的 Markdown 文檔。文件夾就是 Git 目錄；內容走版本，整理即時生效。') },
       { id: 'doc-templates', name: t('nav|模板'), icon: 'grid', desc: t('知識文檔與管理文檔的模板：欄位、章節、誰能發布、多久複審。') },
       { id: 'doc-tags', name: t('標籤'), icon: 'tag', desc: t('標籤字典：文檔和主體共用；分組、顏色、使用數；重命名與合併會改寫所有用到它的文檔和主體。') }
     ] },
@@ -339,7 +339,7 @@ PAGES.dashboard = async () => {
 
 PAGES.changes = async () => {
   const log = await get('/admin/api/log?limit=150');
-  const isDoc = l => /^\[文檔\]/.test(l.subject || '');
+  const isDoc = l => /^\[(文檔|附件)\]/.test(l.subject || '');
   const isBatch = l => /^\[(批量|撤銷)\]/.test(l.subject || '');
   const canUndo = me.isAdmin || me.role !== 'consumer';
   const undoCell = l => (l.batch ? (l.batch.undoneBy ? `<span class="muted small">${esc(t('已撤銷（{commit}）', { commit: l.batch.undoneBy.slice(0, 7) }))}</span>` : canUndo ? `<button type="button" class="text-btn" data-undo="${esc(l.hash)}">${t('撤銷')}</button>` : '') : '');

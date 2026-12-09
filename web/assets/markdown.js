@@ -2,6 +2,7 @@
 //   renderMarkdown(md, { resolveRef, assetUrl })  → { html, toc }
 //   parseSections(md)                              → 按 #、##、### 切分的章節（錨點與渲染時的標題 id 一致）
 //   extractRefs(md)                                → 正文中的 [[ID]]、[[ID#錨點]]
+// [[FILE-…]] 是附件：resolveRef 返回 file 時，行內顯示成附件標籤，單獨成段顯示成附件卡片。
 // 安全規則：正文中的 HTML 一律轉義；鏈接只允許 http、https、mailto 和站內 #；圖片只顯示本文檔的附件（assets/檔名），
 // 外部圖片顯示為鏈接，閱讀時不向外部發請求。
 
@@ -123,7 +124,7 @@ export function safeHref(href) {
 
 const defaultRefHref = (id, anchor) => {
   const p = id.split('-')[0];
-  const base = p === 'S' ? `#subject/${id}` : p === 'O' ? `#object/${id}` : p === 'DOC' ? `#doc/${id}` : `#item/${id}`;
+  const base = p === 'S' ? `#subject/${id}` : p === 'O' ? `#object/${id}` : p === 'DOC' ? `#doc/${id}` : p === 'FILE' ? `#file/${id}` : `#item/${id}`;
   return anchor ? `${base}/${encodeURIComponent(anchor)}` : base;
 };
 
@@ -138,8 +139,41 @@ function emphasis(escaped) {
 
 const INLINE = /\[\[([A-Z]{1,4}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:#([^\]\n]+))?\]\]|!\[([^\]\n]*)\]\(([^)\s]*)(?:\s+"[^"\n]*")?\)|\[([^\]\n]+)\]\(([^)\s]*)(?:\s+"[^"\n]*")?\)|<((?:https?:\/\/|mailto:)[^>\s]+)>/g;
 
+/**
+ * 附件引用（[[FILE-…]]）：resolveRef 返回 file 時顯示成附件標籤（類型、名稱、版本、下載）；
+ * 單獨成段時顯示成附件卡片（說明、行列數、展開預覽、下載）。文字由調用方給（file.labels），這裡不翻譯。
+ */
+function fileParts(id, r) {
+  const f = r.file || {};
+  const state = r.state || 'ok';
+  const href = r.href || defaultRefHref(id);
+  const name = `<a class="file-ref-name" href="${escapeHtml(href)}"><span class="file-badge">${escapeHtml(f.badge || 'CSV')}</span><span class="ref-id">${escapeHtml(id)}</span>${escapeHtml(r.label || id)}</a>`;
+  const ver = f.version ? `<span class="file-ver">${escapeHtml(f.version)}</span>` : '';
+  const note = f.note ? `<span class="file-note">${escapeHtml(f.note)}</span>` : '';
+  const dl = f.download ? `<a class="file-dl" href="${escapeHtml(f.download)}" download title="${escapeHtml(f.labels?.download || '')}" aria-label="${escapeHtml(`${f.labels?.download || ''} ${r.label || id}`.trim())}">⤓</a>` : '';
+  return { f, state, name, ver, note, dl };
+}
+
+function renderFileRef(id, r) {
+  const { state, name, ver, note, dl } = fileParts(id, r);
+  return `<span class="file-ref file-${escapeHtml(state)}" data-ref="${escapeHtml(id)}" title="${escapeHtml(r.title || id)}">${name}${ver}${note}${dl}</span>`;
+}
+
+function renderFileCard(id, r) {
+  const { f, state, name, ver, note } = fileParts(id, r);
+  const labels = f.labels || {};
+  const actions = [
+    f.expand !== false && state !== 'missing' ? `<button type="button" class="text-btn" data-file-expand="${escapeHtml(id)}"${f.pending ? ' data-pending="1"' : ''}>${escapeHtml(labels.expand || '▸')}</button>` : '',
+    f.download ? `<a class="text-btn" href="${escapeHtml(f.download)}" download>${escapeHtml(labels.download || '⤓')}</a>` : ''
+  ].filter(Boolean).join('');
+  return `<div class="file-card file-${escapeHtml(state)}" data-file="${escapeHtml(id)}" title="${escapeHtml(r.title || id)}"><div class="file-card-head">${name}${ver}${note}</div>${f.meta ? `<div class="file-card-meta">${escapeHtml(f.meta)}</div>` : ''}${f.summary ? `<p class="file-card-summary">${escapeHtml(f.summary)}</p>` : ''}${actions ? `<div class="file-card-actions">${actions}</div>` : ''}<div class="file-card-preview" hidden></div></div>`;
+}
+
+const FILE_LINE = /^\s*\[\[(FILE-[A-Za-z0-9]+)\]\]\s*$/;
+
 function renderRef(id, anchor, opts) {
   const r = opts.resolveRef?.(id, anchor) || null;
+  if (r?.file) return renderFileRef(id, r);
   const href = r?.href || defaultRefHref(id, anchor);
   const state = r?.state || (opts.resolveRef ? 'missing' : 'ok');
   const label = r?.label ? `${r.label}${anchor ? ` § ${anchor}` : ''}` : anchor ? `${id} § ${anchor}` : id;
@@ -271,6 +305,11 @@ function renderBlocks(lines, opts, ctx) {
     const para = [];
     while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !FENCE.test(lines[i]) && !/^\s*>/.test(lines[i]) && !LIST_ITEM.test(lines[i]) && !(lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]))) para.push(lines[i++]);
     if (!para.length) { out.push(`<p>${inline(lines[i++], opts)}</p>`); continue; }
+    if (para.length === 1 && FILE_LINE.test(para[0])) {
+      const id = FILE_LINE.exec(para[0])[1];
+      const r = opts.resolveRef?.(id, null) || null;
+      if (r?.file) { out.push(renderFileCard(id, r)); continue; }
+    }
     out.push(`<p>${para.map(p => inline(p.trim(), opts)).join(para.length > 1 ? '<br>' : '')}</p>`);
   }
   return out.join('\n');
@@ -280,7 +319,8 @@ function renderBlocks(lines, opts, ctx) {
  * 渲染文檔正文。
  * @param {string} md
  * @param {object} [opts]
- * @param {(id: string, anchor: string|null) => ({ href?, label?, level?, state?: 'ok'|'e1'|'missing', title? }|null)} [opts.resolveRef]
+ * @param {(id: string, anchor: string|null) => ({ href?, label?, level?, state?: 'ok'|'e1'|'missing'|'draft', title?, file? }|null)} [opts.resolveRef]
+ *        file：附件的顯示資訊 { badge, version, note, meta, summary, download, pending, labels: { expand, download } }
  * @param {(name: string) => string} [opts.assetUrl]  本文檔附件的地址；不提供時圖片顯示為文字
  */
 export function renderMarkdown(md, opts = {}) {

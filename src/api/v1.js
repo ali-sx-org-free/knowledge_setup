@@ -13,6 +13,7 @@ import { reviewState, reviewPlan, adoptedAction, actionDrift, REVIEWABLE } from 
 import { executionView } from '../services/executions.js';
 import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
+import { fileRoutes } from './files.js';
 import {
   planSubjectBatch, applySubjectBatch, planSubjectUndo, subjectsCsv, confirmableItems, confirmItemsMessage,
   planSubjectImport, applySubjectImport, planRelationBatch, renewInput, renewPlan, applyRenew, renewMessage
@@ -652,6 +653,7 @@ export function v1Router(ctx) {
 
   // ------------------------------------------------------------ 文檔庫
   docRoutes(r, ctx, { consumer, contributor, owner, baseUrlOf });
+  fileRoutes(r, ctx, { consumer, contributor });
 
   r.use((req, res, next) => next(new HttpError(404, tr('未知端點 {endpoint}', { endpoint: `${req.method} ${req.baseUrl}${req.path}` }), 'not_found')));
   return r;

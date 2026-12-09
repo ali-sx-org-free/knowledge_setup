@@ -176,11 +176,14 @@ export function docRoutes(r, ctx, { consumer, contributor, baseUrlOf }) {
   });
 
   // ------------------------------------------------------------ 全局搜索（主體和文檔一起搜）
-  r.get('/search', consumer, (req, res) => {
+  r.get('/search', consumer, async (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q) throw new HttpError(400, tr('{field} 必填', { field: 'q' }), 'invalid_input');
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
-    res.json({ data: globalSearch(S(), L(), q, limit, req.principal) });
+    const out = globalSearch(S(), L(), q, limit, req.principal);
+    // 附件：名稱、說明、標籤、表頭和已發布內容
+    const files = await L().files.search(q, req.principal, limit);
+    res.json({ data: { ...out, files: files.items, fileTotal: files.total } });
   });
 
   // ------------------------------------------------------------ 單篇文檔
@@ -196,7 +199,7 @@ export function docRoutes(r, ctx, { consumer, contributor, baseUrlOf }) {
     if (req.query.version) {
       const v = await readVersion(lib, doc, req.query.version);
       if (req.query.format === 'md') return res.type('text/markdown; charset=utf-8').send(serializeDoc(v.meta, v.body));
-      view = { ...lib.view(doc, { side: 'pub', principal: req.principal }), version: v.version, title: v.meta.title, summary: v.meta.summary || null, fields: v.meta.fields || {}, tags: v.meta.tags || [], change: v.meta.change || null, body: v.body, refs: lib.refsOf(v.body), historical: { hash: v.hash, path: v.path, current: !v.hash } };
+      view = { ...lib.view(doc, { side: 'pub', principal: req.principal }), version: v.version, title: v.meta.title, summary: v.meta.summary || null, fields: v.meta.fields || {}, tags: v.meta.tags || [], change: v.meta.change || null, body: v.body, refs: lib.refsOf(v.body, req.principal ?? null), files: lib.filesOf(v.body, req.principal ?? null, { versions: v.meta.change?.files }), historical: { hash: v.hash, path: v.path, current: !v.hash } };
     } else {
       const draft = req.query.draft === '1';
       if (draft) needDrafts(req);

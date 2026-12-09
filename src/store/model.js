@@ -102,7 +102,8 @@ export const ID_PREFIX = {
   feedback: 'F',
   gap: 'G',
   doc: 'DOC',
-  template: 'TPL'
+  template: 'TPL',
+  file: 'FILE'
 };
 
 // API 金鑰的附加權限（scopes）：角色之外、由管理員逐把金鑰授予的單項能力。值是 API 的值，不翻譯。
@@ -135,6 +136,9 @@ export const canDelegateRegister = principal => principal?.kind === 'agent' && p
 export const DOC_STATUS = ['草稿', '待審', '已發布', '已廢止'];
 export const DOC_REVISION = ['修訂中', '修訂待審'];
 export const DOC_PURPOSE = { 知識: '人和智能體讀：解釋概念、說明設計、回答常見問題', 管理: '要遵守、要追溯的受控文件：必填欄位、負責人審閱、定期複審' };
+// 文檔庫附件（見 docs/design/document-attachments.md）：這一版只收 CSV。狀態與文檔一致：從未發布是草稿。
+export const FILE_STATUS = ['草稿', '已發布', '已廢止'];
+export const FILE_TYPES = ['csv'];
 export const DOC_FIELD_TYPES = ['text', 'longtext', 'number', 'date', 'enum', 'enums', 'subject', 'subjects', 'object', 'objects', 'doc', 'url', 'person'];
 
 export function kindOfId(id) {
@@ -142,6 +146,7 @@ export function kindOfId(id) {
   if (id.startsWith('ACT-')) return 'action';
   if (id.startsWith('DOC-')) return 'doc';
   if (id.startsWith('TPL-')) return 'template';
+  if (id.startsWith('FILE-')) return 'file';
   const p = id.split('-')[0];
   return { S: 'subject', O: 'object', B: 'binding', A: 'assertion', R: 'relation', P: 'pipeline', C: 'conflict', F: 'feedback', G: 'gap' }[p] || null;
 }

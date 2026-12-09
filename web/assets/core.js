@@ -217,7 +217,7 @@ export const vpill = (v, c = '', ctx) => `<span class="badge ${c}" title="${esc(
 export const tag = s => `<span class="tag">${esc(s)}</span>`;
 export const idLink = (id, label) => {
   if (!id) return '';
-  const href = id.startsWith('S-') ? `#subject/${id}` : id.startsWith('O-') ? `#object/${id}` : id.startsWith('DOC-') ? `#doc/${id}` : id.startsWith('TPL-') ? '#doc-templates' : id.startsWith('ACT-') ? `#actions` : id.startsWith('P-') ? '#pipelines' : `#item/${id}`;
+  const href = id.startsWith('S-') ? `#subject/${id}` : id.startsWith('O-') ? `#object/${id}` : id.startsWith('DOC-') ? `#doc/${id}` : id.startsWith('FILE-') ? `#file/${id}` : id.startsWith('TPL-') ? '#doc-templates' : id.startsWith('ACT-') ? `#actions` : id.startsWith('P-') ? '#pipelines' : `#item/${id}`;
   return `<a href="${href}" class="tag">${esc(label || id)}</a>`;
 };
 export function fmtTime(iso) {
