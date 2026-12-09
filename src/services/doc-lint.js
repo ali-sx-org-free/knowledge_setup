@@ -1,4 +1,4 @@
-// 文檔體檢 D1–D12（設計文件 §9.3）：讓文檔對智能體和檢索系統友好，人也讀得懂。
+// 文檔體檢 D1–D13（設計文件 §9.3；D13 附件見 docs/design/document-attachments.md §6.2）：讓文檔對智能體和檢索系統友好，人也讀得懂。
 // 返回 [{ rule, level: error|warning|info, message, section?, line?, field? }]。
 // phase：save 保存時（缺項只提醒）、submit 提交審閱、publish 發布（缺項是錯誤）。錯誤阻止提交和發布；D10 機密阻止保存。
 import { DYNAMIC_RE } from './ask.js';
@@ -125,17 +125,31 @@ export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', field
     if (r.id === id) continue;
     const info = lib.resolveRef(r.id);
     const section = sectionAt(sections, r.line);
-    if (info.state === 'missing') add('D6', 'error', tr('引用的 {id} 不存在', { id: r.id }), { line: r.line, section });
+    if (info.state === 'missing') add('D6', 'error', info.kind === 'file' ? tr('引用的附件 {id} 不存在', { id: r.id }) : tr('引用的 {id} 不存在', { id: r.id }), { line: r.line, section });
+    else if (info.state === 'e1' && info.kind === 'file') add('D6', 'warning', info.replacedBy ? tr('引用了已廢止的附件 {id}《{name}》，替代者是 {replacedBy}', { id: r.id, name: info.name, replacedBy: info.replacedBy }) : tr('引用了已廢止的附件 {id}《{name}》', { id: r.id, name: info.name }), { line: r.line, section });
     else if (info.state === 'e1') add('D6', 'warning', info.replacedBy ? tr('引用了已失效的 {id}，替代者是 {replacedBy}', { id: r.id, replacedBy: info.replacedBy }) : tr('引用了已失效的 {id}', { id: r.id }), { line: r.line, section });
     else if (r.anchor && info.kind === 'doc' && !info.anchors.includes(r.anchor)) add('D6', 'warning', tr('{id} 沒有章節「{anchor}」', { id: r.id, anchor: r.anchor }), { line: r.line, section });
   }
-  const linkRe = /\]\(#(subject|object|doc|item)\/([A-Za-z0-9-]+)/g;
+  const linkRe = /\]\(#(subject|object|doc|item|file)\/([A-Za-z0-9-]+)/g;
   lines.forEach((l, i) => {
     for (const m of l.matchAll(linkRe)) {
       const info = lib.resolveRef(m[2]);
       if (info.state === 'missing') add('D6', 'error', tr('鏈接指向的 {id} 不存在', { id: m[2] }), { line: i + 1, section: sectionAt(sections, i + 1) });
     }
   });
+
+  // D13 附件：會隨文檔一起發布的（從未發布，或待發布版本是在本文檔上傳的）；像公式的儲存格
+  const fileSeen = new Set();
+  for (const r of refs) {
+    if (fileSeen.has(r.id) || r.id === id) continue;
+    const info = lib.resolveRef(r.id);
+    if (info.kind !== 'file' || info.state === 'missing') continue;
+    fileSeen.add(r.id);
+    const section = sectionAt(sections, r.line);
+    if (info.state === 'draft') add('D13', 'warning', tr('引用了未發布的附件 {id}《{name}》：發布這篇文檔時會一併發布它', { id: r.id, name: info.name }), { line: r.line, section, fileId: r.id });
+    else if (id && info.forDoc === id && info.pendingVersion) add('D13', 'warning', tr('附件 {id}《{name}》有在本文檔上傳的新版本 v{version}：發布這篇文檔時會一併發布', { id: r.id, name: info.name, version: info.pendingVersion }), { line: r.line, section, fileId: r.id });
+    if (info.formulas) add('D13', 'info', tr('附件 {id}《{name}》有 {n} 個像公式的儲存格（以 = + - @ 開頭），用 Excel 打開時可能被當成公式', { id: r.id, name: info.name, n: info.formulas }), { line: r.line, section, fileId: r.id });
+  }
 
   // D7 術語：提到已登記的主體但沒有關聯；用了多義別名
   const plain = stripComments(text).split('\n').filter(l => !/^\s*(```|~~~)/.test(l)).join('\n').slice(0, 50000);

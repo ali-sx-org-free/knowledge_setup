@@ -15,6 +15,7 @@
 | 文檔庫第二期：導入 Word/PDF、AI 起草、從知識生成手冊、從文檔提取斷言、問答引用文檔、按章節預選受影響的知識、四眼審閱、內置校驗 Action、廢止時遷移依據、全局搜索、導出 Markdown 壓縮包 | [M](#m-文檔庫第二期) |
 | 主體管理：導航欄一鍵篩選與聯動計數、批量導入與查重、批量整理與撤銷、矩陣、我的視圖、列表上下文、命令面板與快捷鍵、窄屏適配 | [N](#n-主體管理) |
 | 動力層交互：Action 版本狀態一目了然、批量審閱、場景目錄、分步驟的 Action 編輯器 | [Q](#q-動力層action-審閱與場景目錄) |
+| 文檔庫附件：CSV 上傳與檢查、在文檔裡引用並隨文檔發布、附件頁預覽與版本差異、經 API 上傳、Git 中直接操作 | [T](#t-文檔庫附件csv) |
 
 > 本教程的每條命令和預期結果，都已在全新環境中按本文順序實際跑過一遍。截圖來自同一次運行。
 
@@ -39,6 +40,9 @@
 - [O. 授權金鑰確認為 L0](#o-授權金鑰確認為-l0)
 - [P. 確認提效與主體續期](#p-確認提效與主體續期)
 - [Q. 動力層：Action 審閱與場景目錄](#q-動力層action-審閱與場景目錄)
+- [R. 經 API 發布文檔：人員金鑰與授權發布](#r-經-api-發布文檔人員金鑰與授權發布)
+- [S. 授權註冊和綁定 Action](#s-授權註冊和綁定-action)
+- [T. 文檔庫附件（CSV）](#t-文檔庫附件csv)
 - [驗收記錄表](#驗收記錄表)
 - [常見問題](#常見問題)
 - [附錄：示例資料 ID 速查](#附錄示例資料-id-速查)
@@ -47,7 +51,7 @@
 
 ## 0. 準備
 
-**預計時間**：必做部分約 60 分鐘；G（遠端倉庫）約 15 分鐘；L（文檔庫）約 30 分鐘；M（文檔庫第二期）約 40 分鐘；N（主體管理）約 30 分鐘；Q（動力層審閱）約 15 分鐘；H、I 可選。
+**預計時間**：必做部分約 60 分鐘；G（遠端倉庫）約 15 分鐘；L（文檔庫）約 30 分鐘；M（文檔庫第二期）約 40 分鐘；N（主體管理）約 30 分鐘；Q（動力層審閱）約 15 分鐘；T（文檔庫附件）約 25 分鐘；H、I 可選。
 
 **你需要**
 
@@ -85,14 +89,14 @@ npm test
 **預期**：最後幾行為
 
 ```
-# tests 143
-# pass 143
+# tests 157
+# pass 157
 # fail 0
 ```
 
-其中 SSH 部署金鑰相關的 3 項需要本機有 OpenSSH（端到端一項還需要 `sshd`），沒有時會自動跳過（例如顯示為 `# skipped 3`，`# pass 140`）。
+其中 SSH 部署金鑰相關的 3 項需要本機有 OpenSSH（端到端一項還需要 `sshd`），沒有時會自動跳過（例如顯示為 `# skipped 3`，`# pass 154`）。
 
-這些測試覆蓋模型規則（寫入上限、晉升與降級、衝突、反饋、擁有關係唯一）、端到端流程（教程 API、權限、批量提交、6 個問答示例、Action 校驗、OpenRouter 模擬、Git 遠端推送與回拉、後台登入）、多語言（字典完整、錯誤與教程按語言返回、倉庫內容保持繁體）和文檔庫（生命週期與權限、修訂與降級、草稿衝突、文件夾與標籤、體檢、接管與廢止、Git 直接修改、段級搜索、Markdown 渲染安全），文檔庫第二期（Word 與 PDF 轉換、手冊、四眼審閱、內置校驗 Action、按章節預選、提取斷言、問答引用文檔、全局搜索、壓縮包導出、AI 起草），以及主體管理（多值篩選與排除、聯動計數、分頁、批量整理的權限與撤銷、批量校驗與確認、導入查重、批量關係、標籤共用、我的視圖，和 5000 個主體時的查詢耗時），以及授權金鑰確認為 L0（`assertions:confirm`、`relations:confirm`、`bindings:confirm` 按種類的權限、審閱版本、越權與整批回滾、指定負責人、「擁有」唯一、客體下線、審計記錄），以及主體續期（計畫、按種類與到期天數篩選、整批回滾、授權金鑰只限有權限的種類、內容為空的斷言不能確認或續期），以及動力層的 RPA 接入與批量審閱（版本狀態、契約差異、映射檢查、一次提交採用、對不上的要先修改）。自動化測試通過後，下面的手動驗收主要確認「你親眼看到的」與設計一致。
+這些測試覆蓋模型規則（寫入上限、晉升與降級、衝突、反饋、擁有關係唯一）、端到端流程（教程 API、權限、批量提交、6 個問答示例、Action 校驗、OpenRouter 模擬、Git 遠端推送與回拉、後台登入）、多語言（字典完整、錯誤與教程按語言返回、倉庫內容保持繁體）和文檔庫（生命週期與權限、修訂與降級、草稿衝突、文件夾與標籤、體檢、接管與廢止、Git 直接修改、段級搜索、Markdown 渲染安全），文檔庫第二期（Word 與 PDF 轉換、手冊、四眼審閱、內置校驗 Action、按章節預選、提取斷言、問答引用文檔、全局搜索、壓縮包導出、AI 起草），以及主體管理（多值篩選與排除、聯動計數、分頁、批量整理的權限與撤銷、批量校驗與確認、導入查重、批量關係、標籤共用、我的視圖，和 5000 個主體時的查詢耗時），以及授權金鑰確認為 L0（`assertions:confirm`、`relations:confirm`、`bindings:confirm` 按種類的權限、審閱版本、越權與整批回滾、指定負責人、「擁有」唯一、客體下線、審計記錄），以及主體續期（計畫、按種類與到期天數篩選、整批回滾、授權金鑰只限有權限的種類、內容為空的斷言不能確認或續期），以及動力層的 RPA 接入與批量審閱（版本狀態、契約差異、映射檢查、一次提交採用、對不上的要先修改），以及文檔庫附件（CSV 解析與編碼轉換、上傳時的拒絕與提醒、重名、隨文檔發布和同一提交、草稿 etag 涵蓋附件、單獨發布的權限推導、丟棄與廢止、Git 中直接修改與登記、下載回應頭）。自動化測試通過後，下面的手動驗收主要確認「你親眼看到的」與設計一致。
 
 ---
 
@@ -173,7 +177,7 @@ $env:ADMIN_PASSWORD='Acceptance-2026'; npm start
 
 ### B4 變更記錄（每次寫入都是一次 Git 提交）
 
-進入 **總覽 › 變更記錄**，應有 16 條提交，從舊到新：
+進入 **總覽 › 變更記錄**，應有 19 條提交，從舊到新：
 
 1. 初始化知識倉庫結構、初始化文檔模板（作者 Knowledge Bot）
 2. [示例] 動力層：示意管道與 Action（管理員）
@@ -181,8 +185,9 @@ $env:ADMIN_PASSWORD='Acceptance-2026'; npm start
 4. 三條 [校驗] ACT-000x → …：pass（作者為對應的 Action）
 5. [示例] 負責人確認高頻、高風險知識（管理員）
 6. [示例] 文檔庫：初始文件夾與標籤，以及 7 條 [文檔] 提交：DOC-0001 新建草稿、發布 v3（接管 O-0001）、保存草稿、發布 v4（小修），DOC-0002 新建草稿，DOC-0003 新建草稿、發布 v1（管理員）
+7. 附件：[附件] 上傳 FILE-0001《倉庫代碼對照表.csv》、[附件] 發布 FILE-0001 v1，以及 [示例] 附件：在 DOC-0002《跨倉調撥作業 SOP》裡上傳《調撥單導入模板》並引用（管理員）
 
-表格上方的 **顯示** 可以切換「只看文檔」或「不含文檔」。
+表格上方的 **顯示** 可以切換「只看文檔」（含 [附件] 提交）或「不含文檔」。
 
 ![變更記錄](images/acceptance/05-changes.png)
 
@@ -773,9 +778,9 @@ npm run i18n:check
 
 **預期**
 
-- 列表有 3 篇示例文檔：DOC-0001《庫存口徑定義》已發布 v4、DOC-0002《跨倉調撥作業 SOP》草稿、DOC-0003《知識庫寫作指南》已發布 v1。標題下方是 ID、模板和文件夾，右側是標籤、關聯主體、負責人。
-- 左側 **智能視圖**：我的草稿 1、最近更新 3、引用了失效知識 1（DOC-0001 引用了 E1 的 A-0004）、未關聯 1（DOC-0003 沒有關聯主體），其餘為 0。
-- 左側 **文件夾**：倉儲、庫存（SOP、口徑）、訂單、計劃補貨、通用、運輸，後面是篇數。這些文件夾就是知識倉庫中 `knowledge/docs/` 下的目錄。
+- 列表有 3 篇示例文檔：DOC-0001《庫存口徑定義》已發布 v4、DOC-0002《跨倉調撥作業 SOP》草稿、DOC-0003《知識庫寫作指南》已發布 v1。標題下方是 ID、模板和文件夾，右側是標籤、關聯主體、負責人。下面還有 2 個 CSV 附件（FILE-0001、FILE-0002），附件見 T 節。
+- 左側 **智能視圖**：我的草稿 1、最近更新 3、引用了失效知識 1（DOC-0001 引用了 E1 的 A-0004）、未關聯 1（DOC-0003 沒有關聯主體）、附件待發布 1，其餘為 0。
+- 左側 **文件夾**：倉儲、庫存（SOP、口徑）、訂單、計劃補貨、通用、運輸，後面是文檔和附件的數量。這些文件夾就是知識倉庫中 `knowledge/docs/` 下的目錄。
 - 點 DOC-0001 這一行（不要點標題），右側預覽顯示摘要、模板欄位（指標 S-INV-0012、權威系統 S-INV-0001、生效日期、適用範圍、下次複審）、「以本文檔為依據」的知識條數和層級分佈、目錄。
 
 ![文檔庫首頁](images/acceptance/22-docs-library.png)
@@ -838,7 +843,7 @@ curl -s "$BASE/api/v1/docs/DOC-0001?format=md" -H "Authorization: Bearer $CONS" 
 
 ### L4 編輯器與體檢：補完 SOP 草稿
 
-1. 打開 DOC-0002《跨倉調撥作業 SOP》。**預期**：提示條「草稿，從未發布。體檢：1 個錯誤、7 個提醒。」錯誤是「章節「異常處理」還是模板提示，沒有內容」；提醒是正文提到了已登記的主體（可售庫存、揀貨、出庫指令等）但還沒關聯。
+1. 打開 DOC-0002《跨倉調撥作業 SOP》。**預期**：提示條「草稿，從未發布。體檢：1 個錯誤、8 個提醒。」錯誤是「章節「異常處理」還是模板提示，沒有內容」；提醒有一條「引用了未發布的附件 FILE-0002《調撥單導入模板.csv》：發布這篇文檔時會一併發布它」，其餘是正文提到了已登記的主體（可售庫存、揀貨、出庫指令等）但還沒關聯。
 2. 點 **編輯草稿**，在「異常處理」下把提示換成內容，例如：
 
    ```markdown
@@ -848,7 +853,7 @@ curl -s "$BASE/api/v1/docs/DOC-0001?format=md" -H "Authorization: Bearer $CONS" 
 
 3. 按 `Ctrl/⌘ + S` 保存。**預期**：右上角顯示「草稿保存於 …」，體檢錯誤數變為 0。
 4. 試一下體檢規則：在正文任意處寫一行 `在途 20 件`。**預期**：出現警告「…在「在途」旁寫了具體數字：動態值不寫數字，寫明以哪個系統為準、怎麼取」。刪掉這一行。編輯器右側的「寫作提示」列出主要的寫法要求。
-5. 點 **保存並發布…** → **發布 v1**。**預期**：提示「已發布 DOC-0002 v1；客體 O-0012」。
+5. 點 **保存並發布…**，對話框的 **引用的附件（2）** 寫 FILE-0001「鏈接」、FILE-0002「一併發布 … 首次發布為 v1」。點 **發布 v1**。**預期**：提示「已發布 DOC-0002 v1；客體 O-0012；一併發布 1 個附件」。
 
 ![編輯器：分欄預覽與體檢](images/acceptance/24-doc-editor.png)
 
@@ -1900,11 +1905,234 @@ api $REG POST /api/v1/actions/review "{\"readOnly\":true,\"items\":[{\"id\":\"AC
 
 ---
 
+## T. 文檔庫附件（CSV）
+
+附件是文檔庫裡的獨立條目（`FILE-0001`），和文檔一起放在文件夾裡；這一版只收 CSV。上傳後是草稿，讀者看不到；在文檔正文寫 `[[FILE-0001]]` 引用，文檔發布時一起發布。單獨發布附件的新版本等於修改引用它的每一篇已發布文檔，權限按那些文檔判斷。設計見 [docs/design/document-attachments.md](design/document-attachments.md)，API 與錯誤碼見 [docs/api/file-upload.md](api/file-upload.md)。
+
+> **從全新資料開始**：和 M 節一樣，本節的 ID 按全新示例資料計算。請先停掉服務，刪除倉庫下的 `data/` 目錄，用 [A1](#a1-啟動服務) 的命令啟動，登入後按 [B1](#b1-載入示例資料) 載入示例資料，再按 [C1](#c1-發放-api-金鑰) 重新發放三把金鑰並更新 `CONS`、`CONT`、`OWN` 和 `api` 函數。下面的命令都在倉庫根目錄執行（要用到 `docs/samples/` 下的三個 CSV）。本節上傳的內容都是虛構的驗收資料。
+
+### T0 再發兩把金鑰和上傳用的函數
+
+在 **接入 › API 金鑰** 再發放兩把：「文檔編輯」（人 · 貢獻者）；「發布助手」（智能體 · 貢獻者，在 **附加權限：允許發布文檔** 中勾選 **發布文檔（docs:publish）**，見 R5）。上傳的請求體是 CSV 檔案本身，所以另定義一個 `csv` 函數：
+
+```bash
+export EDIT='kk_…文檔編輯的金鑰…'
+export PUB='kk_…發布助手的金鑰…'
+
+csv() {
+  curl -s -w '  [HTTP %{http_code}]\n' -X POST "$BASE$2" -H "Authorization: Bearer $1" -H 'Content-Type: text/csv' --data-binary "@$3"
+}
+```
+
+### T1 文檔庫裡的附件
+
+1. 打開 **文檔庫 › 文檔**。**預期**
+   - 列表上方寫「全部文檔 · 3 篇、2 個附件」。附件和文檔混排，名稱前是綠色的 **CSV**（文檔是灰色的 **MD**）：FILE-0002《調撥單導入模板.csv》**未發布**，下方「1 行 · 6 列 · 131 B · 庫存/SOP · 被 1 篇引用」；FILE-0001《倉庫代碼對照表.csv》**v1**，「6 行 · 4 列 · 253 B · 庫存 · 被 1 篇引用」，標籤「對外」。
+   - 篩選欄右側多了 **全部 / 文檔 / 附件** 切換。
+   - 智能視圖最下面多了 **附件待發布 1**（FILE-0002）和 **未被引用的附件 0**。
+   - 文件夾後面的數字包括附件：庫存 4、SOP 2。
+2. 點 FILE-0001 這一行（不要點名稱）。**預期**：右側預覽顯示說明、「6 行 · 4 列 · 253 B」、文件夾、發布日期，**被引用（1）** 是「DOC-0002《跨倉調撥作業 SOP》草稿」，下面是表頭和前 5 行，底部「共 6 行，顯示前 5 行 · 打開附件頁看全部」，以及 **打開**、**下載**。
+
+   ![文檔庫：附件和文檔混排，右側是附件預覽](images/acceptance/78-files-library.png)
+
+3. 點左側文件夾 **倉儲**，再點右上角 **上傳附件**，選倉庫中的 `docs/samples/倉庫值班表-GBK.csv`（這是一個 GBK 編碼的 CSV，Excel 中文版另存的檔案常是這樣）。**預期**：提示「已上傳 倉庫值班表-GBK.csv（FILE-0003），還沒有發布：在文檔裡引用它，隨文檔一起發布；或在附件頁單獨發布。提示：原檔是 GBK / GB18030 編碼，已轉為 UTF-8（帶 BOM），Excel 打開不會亂碼」。列表裡出現 FILE-0003（未發布，倉儲），**附件待發布** 變成 2。
+4. 再上傳一次同一個檔案。**預期**：提示「倉庫值班表-GBK.csv 已經在文檔庫裡（FILE-0003），內容相同，沒有重複上傳」，不產生新提交。把 CSV 從電腦直接拖到列表或左側的文件夾上也能上傳；拖入 `docs/samples/stocktake-guide.docx` 時提示「stocktake-guide.docx 不是 CSV：這一版附件只收 CSV，Excel 請先另存為「CSV UTF-8（逗號分隔）」」。
+
+### T2 在文檔裡上傳、引用，隨文檔發布
+
+1. 打開 DOC-0002《跨倉調撥作業 SOP》。**預期**：提示條「草稿，從未發布。體檢：1 個錯誤、8 個提醒。」其中一條提醒是「引用了未發布的附件 FILE-0002《調撥單導入模板.csv》：發布這篇文檔時會一併發布它」。正文最後一節 **記錄與表單**：句子裡的 `[[FILE-0001]]` 顯示成附件標籤「CSV 倉庫代碼對照表.csv v1 ⤓」；單獨一段的 `[[FILE-0002]]` 顯示成卡片，標「未發布」，有「1 行 · 6 列 · 131 B」、說明、**展開預覽** 和 **下載**。點 **展開預覽**：卡片裡出現表頭和 1 行，底部「共 1 行，顯示前 1 行 · 打開附件頁看全部」。
+2. 點 **編輯草稿**，按 L4 第 2 步補完「異常處理」，把游標放在剛補的第二行末尾。點正文工具欄最右邊的 **▤**（插入附件（CSV）），選 `docs/samples/調撥差異登記表.csv`。**預期**
+   - 提示「已上傳 調撥差異登記表.csv（FILE-0004），發布本文檔時一起發布」，游標處插入了單獨一段的 `[[FILE-0004]]`，右側預覽是它的卡片。
+   - 右欄 **附件** 列出三個：調撥差異登記表.csv「隨本文檔首次發布」、倉庫代碼對照表.csv「v1」、調撥單導入模板.csv「隨本文檔首次發布」，每個都有 **新版本** 按鈕。
+   - 保存後體檢「0 錯誤 · 2 提醒 · 7 建議」，兩條提醒是 FILE-0004 和 FILE-0002 會一併發布。
+
+   把 CSV 從電腦直接拖到正文或預覽上，效果相同。
+3. 點 **保存並發布…**。**預期**：對話框「審閱並發布 DOC-0002 v1」中有 **引用的附件（3）**：「一併發布 調撥差異登記表.csv FILE-0004 首次發布為 v1 管理員 上傳」「鏈接 倉庫代碼對照表.csv FILE-0001 v1」「一併發布 調撥單導入模板.csv FILE-0002 首次發布為 v1 管理員 上傳」。
+
+   ![發布對話框：引用的附件和它們的動作](images/acceptance/79-publish-with-files.png)
+
+4. 點 **發布 v1**。**預期**
+   - 提示「已發布 DOC-0002 v1；客體 O-0010；一併發布 2 個附件」。
+   - **總覽 › 變更記錄** 最新一條是一次提交：「[文檔] 發布 DOC-0002 v1（首次發布，一併發布附件 FILE-0004 v1、FILE-0002 v1，登記客體 O-0010）」。**顯示 › 只看文檔** 也包括「[附件]」開頭的提交。
+   - 文檔頁的卡片都標 v1；右欄多了 **附件（3）**，每個附件一行，可以直接下載。
+
+   ![文檔頁：附件標籤、卡片和右欄的附件列表](images/acceptance/80-doc-files.png)
+
+5. 讀者看到的附件：
+
+   ```bash
+   api $CONS GET /api/v1/files
+   api $CONS GET /api/v1/docs/DOC-0002 | grep -o '"files":\[[^]]*\]'
+   ```
+
+   **預期**：第 1 條 HTTP 200，有 FILE-0001、FILE-0002、FILE-0004，沒有還沒發布的 FILE-0003。第 2 條是正文引用的 3 個附件，每個帶 `version`、`rows`、`columns` 和 `download`。
+
+### T3 附件頁、新版本和版本差異
+
+1. 在 DOC-0002 點附件標籤上的名稱「倉庫代碼對照表.csv」。**預期**：打開附件頁 `#file/FILE-0001`
+   - 標題下方「FILE-0001 · CSV · v1 · 已發布 · 管理員 於 … 發布」；右上角 **下載**、**上傳新版本**、**版本差異**（只有一個版本，灰色）、**在 Git 中查看**、**更多**。
+   - **預覽** 是 6 行的表格。在 **篩選行** 輸入「上海」只剩 2 行；點列名按這一列排序（只在瀏覽器裡，不改檔案）。
+   - 右欄 **資訊**：分隔符「逗號」、編碼「UTF-8（帶 BOM）」、檔案 `knowledge/docs/庫存/FILE-0001-倉庫代碼對照表.csv`、列（4）；**被引用（1）**：跨倉調撥作業 SOP，DOC-0002 · 已發布 v1；**版本**：v1 第一版，下面可以展開 **提交記錄（2）**。
+
+   ![附件頁：預覽、資訊、被引用和版本](images/acceptance/81-file-page.png)
+
+2. 點 **上傳新版本**，選 `docs/samples/倉庫代碼對照表-v2.csv`（武漢一號倉改為「合作」，新增西安一號倉）。**預期**：提示「已上傳 v2，待發布」；頁面上方「v2 待發布：管理員 於 … 上傳。 查看差異 · 發布 · 丟棄」；**版本差異** 可以點了，最右邊多了 **發布 v2…**。讀者看到的仍是 v1。
+3. 點 **版本差異**。**預期**：從 v1 到 v2 待發布，**按表格** 一行摘要「v1 → v2 待發布 +1 −0 ~1 6 行 → 7 行」；沒變的 5 行收成一行「5 行沒有變化」；WH01 那一行的類型顯示刪除線的「自營」和新值「合作」；XA01 是綠色的新增行。切到 **按行**，是 `@@ -4,5 +4,6 @@` 開頭的逐行差異。
+
+   ![版本差異：按表格](images/acceptance/82-file-diff.png)
+
+4. 關閉差異，點 **發布 v2…**。**預期**：對話框寫「發布後，引用它的 1 篇已發布文檔都會看到新版本：DOC-0002《跨倉調撥作業 SOP》」。點 **發布 v2**，提示「已發布 FILE-0001 v2」；變更記錄是「[附件] 發布 FILE-0001 v2（更新 DOC-0002）」。打開 DOC-0002：附件標籤寫 v2；右欄 **版本** 和 **歷史與差異** 的時間線多了一條「附件 倉庫代碼對照表.csv 更新到 v2」，文檔本身的版本號不變。
+5. 下載和按行讀取：
+
+   ```bash
+   curl -s -D - -o 倉庫代碼對照表.csv "$BASE/api/v1/files/FILE-0001/download" -H "Authorization: Bearer $CONS" | grep -i '^content-'
+   head -c 3 倉庫代碼對照表.csv | od -An -tx1
+   api $CONS GET '/api/v1/files/FILE-0001/rows?limit=2'
+   ```
+
+   **預期**：`Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; …filename*=UTF-8''%E5%80%89…`、`Content-Security-Policy: default-src 'none'; sandbox`；檔案開頭是 BOM `ef bb bf`，用 Excel 打開中文正常。第 3 條 HTTP 200：`columns` 是 4 個列名，`rows` 是前 2 行，`total: 7`，`next: 2`。加 `?version=1` 下載的是 v1。
+
+### T4 智能體經 API 上傳和引用
+
+1. 冷啟動智能體上傳一個 CSV：
+
+   ```bash
+   printf '盤點日期,倉庫代碼,SKU,賬面數量,實盤數量\n2026-12-01,SH01,SKU-10023,120,118\n2026-12-01,SH01,SKU-10087,40,40\n' > /tmp/stock-diff.csv
+   csv $CONT "/api/v1/files?name=%E7%9B%A4%E9%BB%9E%E5%B7%AE%E7%95%B0%E6%98%8E%E7%B4%B0.csv&folder=%E5%80%89%E5%84%B2" /tmp/stock-diff.csv
+   csv $CONT "/api/v1/files?name=%E7%9B%A4%E9%BB%9E%E5%B7%AE%E7%95%B0%E6%98%8E%E7%B4%B0.csv&folder=%E5%80%89%E5%84%B2" /tmp/stock-diff.csv
+   api $CONS GET /api/v1/files/FILE-0005
+   api $CONT GET '/api/v1/files/FILE-0005/rows?pending=1'
+   ```
+
+   （名稱 `盤點差異明細.csv`、文件夾 `倉儲` 在 URL 裡要編碼；也可以把名稱放在請求頭 `X-File-Name`。）
+
+   **預期**
+   1. HTTP 201，有 `commit`：`id` 是 FILE-0005，`status: 草稿`，`folder: 倉儲`，`rows: 2`，`columns: 5`，`header` 是 5 個列名，`pendingVersion: 1`，`markdown: "[[FILE-0005]]"`，還有 `etag`。變更記錄的作者是冷啟動智能體：「[附件] 上傳 FILE-0005《盤點差異明細.csv》（1 KB）」。
+   2. 同名、內容相同：HTTP 200，`duplicate: true`，還是 FILE-0005，不產生提交。
+   3. 消費者看不到草稿：HTTP 404，`not_found`「找不到附件 FILE-0005」。
+   4. HTTP 200，`rows` 是兩行、`lines` 是 `[2,3]`（在原檔中的行號）。
+2. 上傳時的檢查。先做幾個有問題的檔案，再逐個上傳：
+
+   ```bash
+   cp docs/samples/stocktake-guide.docx /tmp/fake.csv
+   printf '\377\376a\000,\000b\000\r\000\n\000' > /tmp/utf16.csv
+   printf 'a,b\n1,2\n"3,4\n5,6\n' > /tmp/quote.csv
+   printf '系統,連接\n倉儲庫,postgres://app:s3cretPass@db.internal/wms\n' > /tmp/secret.csv
+   printf 'a,b\n1,"=cmd|'"'"' /C calc'"'"'!A0"\n' > /tmp/dde.csv
+   for f in fake utf16 quote secret dde; do csv $CONT "/api/v1/files?name=$f.csv" /tmp/$f.csv; done
+   csv $CONT "/api/v1/files?name=table.xlsx" /tmp/stock-diff.csv
+   printf '盤點日期,倉庫代碼\n2026-12-02,SH01\n' > /tmp/stock-diff-2.csv
+   csv $CONT "/api/v1/files?name=%E7%9B%A4%E9%BB%9E%E5%B7%AE%E7%95%B0%E6%98%8E%E7%B4%B0.csv&folder=%E5%80%89%E5%84%B2" /tmp/stock-diff-2.csv
+   csv $CONS "/api/v1/files?name=x.csv" /tmp/stock-diff.csv
+   ```
+
+   **預期**
+
+   | 檔案 | 結果 |
+   | --- | --- |
+   | fake（Word 檔改了擴展名） | HTTP 415，`unsupported_media_type`：「看起來不是 CSV（可能是 Excel 檔改了擴展名）：請在 Excel 裡另存為 CSV」 |
+   | utf16 | HTTP 422，`invalid_csv`：「不支援 UTF-16 編碼：請在 Excel 選「CSV UTF-8（逗號分隔）」另存」 |
+   | quote（引號不成對） | HTTP 422，`invalid_csv`：「第 3 行開始的引號沒有閉合……」，`error.line: 3` |
+   | secret（連接串帶密碼） | HTTP 422，`secret_detected`：「內容疑似包含機密（金鑰、權杖、密碼或私鑰），拒絕上傳：第 2 行」，`error.lines: [2]` |
+   | dde（可執行的公式寫法） | HTTP 422，`unsafe_content`：「第 2 行含有 DDE 等可執行的公式寫法，拒絕上傳」 |
+   | 名稱是 `table.xlsx` | HTTP 415：「這一版只收 CSV（.csv）檔案；Excel 請先另存為「CSV UTF-8（逗號分隔）」」 |
+   | 同名、內容不同 | HTTP 409，`duplicate_name`：「文件夾「倉儲」已有同名附件 FILE-0005《盤點差異明細.csv》：要更新它請上傳為新版本，或換一個名稱」，`error.existing` 帶 `id`、`version`、`status`、`etag` |
+   | 消費者上傳 | HTTP 403，`forbidden` |
+
+   超過 5 MB（`KNOWLEDGE_CSV_MAX_MB`，最大 20）、10 萬行或 500 列時是 HTTP 413 `file_too_large`。這些都不產生提交。
+3. 智能體寫一篇引用它的知識條目，再由人經 API 發布：
+
+   ```bash
+   api $CONT POST /api/v1/docs '{"title":"驗收：12 月盤點差異說明","template":"TPL-0001","folder":"倉儲","summary":"12 月盤點的賬實差異和處理方式（驗收用的虛構內容）。","body":"## 概述\n\n12 月盤點有 1 個 SKU 賬實不符，明細見附件。\n\n[[FILE-0005]]\n\n## 詳細說明\n\n差異由倉庫主管核實後在庫存中心調整。\n"}'
+   api $EDIT POST /api/v1/docs/DOC-0004/publish '{"dryRun":true}'
+   api $EDIT POST /api/v1/docs/DOC-0004/publish '{"note":"第一版"}'
+   api $CONS GET /api/v1/files/FILE-0005
+   ```
+
+   **預期**
+   1. HTTP 201，`id` 是 DOC-0004；`attachments` 是 `[{ id: FILE-0005, action: publish_first, to: 1, … }]`，`withFiles` 記下 FILE-0005 的 `etag`。
+   2. HTTP 200，沒有 `commit`，`attachments` 同上。
+   3. HTTP 200，有 `commit`；`attachments[0].version` 是 1。知識條目允許人類貢獻者直接發布，附件跟著文檔發布，不需要另外的權限。
+   4. 消費者現在看得到：`status: 已發布`、`version: 1`，`linkedBy` 是 DOC-0004。
+
+### T5 誰能發布附件
+
+1. 人類貢獻者給 SOP 引用的附件上傳新版本，再試著單獨發布：
+
+   ```bash
+   api $EDIT GET /api/v1/files/FILE-0004 | grep -o '"etag":"[^"]*"' | head -1
+   export FE='<上一步的 etag>'
+   cp docs/samples/調撥差異登記表.csv /tmp/variance-v2.csv && printf 'TR-202612-0004,SKU-10023,30,30,0,\n' >> /tmp/variance-v2.csv
+   csv $EDIT "/api/v1/files/FILE-0004/versions?base=$FE&note=%E8%A3%9C%E4%B8%80%E8%A1%8C" /tmp/variance-v2.csv
+   csv $EDIT "/api/v1/files/FILE-0004/versions?base=$FE" /tmp/variance-v2.csv
+   api $EDIT POST /api/v1/files/FILE-0004/publish '{"dryRun":true}'
+   api $OWN POST /api/v1/files/FILE-0004/publish '{"dryRun":true}'
+   api $OWN POST /api/v1/files/FILE-0004/publish '{"note":"補一行"}'
+   ```
+
+   **預期**
+   1. 記下 `etag`。
+   2. HTTP 201，`pendingVersion: 2`：任何貢獻者都能上傳新版本，讀者仍看 v1。
+   3. 用舊的 `base` 再傳：HTTP 409，`file_conflict`：「FILE-0004 在你讀取之後有了新的版本……請重新讀取後再上傳」，`error.current` 帶新的 `etag` 和待發布版本。
+   4. HTTP 403，`approval_required`：「附件 FILE-0004 被已發布的文檔引用，發布新版本等於修改這些文檔，需要能發布每一篇。不能發布：DOC-0002《跨倉調撥作業 SOP》（模板「SOP」的文檔要由負責人審閱後發布；請提交審閱）」，`error.blocked` 列出這篇文檔。
+   5. HTTP 200，`from: 1`、`to: 2`、`alsoUpdates: ["DOC-0002"]`、`via: api`。
+   6. HTTP 200，有 `commit`；變更記錄是「[附件] 發布 FILE-0004 v2（更新 DOC-0002，經 API）：補一行」，作者庫存域架構師。
+2. 授權發布：草稿的 `etag` 涵蓋附件。智能體在文檔裡上傳附件，發布助手拿到 `etag` 給用戶審閱，之後附件又換了版本：
+
+   ```bash
+   api $CONT POST /api/v1/docs '{"title":"驗收：倉庫值班安排","template":"TPL-0001","folder":"倉儲","summary":"各倉的值班組和值班時間（驗收用的虛構內容）。","body":"## 概述\n\n各倉值班安排見附件。\n\n## 詳細說明\n\n值班表每月更新一次。\n"}'
+   printf '倉庫代碼,值班組\nSH01,A組\n' > /tmp/duty.csv
+   csv $CONT "/api/v1/files?name=%E5%80%BC%E7%8F%AD%E7%B5%84.csv&docId=DOC-0005" /tmp/duty.csv
+   ```
+
+   **預期**：DOC-0005 HTTP 201；附件 HTTP 201，`id` 是 FILE-0006，`forDoc: DOC-0005`，放在 DOC-0005 的文件夾「倉儲」。在後台打開 DOC-0005 **編輯草稿**，在「各倉值班安排見附件。」下面加一段 `[[FILE-0006]]`，保存。然後：
+
+   ```bash
+   api $PUB POST /api/v1/docs/DOC-0005/publish '{"dryRun":true}'
+   export DE='<上一步返回的 data.etag>'
+   api $CONT GET /api/v1/files/FILE-0006 | grep -o '"etag":"[^"]*"' | head -1
+   export FE6='<上一步的 etag>'
+   printf '倉庫代碼,值班組\nSH01,B組\n' > /tmp/duty.csv
+   csv $CONT "/api/v1/files/FILE-0006/versions?base=$FE6&docId=DOC-0005" /tmp/duty.csv
+   api $PUB POST /api/v1/docs/DOC-0005/publish "{\"etag\":\"$DE\"}"
+   api $PUB POST /api/v1/docs/DOC-0005/publish '{"dryRun":true}'
+   export DE='<上一步返回的新 data.etag>'
+   api $PUB POST /api/v1/docs/DOC-0005/publish "{\"etag\":\"$DE\",\"note\":\"第一版\"}"
+   ```
+
+   **預期**
+   1. HTTP 200，`method: delegated`，`attachments` 是 FILE-0006 `publish_first`。把 `etag` 和要發布的內容（包括附件）交給用戶審閱。
+   2. 記下附件的 `etag`。
+   3. HTTP 201，回應帶 `draft: { id: DOC-0005, from: <審閱過的 etag>, etag: <新 etag> }`：附件換了內容，文檔草稿的 `etag` 也跟著變。
+   4. 帶審閱過的舊 `etag` 發布：HTTP 409，`stale_draft`：「DOC-0005 的內容在審閱後已變更……請重新讀取並請用戶再審」。
+   5. 重新 dryRun，拿到新的 `etag`（請用戶再審）。
+   6. HTTP 200，`method: delegated`，`attachments` 是 FILE-0006 v1。變更記錄一次提交，作者發布助手：「[文檔] 發布 DOC-0005 v1（首次發布，一併發布附件 FILE-0006 v1，登記客體 O-…，授權金鑰 發布助手（agent-…，docs:publish））：第一版」。
+3. 其他限制：
+
+   | 操作 | 預期 |
+   | --- | --- |
+   | `api $CONT POST /api/v1/files/FILE-0003/publish '{"dryRun":true}'` | HTTP 403，`agent_cannot_publish`：沒有 `docs:publish` 的智能體不能發布附件 |
+   | `api $CONT PATCH /api/v1/files/FILE-0005 '{"name":"改名.csv"}'` | HTTP 403：「只有人可以改附件的名稱或移動附件」 |
+   | `api $CONT PATCH /api/v1/files/FILE-0005 '{"summary":"12 月盤點的賬實差異（示意）","tags":["盤點"]}'` | HTTP 200：說明、標籤、關聯主體智能體可以改，提交「[附件] 整理 FILE-0005（說明、標籤）」 |
+   | `api $CONT DELETE /api/v1/files/FILE-0003/pending`（FILE-0003 是管理員上傳的） | HTTP 403：「只有上傳者本人或負責人可以丟棄待發布版本」 |
+   | `api $CONT POST /api/v1/files/FILE-0005/obsolete '{"reason":"x"}'` | HTTP 403：廢止只限負責人 |
+   | `api $OWN DELETE /api/v1/files/FILE-0003` | HTTP 403，「需要管理員權限」：從倉庫刪除只限管理員（後台附件頁的 **更多 › 刪除**） |
+
+### T6 附件就在 Git 裡
+
+1. 在 FILE-0001 的附件頁點 **在 Git 中查看**。**預期**：做過 G 章節（遠端是 GitHub 或 GitLab）時打開檔案的網頁；沒有遠端時彈窗顯示檔案在倉庫中的路徑 `knowledge/docs/庫存/FILE-0001-倉庫代碼對照表.csv`，旁邊有 **複製**。沒發布過的附件在 `knowledge/docs/_drafts/` 下，說明和版本記錄在 `knowledge/docs/_files/FILE-0001.yaml`。
+2. **在 Git 中直接修改**：按 L9 第 2 步的方式（沒有遠端時先停掉服務），在知識倉庫本地目錄給 `knowledge/docs/庫存/FILE-0001-倉庫代碼對照表.csv` 末尾加一行 `CQ01,重慶一號倉,重慶,自營`；再新增一個沒有編號的檔案 `knowledge/docs/倉儲/月度盤點計劃.csv`，內容兩行：`月份,倉庫代碼,盤點方式` 和 `2027-01,SH01,全盤`。一起提交（`git add -A && git commit -m "直接在 Git 中修改"`），再同步或啟動服務。**預期**
+   - FILE-0001 的附件頁提示「已發布的檔案在 Git 中被直接修改過，還沒有確認為新版本。」，旁邊是 **確認為新版本**；預覽已經是改過的內容。點 **確認為新版本** → **發布 v3**，變更記錄是「[附件] 發布 FILE-0001 v3（確認 Git 中的修改，更新 DOC-0002）」。
+   - 文檔庫 **智能視圖 › 待登記** 為 1，列出 `docs/倉儲/月度盤點計劃.csv`，前面有 CSV 標記。點 **登記**，對話框說明登記後成為草稿附件；填說明後點 **登記**，提示「已登記為 FILE-0007」並打開它的附件頁；它作為草稿進入流程，檔案移到 `knowledge/docs/_drafts/FILE-0007.csv`。API：`POST /api/v1/files/register`，請求體 `{"path":"docs/倉儲/月度盤點計劃.csv"}`。
+3. 導出：**文檔庫 › 導出 › Markdown 壓縮包**。**預期**：壓縮包裡除了已發布的文檔，還有它們引用的已發布附件，按文件夾存放（例如 `庫存/FILE-0001-倉庫代碼對照表.csv`）；文檔裡的 `[[FILE-0001]]` 換成指向包內 CSV 的鏈接。還沒發布的附件不在裡面。
+
+---
+
 ## 驗收記錄表
 
 | 編號 | 驗收項 | 預期結果 | 結果 |
 | --- | --- | --- | --- |
-| 1 | 自動化測試 | 全部通過（148 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
+| 1 | 自動化測試 | 全部通過（157 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
 | A1 | 啟動服務 | 打印服務地址、知識倉庫、教程地址 | ☐ |
 | A2 | 登入保護 | 錯誤密碼被拒，正確密碼進入後台 | ☐ |
 | B1 | 載入示例資料 | 26 個主體；重複載入被拒 | ☐ |
@@ -1997,6 +2225,12 @@ api $REG POST /api/v1/actions/review "{\"readOnly\":true,\"items\":[{\"id\":\"AC
 | S2 | 授權註冊 Action | dryRun 返回 reviewVersion 與 delegated、不提交；不附 version 400；附 version 201；詳情和變更記錄標「授權註冊」；掛到客體只要貢獻者 | ☐ |
 | S3 | 授權採用新版本 | 審閱計劃帶每個 Action 的 reviewVersion；只給 ids 400；附 items 後一次採用 v6 | ☐ |
 | S4 | 授權註冊的限制 | 審閱後改過 409 stale_action；內容雜湊、版本不符 409；映射對不上 422；管道與試運行 403；沒有權限、收回後 403；人員金鑰帶 actions:register 400 | ☐ |
+| T1 | 文檔庫裡的附件 | 文檔與 CSV 混排、類型切換、附件智能視圖與文件夾計數；預覽前 5 行與被引用；GBK 上傳轉 UTF-8 並提醒；同內容不重複上傳 | ☐ |
+| T2 | 隨文檔發布 | 卡片與附件標籤；編輯器上傳插入 [[FILE-0004]]、右欄附件狀態；發布對話框列出附件動作；一次提交發布文檔和 2 個附件；讀者只看到已發布的 | ☐ |
+| T3 | 附件頁與新版本 | 預覽篩選排序；上傳 v2 待發布；按表格、按行差異；發布 v2 告知受影響的文檔；下載帶 BOM 和安全回應頭 | ☐ |
+| T4 | API 上傳與檢查 | 智能體上傳 201、同內容 200、讀者 404；Excel 改名、UTF-16、引號、機密、DDE、xlsx、同名、消費者都被拒；引用後隨知識條目經 API 發布 | ☐ |
+| T5 | 誰能發布附件 | 貢獻者發布被 SOP 引用的附件 403 approval_required，負責人 200；舊 base 409；授權發布時附件換版本 409 stale_draft，重新審閱後 200；改名、廢止、丟棄他人版本、刪除被拒 | ☐ |
+| T6 | 附件就在 Git 裡 | 在 Git 中查看路徑；直接修改後確認為新版本 v3；沒有編號的 CSV 進待登記、登記為草稿附件；壓縮包含已發布的附件和包內鏈接 | ☐ |
 
 ---
 
@@ -2036,8 +2270,10 @@ api $REG POST /api/v1/actions/review "{\"readOnly\":true,\"items\":[{\"id\":\"AC
 | O-0001 | 《庫存口徑定義》，由 DOC-0001 管理（定位仍是 `wiki://inventory/metrics/v3`） |
 | O-0009 | 《知識庫寫作指南》，DOC-0003 發布時登記 |
 | DOC-0001 | 庫存口徑定義（口徑定義，文件夾 庫存/口徑）：從 v3 接管 O-0001，v4 小修；12 條知識以它為依據 |
-| DOC-0002 | 跨倉調撥作業 SOP（草稿，文件夾 庫存/SOP），「異常處理」一節待補 |
+| DOC-0002 | 跨倉調撥作業 SOP（草稿，文件夾 庫存/SOP），「異常處理」一節待補；「記錄與表單」一節引用 FILE-0001 和 FILE-0002 |
 | DOC-0003 | 知識庫寫作指南（知識條目，文件夾 通用） |
+| FILE-0001 | 倉庫代碼對照表.csv（已發布 v1，文件夾 庫存，6 行 · 4 列） |
+| FILE-0002 | 調撥單導入模板.csv（草稿，在 DOC-0002 裡上傳，隨它首次發布） |
 | TPL-0001～0006 | 文檔模板：知識條目、設計文檔、SOP、口徑定義、SLA、評審記錄 |
 | O-0005 / O-0006 | 上海一號倉 SH01 / 北京一號倉 BJ01 |
 | O-0007 | 代碼模塊 inventory-center |

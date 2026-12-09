@@ -96,6 +96,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     if (err.missing) body.error.missing = err.missing;
     if (err.problems) body.error.problems = err.problems;
     if (err.current) body.error.current = err.current;
+    for (const k of ['line', 'lines', 'existing', 'blocked']) if (err[k] !== undefined) body.error[k] = err[k];
     res.status(status).json(body);
   });
 

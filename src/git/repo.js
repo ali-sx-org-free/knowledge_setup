@@ -7,13 +7,13 @@ import path from 'node:path';
 import { DEVNULL, isSshUrl } from './ssh.js';
 import { tr } from '../i18n/index.js';
 
-function run(args, { cwd, env, timeout = 120000 } = {}) {
+function run(args, { cwd, env, timeout = 120000, encoding = 'utf8' } = {}) {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env }, timeout, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env }, timeout, maxBuffer: 32 * 1024 * 1024, encoding }, (err, stdout, stderr) => {
       if (err) {
         err.stdout = stdout;
         err.stderr = stderr;
-        err.message = tr('{command} 失敗：{error}', { command: `git ${args.filter(a => !a.startsWith('http.extraHeader')).join(' ')}`, error: (stderr || err.message).trim() });
+        err.message = tr('{command} 失敗：{error}', { command: `git ${args.filter(a => !a.startsWith('http.extraHeader')).join(' ')}`, error: String(stderr || err.message).trim() });
         reject(err);
       } else resolve(stdout);
     });
@@ -268,6 +268,12 @@ export class GitRepo {
 
   async show(hash, file) {
     return this.git(['show', `${hash}:${file}`]);
+  }
+
+  /** 按 blob ID 讀出檔案內容（Buffer）：附件的舊版本。 */
+  async catBlob(blob) {
+    if (!/^[0-9a-f]{40}$/.test(String(blob || ''))) throw new Error(tr('blob ID 格式不正確'));
+    return this.git(['cat-file', 'blob', blob], { encoding: 'buffer' });
   }
 
   /** 測試遠端連通性（不改變本地狀態）。 */

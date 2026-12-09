@@ -14,6 +14,7 @@ import { DocSearch } from '../services/doc-search.js';
 import { parseSections, extractRefs } from '../../web/assets/markdown.js';
 import { tr } from '../i18n/index.js';
 import { renderHandbook } from '../services/doc-generate.js';
+import { FileLibrary } from './files.js';
 
 export const DOCS = 'docs';
 export const DRAFTS = 'docs/_drafts';
@@ -30,7 +31,7 @@ export const TAG_COLORS = ['gray', 'blue', 'green', 'amber', 'red', 'purple'];
 export const VIEWS = ['mine', 'review', 'recent', 'review-soon', 'review-overdue', 'broken-refs', 'unlinked', 'unregistered', 'obsolete'];
 const DAY = 86400000;
 
-const META_ORDER = ['id', 'title', 'template', 'status', 'version', 'summary', 'tags', 'owner', 'ownerIds', 'subjects', 'objects', 'related', 'objectId', 'fields', 'review', 'change',
+const META_ORDER = ['id', 'title', 'template', 'status', 'version', 'summary', 'tags', 'owner', 'ownerIds', 'subjects', 'objects', 'related', 'objectId', 'fields', 'review', 'change', 'withFiles',
   'generated', 'aiDraft', 'editors', 'folder', 'startVersion', 'baseVersion', 'reviewNote', 'submittedAt', 'submittedBy', 'replacedBy', 'obsoleteReason', 'obsoleteAt', 'obsoleteBy', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'];
 const LIST_KEYS = ['tags', 'ownerIds', 'subjects', 'objects', 'related'];
 
@@ -129,12 +130,16 @@ export const DOCS_README = `# 文檔庫
 | \`<文件夾>/_folder.yaml\` | 文件夾說明、預設模板、預設標籤、預設審閱人 |
 | \`_drafts/DOC-0001.md\` | 未發布的草稿，或已發布文檔正在修訂的下一版 |
 | \`_assets/DOC-0001/\` | 文檔圖片（PNG、JPEG、GIF、WebP） |
+| \`<文件夾>/FILE-0001-<名稱>.csv\` | 已發布的 CSV 附件（當前版本，UTF-8 帶 BOM） |
+| \`_drafts/FILE-0001.csv\` | 待發布的附件版本（含從未發布的附件） |
+| \`_files/FILE-0001.yaml\` | 附件的說明、標籤、關聯和版本記錄；舊版本按 \`blob\` 用 \`git cat-file blob\` 讀出 |
 | \`_tags.yaml\` | 標籤字典：分組、顏色、說明、合併記錄 |
 
 - 每個檔案開頭是 YAML front matter（\`id\`、\`title\`、\`template\`、\`status\`、\`version\` 等），之後是 Markdown 正文。
 - 系統以 front matter 的 \`id\` 為準；檔名只是為了在 Git 中好認。移動、重命名檔案不影響鏈接。
 - 版本歷史就是已發布檔案的 \`git log --follow\`；每次發布版本號加 1。
-- 在文件夾裡放入沒有 front matter 的 \`.md\`，會出現在後台「待登記」視圖。
+- 在文件夾裡放入沒有 front matter 的 \`.md\`，或沒有 \`FILE-\` 編號的 \`.csv\`，會出現在後台「待登記」視圖。
+- CSV 附件以檔名開頭的 \`FILE-\` 編號為準：移動、改名時保留這個前綴。正文用 \`[[FILE-0001]]\` 鏈接，總是指向當前的已發布版本。
 - \`_\` 開頭的名稱和 \`README.md\` 是保留名。
 `;
 
@@ -143,6 +148,7 @@ export class DocLibrary {
   constructor(store) {
     this.store = store;
     this.search = new DocSearch(this);
+    this.files = new FileLibrary(this);
     this.reset();
   }
 
@@ -153,6 +159,7 @@ export class DocLibrary {
     this.merged = {};
     this.unregistered = [];
     this.search?.clear();
+    this.files?.reset();
   }
 
   get templates() { return this.store.docTemplates; }
@@ -187,11 +194,14 @@ export class DocLibrary {
           try { this.folders.set(folderOfDir(rel), normalizeFolderSettings(YAML.parse(await readText(child)) || {})); } catch (err) { st.loadErrors.push({ file: child, error: err.message }); }
         } else if (e.name.endsWith('.md') && e.name !== 'README.md') {
           await this.loadPublished(child, await readText(child));
+        } else if (/\.csv$/i.test(e.name) && rel !== DOCS) {
+          await this.files.noteCsv(child, e.name);
         }
       }
     };
     await walk(DOCS);
     for (const id of this.docs.keys()) st.bumpCounter(id);
+    await this.files.load();
   }
 
   async loadPublished(rel, text) {
@@ -220,8 +230,10 @@ export class DocLibrary {
 
   async loadDrafts(rel) {
     const st = this.store;
-    let names = [];
-    try { names = (await fs.readdir(path.join(st.root, rel))).filter(n => n.endsWith('.md')).sort(); } catch { return; }
+    let all = [];
+    try { all = (await fs.readdir(path.join(st.root, rel))).sort(); } catch { return; }
+    for (const name of all.filter(n => /\.csv$/i.test(n))) this.files.noteDraft(`${rel}/${name}`, name);
+    const names = all.filter(n => n.endsWith('.md'));
     for (const name of names) {
       const file = `${rel}/${name}`;
       const text = await fs.readFile(path.join(st.root, file), 'utf8');
@@ -286,8 +298,8 @@ export class DocLibrary {
 
   allFolders() {
     const set = new Set(this.folders.keys());
-    for (const d of this.docs.values()) {
-      const f = this.folderOf(d);
+    const folders = [...[...this.docs.values()].map(d => this.folderOf(d)), ...[...(this.files?.files.values() || [])].map(f => this.files.folderOf(f))];
+    for (const f of folders) {
       const parts = f.split('/');
       for (let i = 1; i <= parts.length; i++) set.add(parts.slice(0, i).join('/'));
     }
@@ -433,16 +445,45 @@ export class DocLibrary {
       subjectInfo: s.subjects.map(id => this.store.subjectSummary(this.store.subjects.get(id)) || { id, missing: true }),
       objectInfo: s.objects.map(id => { const o = this.store.objects.get(id); return o ? { id, name: o.name, status: o.status, category: o.category } : { id, missing: true }; }),
       relatedInfo: s.related.map(id => { const d = this.docs.get(id); return d ? { id, title: this.head(d).meta.title, status: this.statusOf(d) } : { id, missing: true }; }),
-      refs: this.refsOf(e.body),
+      refs: this.refsOf(e.body, principal ?? null),
+      files: this.filesOf(e.body, principal ?? null, { versions: e === doc.pub ? m.change?.files : null }),
+      ...(e === doc.draft ? { attachments: this.files.planForDoc(doc.id, e.body), withFiles: m.withFiles || null } : { fileUpdates: this.fileUpdatesOf(doc) }),
       impact: { total: impact.length, byLevel: impact.reduce((acc, x) => ({ ...acc, [x.level]: (acc[x.level] || 0) + 1 }), {}) }
     };
   }
 
-  /** 正文引用的條目及其當前狀態（渲染引用標籤用）。 */
-  refsOf(body) {
+  /** 正文引用的條目及其當前狀態（渲染引用標籤用）。讀者看不到從未發布的附件和待發布版本。 */
+  refsOf(body, principal) {
     const out = {};
-    for (const r of extractRefs(body)) if (!out[r.id]) out[r.id] = this.resolveRef(r.id);
+    const drafts = principal === undefined || this.canSeeDrafts(principal);
+    for (const r of extractRefs(body)) {
+      if (out[r.id]) continue;
+      const info = this.resolveRef(r.id);
+      out[r.id] = info.kind === 'file' && !drafts ? this.files.publicRef(info) : info;
+    }
     return out;
+  }
+
+  /**
+   * 正文引用的附件（文檔頁的「附件」面板）：按引用順序，帶狀態、版本、大小和行列數。
+   * versions：歷史版本的 change.files，按當時記下的附件版本顯示。
+   */
+  filesOf(body, principal, { versions = null } = {}) {
+    const refs = this.refsOf(body, principal);
+    return Object.values(refs).filter(r => r.kind === 'file').map(r => ({ ...r, ...(versions && versions[r.id] ? { atVersion: Number(versions[r.id]) } : {}) }));
+  }
+
+  /** 文檔當前版本發布之後，引用的附件又單獨發布過的新版本（文檔頁時間線：「附件 FILE-0001 更新到 v3」）。 */
+  fileUpdatesOf(doc) {
+    const m = doc.pub?.meta;
+    if (!m?.change?.publishedAt) return [];
+    const since = m.change.publishedAt;
+    const out = [];
+    for (const id of this.files.refsOfEntry(doc.pub)) {
+      const f = this.files.files.get(id);
+      for (const v of f?.meta.versions || []) if (v.publishedAt > since && v.withDoc !== doc.id) out.push({ fileId: id, name: f.meta.name, version: v.version, publishedAt: v.publishedAt, publishedBy: v.publishedBy || null, withDoc: v.withDoc || null, note: v.note || null });
+    }
+    return out.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   }
 
   resolveRef(id) {
@@ -465,6 +506,7 @@ export class DocLibrary {
       const label = kind === 'assertion' ? ref.item.content : kind === 'binding' ? `${ref.subject?.name} ← ${st.objects.get(ref.item.objectId)?.name || ref.item.objectId}` : `${st.subjects.get(ref.item.from)?.name} –${ref.item.type}→ ${st.subjects.get(ref.item.to)?.name}`;
       return { id, kind, label: label.length > 40 ? `${label.slice(0, 39)}…` : label, title: label, level: v.level, state: v.level === 'E1' ? 'e1' : 'ok', replacedBy: v.replacedBy || null };
     }
+    if (kind === 'file') return this.files.refInfo(id);
     if (kind === 'doc') {
       const d = this.docs.get(id);
       if (!d || !d.pub) return { id, kind, state: 'missing', label: d ? this.head(d).meta.title : undefined };
@@ -752,12 +794,15 @@ export class DocLibrary {
     const secrets = problems.filter(p => p.rule === 'D10');
     if (secrets.length) throw fail(422, 'secret_detected', tr('內容疑似包含機密（金鑰、權杖、密碼或私鑰），拒絕保存：{detail}', { detail: secrets.map(p => p.message).join(tr('；')) }), { problems: secrets });
     this.ensureTags(t, meta.tags);
+    // 要隨這篇文檔一起發布的附件版本記在草稿裡（§5.3）：附件換了內容，草稿的 etag 也跟著變
+    const withFiles = this.files.withFilesFor(meta.id, body);
+    if (withFiles) meta.withFiles = withFiles; else delete meta.withFiles;
     const rel = `${DRAFTS}/${meta.id}.md`;
     const d = doc || { id: meta.id, pub: null, draft: null };
     d.draft = { path: rel, meta, body, etag: null };
     this.docs.set(meta.id, d);
     this.writeEntry(t, d, 'draft');
-    return { ...this.summary(d, 'draft'), etag: d.draft.etag, path: rel, problems };
+    return { ...this.summary(d, 'draft'), etag: d.draft.etag, path: rel, problems, withFiles: meta.withFiles || null, attachments: this.files.planForDoc(meta.id, body) };
   }
 
   conflict(entry) {
@@ -864,10 +909,13 @@ export class DocLibrary {
       if (!owner && creator !== principal.id) throw fail(403, 'forbidden', tr('只有建立者本人或負責人可以刪除從未發布過的草稿'));
       this.docs.delete(id);
     }
+    const title = this.head(doc)?.meta.title;
     t.removeRaw(doc.draft.path);
     doc.draft = null;
     this.search.invalidate(id);
-    return { id, deleted, title: this.head(doc)?.meta.title };
+    // 從未發布的文檔：在它裡面上傳、沒被其他文檔引用的未發布附件一起刪除，不留孤兒
+    const files = deleted ? this.files.cleanupForDoc(t, id) : [];
+    return { id, deleted, title, ...(files.length ? { files } : {}) };
   }
 
   lintCurrent(doc, phase, entry = doc.draft) {
@@ -928,7 +976,23 @@ export class DocLibrary {
     const etag = input.etag == null || input.etag === '' ? null : String(input.etag);
     if (mode === 'delegated' && !dryRun && !etag) throw fail(400, 'etag_required', tr('授權發布必須附審閱過的草稿版本 etag（讀取草稿時返回的 etag，或 dryRun 返回的 etag）'));
     if (etag && etag !== source.etag) throw fail(409, 'stale_draft', tr('{id} 的內容在審閱後已變更（目前 etag {etag}）：請重新讀取並請用戶再審', { id, etag: source.etag }), { current: { etag: source.etag, updatedAt: source.meta.updatedAt || null, updatedBy: source.meta.updatedBy || null } });
-    const authors = source === doc.pub ? [] : authorsOf(source.meta, { firstVersion: !doc.pub });
+    // 附件（§5.3）：正文引用了、從未發布的，和待發布版本是在這篇文檔裡上傳的，隨文檔一起發布
+    const attachments = this.files.planForDoc(id, source.body);
+    const withDoc = attachments.filter(x => x.action !== 'link');
+    if (source !== doc.pub) {
+      // 草稿記下的附件版本必須仍是附件當前的待發布版本；授權發布時草稿必須涵蓋每一個要一起發布的附件
+      const recorded = source.meta.withFiles && typeof source.meta.withFiles === 'object' ? source.meta.withFiles : {};
+      const stale = [];
+      for (const [fid, tag] of Object.entries(recorded)) {
+        const f = this.files.files.get(fid);
+        if (!f || this.files.etagOf(f) !== String(tag)) stale.push(fid);
+      }
+      if (mode === 'delegated') for (const x of withDoc) if (recorded[x.id] !== x.etag && !stale.includes(x.id)) stale.push(x.id);
+      if (stale.length) throw fail(409, 'stale_attachment', tr('{id} 的草稿記下的附件版本已不是附件當前的待發布版本：{files}。請重新保存草稿並請用戶再審', { id, files: stale.join(tr('、')) }), { files: stale, current: { etag: source.etag } });
+    }
+    // 發布附件的新版本等於修改引用它的其他已發布文檔：要能發布其中每一篇（§5.4）
+    for (const x of withDoc) this.files.assertCanPublishFile(principal, this.files.get(x.id), { exceptDoc: id });
+    const authors = source === doc.pub ? [] : [...authorsOf(source.meta, { firstVersion: !doc.pub }), ...withDoc.map(x => x.uploadedBy?.id).filter(Boolean)];
     if (tpl.requireOtherApprover && authors.includes(principal.id)) throw fail(403, 'four_eyes_required', tr('模板「{name}」要求四眼審閱：這一版有你參與編寫，需要另一位負責人審閱並發布', { name: tpl.name }));
     const folder = doc.pub ? folderOfPath(doc.pub.path) : source.meta.folder || DEFAULT_FOLDER;
     const problems = this.lintCurrent(doc, 'publish', source);
@@ -958,7 +1022,7 @@ export class DocLibrary {
       bindSubjects.push(sid);
     }
     const version = doc.pub ? (Number(doc.pub.meta.version) || 0) + 1 : Number(source.meta.startVersion) || 1;
-    return { doc, source, tpl, folder, problems, objectId, takeover, impact, affect, bindSubjects, version, mode, etag: source.etag };
+    return { doc, source, tpl, folder, problems, objectId, takeover, impact, affect, bindSubjects, version, mode, etag: source.etag, attachments };
   }
 
   /** 發布預演（dryRun）：只做 publishCheck，按發布的回應格式返回會發生什麼，不寫入、不提交。 */
@@ -970,7 +1034,7 @@ export class DocLibrary {
       objectId: c.objectId, registered: !c.objectId, tookOver: !!c.takeover,
       affected: c.affect.length, demoted: c.affect.filter(x => c.impact.get(x).level === 'L0').length, queued: c.affect.length,
       bound: c.bindSubjects.map(subjectId => ({ subjectId })),
-      publishedBy: sourceOf(principal), ...(via === 'api' ? { via } : {}), ...delegation(c.mode, c.etag), etag: c.etag, problems: c.problems
+      publishedBy: sourceOf(principal), ...(via === 'api' ? { via } : {}), ...delegation(c.mode, c.etag), etag: c.etag, attachments: c.attachments, problems: c.problems
     };
   }
 
@@ -980,9 +1044,9 @@ export class DocLibrary {
    * via：經 API 金鑰調用時為 'api'，記在本版本的 change.via 和提交說明裡（後台發布不記）。
    * 授權發布（docs:publish）另記 change.method = delegated、scope 和審閱過的草稿版本 reviewedEtag，提交說明寫出授權金鑰。
    */
-  publish(t, id, input = {}, principal, { via = null } = {}) {
+  async publish(t, id, input = {}, principal, { via = null } = {}) {
     const st = this.store;
-    const { doc, source, tpl, folder, problems, version, takeover, affect, bindSubjects, objectId: checkedObjectId, mode, etag } = this.publishCheck(id, input, principal);
+    const { doc, source, tpl, folder, problems, version, takeover, affect, bindSubjects, objectId: checkedObjectId, mode, etag, attachments } = this.publishCheck(id, input, principal);
     const delegated = delegation(mode, etag);
     const at = nowIso();
     const by = sourceOf(principal);
@@ -1033,10 +1097,19 @@ export class DocLibrary {
       bound.push({ subjectId: sid, bindingId: b.id, level: b.validity.level });
     }
 
+    // 隨文檔發布的附件：同一個提交；本版本的 change.files 記下當時引用的附件版本
+    for (const x of attachments) {
+      if (x.action === 'link') continue;
+      const entry = await this.files.publishPending(t, this.files.get(x.id), { by, at, withDoc: id, note, via: viaApi ? 'api' : null, delegated: delegated.method ? { ...delegated, reviewedEtag: x.etag } : {} });
+      x.version = entry.version;
+    }
+    const fileVersions = {};
+    for (const x of attachments) { const v = this.files.files.get(x.id)?.meta.version; if (v) fileVersions[x.id] = v; }
+
     const meta = structuredClone(source.meta);
     const aiDraft = meta.aiDraft || null;
     const editors = Array.isArray(meta.editors) ? meta.editors : [];
-    for (const k of ['folder', 'startVersion', 'baseVersion', 'reviewNote', 'submittedAt', 'submittedBy', 'aiDraft', 'editors']) delete meta[k];
+    for (const k of ['folder', 'startVersion', 'baseVersion', 'reviewNote', 'submittedAt', 'submittedBy', 'aiDraft', 'editors', 'withFiles']) delete meta[k];
     meta.status = '已發布';
     meta.version = version;
     meta.objectId = objectId;
@@ -1044,7 +1117,7 @@ export class DocLibrary {
     const everyDays = Number(doc.pub?.meta.review?.everyDays) || Number(tpl.reviewEveryDays) || null;
     meta.review = everyDays ? { everyDays, nextAt: dateOnly(Date.now() + everyDays * DAY), lastAt: at, lastBy: by.id } : null;
     const author = source.meta.updatedBy?.id || source.meta.createdBy?.id || null;
-    meta.change = { major, note, publishedAt: at, publishedBy: by, approvedBy: by, ...(author === by.id ? { selfApproved: true } : {}), ...(source === doc.pub ? { fromGit: true } : {}), ...(editors.length ? { authors: editors } : {}), ...(aiDraft ? { aiDraft } : {}), ...(viaApi ? { via: 'api' } : {}), ...(delegated.method ? { method: delegated.method, scope: delegated.scope, reviewedEtag: delegated.reviewedEtag } : {}) };
+    meta.change = { major, note, publishedAt: at, publishedBy: by, approvedBy: by, ...(author === by.id ? { selfApproved: true } : {}), ...(source === doc.pub ? { fromGit: true } : {}), ...(editors.length ? { authors: editors } : {}), ...(aiDraft ? { aiDraft } : {}), ...(viaApi ? { via: 'api' } : {}), ...(delegated.method ? { method: delegated.method, scope: delegated.scope, reviewedEtag: delegated.reviewedEtag } : {}), ...(Object.keys(fileVersions).length ? { files: fileVersions } : {}) };
     meta.updatedAt = at;
     meta.updatedBy = by;
     const rel = `${DOCS}/${folder}/${fileNameFor(id, meta.title)}`;
@@ -1054,7 +1127,7 @@ export class DocLibrary {
     doc.draft = null;
     if (!this.folders.has(folder)) this.createFolderEntry(t, folder, {});
     this.writeEntry(t, doc, 'pub');
-    return { id, title: meta.title, version, first: !hadPub, major, note, objectId, registered, tookOver, affected: affect.length, demoted, queued: affect.length, bound, path: rel, publishedBy: by, ...(viaApi ? { via: 'api' } : {}), ...delegated, problems };
+    return { id, title: meta.title, version, first: !hadPub, major, note, objectId, registered, tookOver, affected: affect.length, demoted, queued: affect.length, bound, path: rel, publishedBy: by, ...(viaApi ? { via: 'api' } : {}), ...delegated, attachments, problems };
   }
 
   obsolete(t, id, input = {}, principal) {
@@ -1512,10 +1585,17 @@ export class DocLibrary {
       else c.drafts++;
       counts.set(f, c);
     }
+    for (const x of this.files.files.values()) {
+      if (!this.files.visible(x, principal) || x.meta.status === '已廢止') continue;
+      const f = this.files.folderOf(x);
+      const c = counts.get(f) || { published: 0, drafts: 0, obsolete: 0 };
+      c.files = (c.files || 0) + 1;
+      counts.set(f, c);
+    }
     return this.allFolders().map(f => {
       const own = counts.get(f) || { published: 0, drafts: 0, obsolete: 0 };
       let total = 0;
-      for (const [k, c] of counts) if (k === f || k.startsWith(`${f}/`)) total += c.published + c.drafts;
+      for (const [k, c] of counts) if (k === f || k.startsWith(`${f}/`)) total += c.published + c.drafts + (c.files || 0);
       const s = this.folders.get(f) || {};
       return { path: f, name: f.split('/').pop(), depth: f.split('/').length, parent: f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : null, ...s, counts: { ...own, total } };
     });
@@ -1608,6 +1688,7 @@ export class DocLibrary {
         }
       }
     }
+    this.files.folderMoved(t, swap, from);
     const nextFolders = new Map();
     for (const [f, s] of this.folders) nextFolders.set(swap(f), s);
     this.folders = nextFolders;
@@ -1625,8 +1706,8 @@ export class DocLibrary {
     const inside = f => f === folder || f.startsWith(`${folder}/`);
     const hasDocs = [...this.docs.values()].some(d => inside(this.folderOf(d)));
     const hasSub = this.allFolders().some(f => f.startsWith(`${folder}/`));
-    const hasFiles = this.unregistered.some(u => u.folder && inside(u.folder));
-    if (hasDocs || hasSub || hasFiles) throw fail(409, 'folder_not_empty', tr('只能刪除空文件夾；「{folder}」裡還有文檔或子文件夾', { folder }));
+    const hasFiles = this.unregistered.some(u => u.folder && inside(u.folder)) || [...this.files.files.values()].some(f => inside(this.files.folderOf(f)));
+    if (hasDocs || hasSub || hasFiles) throw fail(409, 'folder_not_empty', tr('只能刪除空文件夾；「{folder}」裡還有文檔、附件或子文件夾', { folder }));
     t.removeRaw(`${DOCS}/${folder}/${FOLDER_FILE}`);
     this.folders.delete(folder);
     return { path: folder, deleted: true };
@@ -1706,6 +1787,9 @@ export class DocLibrary {
       const entries = this.visibleEntries(principal, { drafts: drafts && ['mine', 'review', 'recent', 'unlinked'].includes(v), obsolete: v === 'obsolete' });
       out[v] = entries.filter(e => this.inView(v, e, principal)).length;
     }
+    // 附件的智能視圖（列表走 GET /files?view=…）
+    out['files-pending'] = drafts ? [...this.files.files.values()].filter(f => f.meta.pending).length : 0;
+    out['files-unreferenced'] = [...this.files.files.values()].filter(f => this.files.visible(f, principal) && f.meta.status !== '已廢止' && !this.files.linkedBy(f.id).length).length;
     return out;
   }
 
@@ -1787,13 +1871,14 @@ export class DocLibrary {
       const m = this.head(d).meta;
       if (!m.subjects.length && !m.objects.length) out.unlinked++;
     }
+    out.files = this.files.stats();
     return out;
   }
 }
 
 function revisionMeta(pubMeta) {
   const m = structuredClone(pubMeta);
-  for (const k of ['version', 'change', 'review', 'replacedBy', 'obsoleteReason', 'obsoleteAt', 'obsoleteBy', 'generated', 'aiDraft', 'editors']) delete m[k];
+  for (const k of ['version', 'change', 'review', 'replacedBy', 'obsoleteReason', 'obsoleteAt', 'obsoleteBy', 'generated', 'aiDraft', 'editors', 'withFiles']) delete m[k];
   m.status = '草稿';
   m.baseVersion = pubMeta.version ?? null;
   return m;
@@ -1839,11 +1924,13 @@ function delegation(mode, etag) {
 export const docMessages = {
   create: r => `[文檔] 新建草稿 ${r.id}《${r.title}》`,
   save: r => `[文檔] 保存草稿 ${r.id}`,
-  discard: r => (r.deleted ? `[文檔] 刪除草稿 ${r.id}《${r.title || ''}》` : `[文檔] 放棄修訂 ${r.id}`),
+  discard: r => (r.deleted ? `[文檔] 刪除草稿 ${r.id}《${r.title || ''}》${r.files?.length ? `（一併刪除未發布的附件 ${r.files.join('、')}）` : ''}` : `[文檔] 放棄修訂 ${r.id}`),
   submit: r => `[文檔] 提交審閱 ${r.id}《${r.title}》`,
   reject: r => `[文檔] 退回 ${r.id}：${String(r.reviewNote?.note || '').slice(0, 60)}`,
   publish: r => {
     const parts = [r.first ? '首次發布' : r.major ? '重大修訂' : '小修'];
+    const files = (r.attachments || []).filter(a => a.action !== 'link');
+    if (files.length) parts.push(`一併發布附件 ${files.map(a => `${a.id} v${a.version ?? a.to}`).join('、')}`);
     if (r.registered) parts.push(`登記客體 ${r.objectId}`);
     if (r.tookOver) parts.push(`接管客體 ${r.objectId}`);
     if (r.affected) parts.push(`${r.demoted} 條知識降為 L1，${r.queued} 條排入重驗`);

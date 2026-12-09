@@ -1,6 +1,7 @@
 // 教程 Prompt：三方智能體拉取後即可學會如何使用本系統生產或消費知識。
 // 教程與 Schema 的說明文字按請求語言返回（見 ../i18n/index.js）；枚舉值是 API 的值，表格中保留繁體原文並附譯名。
-import { SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, LEVEL_INFO, ACTION_KINDS, DOC_STATUS, DOC_REVISION, DOC_PURPOSE, DOC_FIELD_TYPES } from '../store/model.js';
+import { SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, LEVEL_INFO, ACTION_KINDS, DOC_STATUS, DOC_REVISION, DOC_PURPOSE, DOC_FIELD_TYPES, FILE_TYPES, FILE_STATUS } from '../store/model.js';
+import { csvLimitBytes, CSV_MAX_ROWS, CSV_MAX_COLUMNS } from '../store/files.js';
 import { localizeTemplate } from '../store/doc-templates.js';
 import { tr, currentLocale } from '../i18n/index.js';
 
@@ -279,6 +280,20 @@ POST ${api}/docs/DOC-0001/publish
 { "etag": "<draft etag>", "note": "用戶已在對話中審閱並同意發布：口徑調整", "major": true, "affect": ["A-0001"] }
 \`\`\`
 
+### ${tr('附件（CSV）')}
+${tr('對照表、導入模板、清單這類表格放成 CSV 附件，在正文用 `[[FILE-0001]]` 引用，不要把大表格貼進正文。這一版只收 CSV；Excel 請先另存為「CSV UTF-8（逗號分隔）」。')}
+
+1. ${tr('上傳：`POST {api}/files?name=調撥單導入模板.csv&docId=DOC-0002`，請求體是 CSV 檔案本身（`Content-Type: text/csv`）。帶 `docId` 表示在這篇文檔裡上傳，發布文檔時一起發布。回應的 `markdown` 是引用寫法，寫進正文後保存草稿。', { api })}
+2. ${tr('上限：預設 5 MB、10 萬行、500 列；存為 UTF-8 帶 BOM，GBK 自動轉換。含金鑰或 DDE 公式拒絕上傳（422 `secret_detected`、`unsafe_content`）；像公式的儲存格、列數不一致只提醒（`warnings`）。')}
+3. ${tr('同名：同一文件夾同名同內容返回已有的附件（`duplicate: true`）；內容不同返回 409 `duplicate_name` 並帶已有附件的編號和 etag。要更新它就上傳新版本：`POST {api}/files/{id}/versions?base=<etag>&docId=…`。', { api })}
+4. ${tr('讀：`GET {api}/files/{id}` 看列名、行數、版本和被哪些文檔引用；`GET {api}/files/{id}/rows?offset=0&limit=200` 按行讀；`GET {api}/files/{id}/download` 下載原檔。讀者只看到已發布的版本。', { api })}
+5. ${tr('發布：從未發布的附件、在本文檔上傳的新版本隨文檔一起發布（草稿的 etag 涵蓋它們）。單獨發布 `POST {api}/files/{id}/publish` 等於修改引用它的每一篇已發布文檔，需要能發布每一篇；智能體只能在持有 `docs:publish` 並經用戶同意後代為發布，必須附審閱過的附件 `etag`（409 `stale_attachment` 表示審閱後換了內容）。', { api })}
+
+\`\`\`bash
+curl -X POST "${api}/files?name=%E5%80%89%E5%BA%AB%E4%BB%A3%E7%A2%BC.csv&docId=DOC-0002" \\
+  -H "Authorization: Bearer $KNOWLEDGE_API_KEY" -H "Content-Type: text/csv" --data-binary @倉庫代碼.csv
+\`\`\`
+
 ### ${tr('寫作規範（保存和提交時自動體檢）')}
 ${table([tr('規則'), tr('要求')], [
   ['D1', tr('標題寫明講的是什麼；同一文件夾不重名')],
@@ -292,10 +307,11 @@ ${table([tr('規則'), tr('要求')], [
   ['D9', tr('「最近」「目前」這類詞寫明日期')],
   ['D10', tr('不寫金鑰、權杖、密碼、私鑰：疑似機密的內容拒絕保存')],
   ['D11', tr('至少關聯一個主體或客體')],
-  ['D12', tr('管理類文檔要有負責人（owner）')]
+  ['D12', tr('管理類文檔要有負責人（owner）')],
+  ['D13', tr('引用的附件未發布、有在本文檔上傳的新版本、有像公式的儲存格時給出提醒；引用已廢止的附件給出警告')]
 ])}
 
-${tr('引用寫法：{refs}。', { refs: '`[[S-INV-0012]]`、`[[A-0001]]`、`[[O-0002]]`、`[[DOC-0003]]`、`[[DOC-0003#計算公式]]`' })}
+${tr('引用寫法：{refs}。', { refs: '`[[S-INV-0012]]`、`[[A-0001]]`、`[[O-0002]]`、`[[DOC-0003]]`、`[[DOC-0003#計算公式]]`、`[[FILE-0001]]`' })}
 
 ${docsRead}`;
 
@@ -333,7 +349,8 @@ export function buildSchema(store) {
       purposes: map(DOC_PURPOSE, (v, k) => ({ label: tr(k), desc: tr(v) })),
       fieldTypes: DOC_FIELD_TYPES,
       templates: [...store.docTemplates.values()].sort((a, b) => a.id.localeCompare(b.id)).map(tp => { const v = localizeTemplate(tp); return { id: tp.id, name: tp.name, label: v.label, purpose: tp.purpose, approval: tp.approval, reviewEveryDays: tp.reviewEveryDays, immutable: !!tp.immutable, objectKind: tp.objectKind }; }),
-      refSyntax: '[[S-INV-0012]] [[A-0001]] [[O-0002]] [[DOC-0003]] [[DOC-0003#anchor]]',
+      refSyntax: '[[S-INV-0012]] [[A-0001]] [[O-0002]] [[DOC-0003]] [[DOC-0003#anchor]] [[FILE-0001]]',
+      files: { types: FILE_TYPES, statuses: FILE_STATUS.map(v => ({ value: v, label: tr(v) })), maxMb: csvLimitBytes(process.env) / 1024 / 1024, maxRows: CSV_MAX_ROWS, maxColumns: CSV_MAX_COLUMNS, encoding: 'utf-8-bom', upload: 'POST /files?name=<name>.csv&docId=<DOC-…> (body: text/csv)' },
       citation: '〔DOC-0001§heading·v4〕'
     }
   };

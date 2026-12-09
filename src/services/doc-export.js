@@ -1,10 +1,12 @@
 // 導出 Markdown 壓縮包（設計 §19 第二期）：已發布的文檔按文件夾放好，圖片放在 _assets/，附 README 索引。
+// 正文引用的已發布 CSV 附件按文件夾放入，[[FILE-…]] 改成包內相對鏈接（附件設計 §6.3）。
 // 包裡的 Markdown 給知識庫以外的工具讀：[[DOC-…]] 改成指向包內檔案的相對鏈接，其他 [[ID]] 改成「名稱（ID）」，
 // 圖片 assets/x.png 改成包內的相對路徑；front matter 保留（版本、標籤、關聯等元數據）。代碼塊和行內代碼不改。
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createZip } from './zip.js';
 import { serializeDoc, fileNameFor } from '../store/docs.js';
+import { fileRefIds, diskNameOf } from '../store/files.js';
 import { REF_RE } from '../../web/assets/markdown.js';
 
 const FENCE = /^\s*(```|~~~)/;
@@ -34,6 +36,15 @@ export async function markdownZip(lib, docs, { baseUrl = '' } = {}) {
   const st = lib.store;
   const placed = new Map();
   for (const { doc } of docs) placed.set(doc.id, `${lib.folderOf(doc)}/${fileNameFor(doc.id, doc.pub.meta.title)}`);
+  // 正文引用的附件：只放已發布的當前版本（讀者看到的那一版）
+  const attached = new Map();
+  for (const { doc } of docs) {
+    for (const id of fileRefIds(doc.pub.body)) {
+      const f = lib.files.files.get(id);
+      if (!f?.pub || !f.meta.versions.length || attached.has(id)) continue;
+      attached.set(id, { f, file: `${lib.files.folderOf(f)}/${diskNameOf(id, f.meta.name)}` });
+    }
+  }
   const files = [];
   const index = new Map();
   for (const { doc } of docs) {
@@ -44,6 +55,10 @@ export async function markdownZip(lib, docs, { baseUrl = '' } = {}) {
     const body = mapOutsideCode(doc.pub.body, text => text
       .replace(/(!\[[^\]]*\]\()assets\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})(\))/g, (all, a, name, b) => { assets.add(name); return `${a}${relPath(dir, `_assets/${doc.id}/${name}`)}${b}`; })
       .replace(REF_RE, (all, id, anchor) => {
+        if (id.startsWith('FILE-')) {
+          const a = attached.get(id);
+          return a ? `[${a.f.meta.name}](${relPath(dir, a.file)})` : lib.files.files.get(id)?.meta.versions.length ? `${lib.files.files.get(id).meta.name}（${id}）` : id;
+        }
         if (id.startsWith('DOC-')) {
           const target = placed.get(id);
           const title = lib.docs.get(id) ? lib.head(lib.docs.get(id)).meta.title : id;
@@ -63,13 +78,21 @@ export async function markdownZip(lib, docs, { baseUrl = '' } = {}) {
     if (!index.has(folder)) index.set(folder, []);
     index.get(folder).push({ id: doc.id, title: m.title, version: m.version, status: m.status, tags: m.tags || [], file, generated: !!m.generated });
   }
+  for (const { f, file } of attached.values()) {
+    try { files.push({ name: file, data: await fs.readFile(path.join(st.root, f.pub.path)), date: lib.files.current(f)?.publishedAt }); } catch { /* 檔案不見了：鏈接保留 */ }
+  }
   const at = new Date().toISOString();
-  const lines = ['# 文檔庫導出', '', `導出時間：${at}，共 ${docs.length} 篇已發布的文檔。正文中的 [[ID]] 已改為名稱或包內鏈接；原始寫法以知識倉庫為準。${baseUrl ? `在線查看：${baseUrl}/#docs` : ''}`, ''];
+  const lines = ['# 文檔庫導出', '', `導出時間：${at}，共 ${docs.length} 篇已發布的文檔${attached.size ? `、${attached.size} 個 CSV 附件` : ''}。正文中的 [[ID]] 已改為名稱或包內鏈接；原始寫法以知識倉庫為準。${baseUrl ? `在線查看：${baseUrl}/#docs` : ''}`, ''];
   for (const folder of [...index.keys()].sort((a, b) => a.localeCompare(b))) {
     lines.push(`## ${folder}`, '');
     for (const d of index.get(folder).sort((a, b) => a.id.localeCompare(b.id))) lines.push(`- [${d.id} ${d.title}](${relPath('.', d.file)}) · v${d.version ?? '—'} · ${d.status}${d.generated ? ' · 生成' : ''}${d.tags.length ? ` · ${d.tags.map(t => `#${t}`).join(' ')}` : ''}`);
     lines.push('');
   }
+  if (attached.size) {
+    lines.push('## 附件', '');
+    for (const { f, file } of [...attached.values()].sort((a, b) => a.f.id.localeCompare(b.f.id))) lines.push(`- [${f.id} ${f.meta.name}](${relPath('.', file)}) · v${f.meta.version} · ${f.meta.status}${f.meta.summary ? ` · ${f.meta.summary}` : ''}`);
+    lines.push('');
+  }
   files.unshift({ name: 'README.md', data: `${lines.join('\n').trim()}\n`, date: at });
-  return { buffer: createZip(files), files: files.length, docs: docs.length, generatedAt: at, store: st.subdir };
+  return { buffer: createZip(files), files: files.length, docs: docs.length, attachments: attached.size, generatedAt: at, store: st.subdir };
 }

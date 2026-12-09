@@ -4,6 +4,7 @@ import { $, $$, esc, toast, modal, showError, download, copy, api, get, post, pa
 import { t, tk, tv } from './i18n.js';
 import { mountWorkspace, multiParam, recentIds, pushRecent, prefsNow, listContext, local } from './workspace.js';
 import { kbd, setPageKeys } from './keys.js';
+import { parseCsv } from './csv.js';
 
 let C = null;
 const schema = () => C.schema();
@@ -650,28 +651,10 @@ const IMPORT_HEADERS = {
   owner: ['owner', '負責人', '负责人'], aliases: ['aliases', 'alias', '別名', '别名'], tags: ['tags', 'tag', '標籤', '标签'], errorCost: ['errorcost', 'error cost', '出錯代價', '出错代价']
 };
 export function parseTable(text) {
-  const src = String(text || '').replace(/^﻿/, '');
-  const first = src.split(/\r?\n/, 1)[0] || '';
-  const sep = first.includes('\t') ? '\t' : first.split(',').length >= first.split(';').length ? ',' : ';';
-  // 每行記下它在表格中的行號（表頭是第 1 行），查重提示「與第 n 行重名」用同一個行號
-  const rows = [];
-  let row = [];
-  let cell = '';
-  let quoted = false;
-  let line = 1;
-  let start = 1;
-  const endRow = () => { row.push(cell); rows.push({ cells: row, line: start }); row = []; cell = ''; start = line; };
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === '\n' || (ch === '\r' && src[i + 1] !== '\n')) line++;
-    if (quoted) {
-      if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') quoted = false; else cell += ch;
-    } else if (ch === '"' && !cell) quoted = true;
-    else if (ch === sep) { row.push(cell); cell = ''; }
-    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && src[i + 1] === '\n') { i++; line++; } endRow(); }
-    else cell += ch;
-  }
-  if (cell || row.length) endRow();
+  // 共用的 CSV 解析（csv.js）：每行記下它在表格中的行號（表頭是第 1 行），查重提示「與第 n 行重名」用同一個行號
+  const parsed = parseCsv(text);
+  if (parsed.error) throw new Error(t('第 {line} 行的引號沒有閉合', { line: parsed.error.line }));
+  const rows = parsed.records;
   const data = rows.filter(r => r.cells.some(c => c.trim()));
   if (!data.length) return { rows: [], unknown: [] };
   const head = data[0].cells.map(h => h.trim().toLowerCase());
