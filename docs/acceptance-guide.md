@@ -2128,11 +2128,248 @@ csv() {
 
 ---
 
+## U. 代碼知識：用例
+
+用例是文檔庫裡的一種文檔（模板 TPL-0008「用例」）：從一個入口出發，寫明一件事在系統裡怎麼走，每一步由哪個系統做、經什麼到達、讀寫什麼、執行什麼規則、代碼在哪裡。發布後登記為制度客體，步驟裡的主體自動關聯；步驟本身不變成斷言，發布時只把長期有效的知識沉澱到知識層。設計見 [docs/design/code-knowledge-usecases.md](design/code-knowledge-usecases.md)，API 與錯誤碼見 [docs/api/usecases.md](api/usecases.md)。
+
+> **從全新資料開始**：和 T 節一樣，本節的 ID 按全新示例資料計算。請先停掉服務，刪除倉庫下的 `data/` 目錄，用 [A1](#a1-啟動服務) 的命令啟動，登入後按 [B1](#b1-載入示例資料) 載入示例資料，再按 [C1](#c1-發放-api-金鑰) 重新發放三把金鑰並更新 `CONS`、`CONT`、`OWN` 和 `api` 函數。本節的代碼倉庫地址、代碼路徑和類名都是虛構的，知識庫服務不會去訪問它們。
+
+### U0 載入用例示例
+
+用例示例不在「載入示例資料」裡，單獨載入，所以前面各節的編號不受影響。
+
+1. 進入 **設定 › 知識倉庫**，在右側「示例資料」點 **載入用例示例**。**預期**：提示「已載入用例示例 DOC-0004」，並跳到 DOC-0004《顧客提交訂單：預佔庫存並分倉》。
+2. 回到 **設定 › 知識倉庫** 再點一次 → 提示「用例示例已存在（DOC-0004）」，不重複寫入。（沒有載入示例資料就點，會提示「用例示例要用到示例資料裡的主體（訂單中心、分倉服務……）：先載入示例資料」。）
+3. 打開 **總覽 › 變更記錄**。**預期**：多了三個提交：「[示例] 用例：模板、文件夾與代碼倉庫」、「[用例] 新建候選 DOC-0004《顧客提交訂單：預佔庫存並分倉》」和發布 DOC-0004 v1 的提交。發布時按默認勾選沉澱了知識：新增關係 R-0022（訂單中心 依賴 分倉服務）、R-0023（訂單中心 依賴 庫存中心），兩個代碼符號登記為客體 O-0011、O-0012，作為 A-0009（分倉規則）和 A-0006（庫存預佔規則）的代碼證據，新增約束 A-0010。A-0009 原來是 L2，補上證據後是 L1。
+
+### U1 用例文檔頁
+
+在 DOC-0004 頁面核對。
+
+![用例文檔頁：欄位卡、主路徑的步驟，右側是可信度和經過的主體](images/acceptance/83-usecase-doc.png)
+
+**預期**
+
+- 標題下是「DOC-0004 · 用例 · v1 · 管理員 於 … 發布（首次發布）」，操作欄多了 **用例卡（智能體）**。
+- 頂部欄位卡：參與者「顧客（經商城 App）」，入口 · 接口 `POST /order/v1/orders`，目標「訂單建立並鎖定庫存，等待支付」，結果「銷售訂單為「待支付」；選定倉的已預佔庫存增加」。
+- **主路徑** 4 步，每步一行：編號、執行系統（帶層級）、一句話；下面是經、代碼、讀、寫、規則、配置。例如第 2 步：執行系統「S-INV-0002 分倉服務」，經「訂單中心 → http POST /alloc/v1/choose」，代碼「alloc-service AllocService.chooseWarehouse」後面是客體編號 **O-0011** 和反查按鈕 ⌕，讀「S-INV-0012 可售庫存」和「O-0003 接口 GET /inventory/v1/availability」，規則「S-INV-0014 分倉規則」。
+- **分支**：「2a 無倉可用 從第 2 步」的步驟帶虛線框的 **〈未追蹤〉分倉服務的降級策略還沒讀**；「3a 預佔失敗 從第 3 步」的步驟帶黃色的 **〈推測〉**，說明「來自客服經驗，還沒找到對應的代碼」。
+- **規則與約束** 的第二條引用了 A-0002（L0）。右欄下方 **以本文檔為依據（3）** 是發布時沉澱的 R-0022、R-0023（訂單中心 –依賴→ 分倉服務、庫存中心）和 A-0010（訂單履約 · 約束：預佔失敗時不得把訂單置為待支付），都是 L1；**本文檔的客體** 是 O-0010（制度 · 用例）。
+- 右欄 **可信度**：版本「已發布 v1」、路徑「主路徑 4 步，分支 2 條」、步驟標記「〈未追蹤 1〉〈推測 1〉」、代碼引用「5 個，其中 2 個已登記為客體」、下次複審是 180 天後。
+- 右欄 **經過的主體（9）**，寫著「保存時從路徑收集」，分組列出：執行系統（訂單中心、分倉服務、庫存中心）、讀寫（銷售訂單、可售庫存、已預佔庫存）、規則（分倉規則、庫存預佔規則）、所屬流程（訂單履約）。
+- 右欄 **欄位** 的「經過的系統」是 S-ORD-0001、S-INV-0002、S-INV-0001，由保存時自動填寫。
+
+### U2 時序圖
+
+在主路徑標題右邊點 **時序圖**。
+
+![同一個用例切換成時序圖](images/acceptance/84-usecase-sequence.png)
+
+**預期**
+
+- 泳道從左到右：顧客（經商城 App）、訂單中心 S-ORD-0001、分倉服務 S-INV-0002、庫存中心 S-INV-0001。
+- 箭頭來自步驟的「經」，不用另外畫：`POST /order/v1/orders` 從顧客到訂單中心，`http POST /alloc/v1/choose` 到分倉服務，`http POST /inventory/v1/reservations` 到庫存中心。
+- 每步是一個帶編號的框；分支掛在所屬步驟下面：2a 是虛線框（未追蹤），3a 是黃色框（推測）。
+- 圖下面是圖例「同步調用、消息（從步驟的「經」生成）、未追蹤」。點框上的編號 → 切回步驟並跳到那一步。
+
+### U3 用例卡：智能體讀到的內容
+
+1. 點操作欄的 **用例卡（智能體）**。
+
+   ![用例卡對話框：Markdown 版](images/acceptance/85-usecase-card.png)
+
+   **預期**：對話框標題「用例卡（智能體讀到的內容）· DOC-0004」，可以在 **Markdown / JSON** 間切換，有 **複製** 和 **複製 API 地址**。Markdown 依次是概況（參與者、入口、所屬流程、目標、結果、可信度）、主路徑（每步「[系統 ← 調用方 · 經] 一句話」，下面是代碼、讀寫、規則、配置）、分支、規則與約束（每條帶編號和層級，例如「分倉規則（S-INV-0014）：優先選擇距離收貨地址最近且可售庫存充足的倉庫（A-0009 ‹L1 未驗證›）」）、詞彙、已知未知。卡片裡沒有代碼正文，只有引用。
+2. 用 API 讀：
+
+   ```bash
+   api $CONS GET '/api/v1/usecases/DOC-0004/trace?depth=summary'
+   api $CONS GET '/api/v1/usecases/DOC-0004/trace?format=md'
+   api $CONS GET '/api/v1/usecases/DOC-0004/trace?draft=1'
+   api $CONS GET /api/v1/usecases/DOC-0001/trace
+   ```
+
+   **預期**
+   1. HTTP 200：只有概況和 `trust`：`steps: 4`、`branches: 2`、`untraced: 1`、`guess: 1`、`mainUntraced: 0`、`mainGuess: 0`，`cite` 是 `〔DOC-0004§主路徑·n·v1〕`。
+   2. 和對話框裡的 Markdown 相同；第 2 步是「2. [分倉服務 ← 訂單中心 · http POST /alloc/v1/choose] 為訂單選定發貨倉」，下一行「代碼：alloc-service AllocService.chooseWarehouse（O-0011）」；3a 的步驟後面是「〈推測：只作線索〉」。
+   3. 消費者讀不到草稿：HTTP 403，`forbidden`「讀草稿和修訂需要 contributor 權限」。
+   4. HTTP 422，`not_usecase`「DOC-0001 不是用例文檔」。
+
+### U4 主體上的用例
+
+打開 **知識庫 › 主體**，進入 S-INV-0008「已預佔庫存」。
+
+![主體頁：經過它的用例](images/acceptance/86-subject-usecases.png)
+
+**預期**
+
+- 頁內導航多了 **用例 1**。
+- **相關文檔（2）** 裡有 DOC-0004（用例 · 訂單/用例，提到它）。
+- **經過它的用例（1）**：「顧客提交訂單：預佔庫存並分倉 DOC-0004 · v1」，在哪一步、什麼角色是「3 寫 · 在選定的倉為訂單預佔庫存（庫存中心）」。右上角 **代碼反查** 跳到代碼反查頁。
+- 換到 S-INV-0014「分倉規則」：角色是「規則」（第 2 步）；換到 S-INV-0002「分倉服務」：兩行，角色都是「執行」（主路徑第 2 步、分支 2a 第 1 步）。
+
+### U5 代碼反查
+
+1. 回到 DOC-0004，在第 2 步的代碼「alloc-service AllocService.chooseWarehouse」後面點 ⌕。**預期**：跳到 **文檔庫 › 代碼反查**，輸入框裡是這個代碼引用。
+
+   ![代碼反查：一個方法被哪些用例經過、執行哪些規則](images/acceptance/87-code-lookup.png)
+
+   **預期**
+   - 左邊「1 個代碼引用」：代碼符號 O-0011；經過它的用例「顧客提交訂單：預佔庫存並分倉 DOC-0004 · v1」第 2 步，角色「代碼」，執行系統分倉服務；**這些步驟執行的規則**：S-INV-0014 分倉規則，「優先選擇距離收貨地址最近且可售庫存充足的倉庫 A-0009」L1；**以它為證據的知識**：A-0009。
+   - 右邊 **用例（1）**：DOC-0004，4 步、2 條分支，標記〈未追蹤 1〉〈推測 1〉。
+   - **代碼倉庫**：order-center（訂單中心，1 個用例、3 個引用）、alloc-service（分倉服務，1、1）、inventory-center（庫存中心，1、1）；下方「已升格的代碼符號客體：2 個」。
+   - **讓智能體追蹤代碼**：代碼追蹤教程的地址 `…/api/v1/prompt/tracer` 和 **複製**。
+2. 把輸入框換成 `ReserveService` 再點 **查** → 按名稱搜索，找到 `inventory-center ReserveService.reserve`（O-0012，第 3 步，規則庫存預佔規則）。輸入 `code://inventory-center/src/main/java/com/example/inv/reserve/` 這樣的目錄，列出目錄下所有被引用的代碼。
+3. 用 API：
+
+   ```bash
+   api $CONS GET '/api/v1/code/lookup?locator=code://alloc-service/src/main/java/com/example/alloc/AllocService.java%23AllocService.chooseWarehouse'
+   api $CONS GET '/api/v1/code/lookup?q=ReserveService'
+   api $CONS GET /api/v1/code/repos
+   api $CONS GET '/api/v1/resolve?text=AllocService.chooseWarehouse%20%E6%80%8E%E9%BA%BC%E9%81%B8%E5%80%89'
+   ```
+
+   **預期**
+   1. HTTP 200，`total: 1`；`object` 是 O-0011，`url` 是 `https://gitlab.example.com/inv/alloc-service/-/blob/main/src/main/java/com/example/alloc/AllocService.java`（沒有行號），`usecases[0]` 是 DOC-0004 第 2 步，帶 `rules`；`evidenceOf` 是 A-0009。`#` 要寫成 `%23`。
+   2. HTTP 200，`total: 1`，是 `ReserveService.reserve`。
+   3. HTTP 200，`repos` 是三個倉庫（`usecases`、`refs` 同頁面），`unregistered: []`，`objects: 2`。
+   4. HTTP 200，`code` 裡是 `token: AllocService.chooseWarehouse` 對到 O-0011：智能體在問題或代碼裡看到類名、方法名，也能找到知識。
+
+### U6 智能體經 API 寫一篇用例
+
+冷啟動智能體（`$CONT`）追蹤「定時釋放超時預佔」，交成草稿。
+
+1. 建立草稿，讀到 `etag`：
+
+   ```bash
+   api $CONT POST /api/v1/usecases '{"title":"定時釋放超時預佔","domain":"INV","owner":"庫存域架構師","summary":"庫存中心每分鐘掃描超時未支付的預佔並釋放，訂單中心收到消息後關閉訂單。","fields":{"actor":"定時任務","entry":"定時任務","trigger":"job://inventory-center/releaseExpired","goal":"超時未支付的預佔回到可售","result":"已預佔庫存減少，訂單關閉"}}'
+   api $CONT GET /api/v1/usecases/DOC-0005/path
+   export UETAG='<上一步返回的 data.etag>'
+   ```
+
+   **預期**
+   1. HTTP 201，`id` 是 DOC-0005，`status: 草稿`，`folder: 庫存/用例`：給了 `domain: INV`，放在庫存文件夾下的「用例」，這個子文件夾不存在時自動建立。
+   2. HTTP 200，`side: draft`，`paths` 只有一條空的主路徑，`stats.steps: 0`。
+2. 把路徑存成檔案（`ETAG` 和 `DRY` 是佔位，下面的命令會替換）：
+
+   ```bash
+   cat > /tmp/uc-path.json <<'EOF2'
+   {"etag":"ETAG","dryRun":DRY,
+    "overview":"庫存中心每分鐘釋放超時未支付的預佔，訂單中心收到消息後關閉訂單。",
+    "preconditions":["預佔已超過 reserve.ttl 且訂單未支付"],
+    "paths":[
+     {"steps":[
+      {"system":"S-INV-0001","text":"掃描超過 reserve.ttl 仍未支付的預佔","code":["job://inventory-center/releaseExpired","code://inventory-center/src/main/java/com/example/inv/reserve/ReleaseJob.java#ReleaseJob.run"],"reads":["S-INV-0008"],"config":["O-0004"]},
+      {"system":"S-INV-0001","text":"釋放預佔，已預佔轉回可售，發出釋放消息","code":["code://inventory-center/src/main/java/com/example/inv/reserve/ReserveService.java#ReserveService.release"],"writes":["S-INV-0008","mq://inventory.reservation.released"],"rules":["S-INV-0011"]},
+      {"system":"S-ORD-0001","text":"收到釋放消息後關閉訂單","via":{"type":"mq","through":"inventory.reservation.released","from":"S-INV-0001"},"code":["code://order-center/src/main/java/com/example/order/listener/ReservationReleasedListener.java#ReservationReleasedListener.onMessage"],"writes":["S-ORD-0002"]}
+     ]},
+     {"id":"3a","name":"訂單已支付","from":3,"steps":[
+      {"system":"S-ORD-0001","text":"支付和釋放同時發生時以支付為準，重新預佔","mark":"未追蹤","markNote":"補償邏輯在支付中心"}
+     ]}
+    ],
+    "constraints":["釋放必須冪等：同一筆預佔只釋放一次。"],
+    "unknowns":["支付中心的補償邏輯：未追蹤。"],
+    "changes":["第一版：從 releaseExpired 開始追蹤。"]}
+   EOF2
+   api $CONT PUT /api/v1/usecases/DOC-0005/path "$(sed -e "s/ETAG/$UETAG/" -e 's/DRY/true/' /tmp/uc-path.json)"
+   api $CONT PUT /api/v1/usecases/DOC-0005/path "$(sed -e "s/ETAG/$UETAG/" -e 's/DRY/false/' /tmp/uc-path.json)"
+   api $CONT PUT /api/v1/usecases/DOC-0005/path "$(sed -e "s/ETAG/$UETAG/" -e 's/DRY/false/' /tmp/uc-path.json)"
+   ```
+
+   **預期**
+   1. `dryRun`：HTTP 200，沒有 `commit`。`markdown` 是生成的正文（`## 主路徑` 下是「1. [[S-INV-0001]]：掃描超過 reserve.ttl 仍未支付的預佔」和「   - 代碼：`job://…`」這樣的子項，`### 3a 訂單已支付（從第 3 步）` 的步驟帶「〈未追蹤：補償邏輯在支付中心〉」）；`stats` 是 `steps: 3`、`branches: 1`、`untraced: 1`、`codeRefs: 4`、`reused: 0`；`changedSections` 列出改動的章節；`problems: []`。
+   2. 寫入：HTTP 200，有 `commit`，變更記錄的作者是冷啟動智能體：「[用例] 寫入路徑 DOC-0005《定時釋放超時預佔》（主路徑 3 步、分支 1 條）」。回應的 `subjects` 自動加上了路徑上的主體，`fields.systems` 是 S-INV-0001、S-ORD-0001。
+   3. 用同一個舊 `etag` 再寫：HTTP 409，`stale_draft`「DOC-0005 的內容在讀取後已變更（目前 etag …）：請重新讀取再寫入」，`error.current` 帶最新的 `etag`、修改人和時間。
+3. 寫錯的情況：
+
+   ```bash
+   api $CONT PUT /api/v1/usecases/DOC-0005/path '{"paths":[]}'
+   api $CONT GET /api/v1/usecases/DOC-0005/path
+   export UETAG='<上一步返回的 data.etag>'
+   api $CONT PUT /api/v1/usecases/DOC-0005/path "{\"etag\":\"$UETAG\",\"dryRun\":true,\"paths\":[{\"steps\":[{\"system\":\"S-INV-0001\",\"text\":\"甲\",\"code\":[\"code://inventory-center/src/A.java:42\"]}]}]}"
+   ```
+
+   **預期**：第一條 HTTP 400，`etag_required`「寫入路徑必須附讀到的 etag……」；第二條 HTTP 200，`paths` 是剛寫入的 3 步主路徑和分支 3a（人改過 Markdown 時，智能體也從這裡取回 JSON）；第三條 HTTP 400，`invalid_locator`「代碼引用不帶行號（行號會隨提交變動）：code://inventory-center/src/A.java:42」，不寫入。
+4. 提交審閱，再試著自己發布：
+
+   ```bash
+   api $CONT POST /api/v1/docs/DOC-0005/submit
+   api $CONT POST /api/v1/docs/DOC-0005/publish '{"dryRun":true}'
+   ```
+
+   **預期**：HTTP 200，`status: 待審`；HTTP 403，`agent_cannot_publish`。智能體只交草稿，由人審閱發布。
+5. 試點領域：
+
+   ```bash
+   api $CONT POST /api/v1/usecases '{"title":"採購到貨入庫","domain":"PUR","summary":"WMS 確認收貨後增加實物庫存、扣減在途。"}'
+   api $CONT GET '/api/v1/usecases?state=untraced'
+   ```
+
+   **預期**：HTTP 201，DOC-0006，`folder: 採購/用例`：默認領域裡有 `PUR` 採購，它還沒有文件夾，按領域名稱建立了「採購」和「採購/用例」。`state=untraced` 返回 DOC-0006（還沒有步驟）、DOC-0005、DOC-0004（都有〈未追蹤〉的步驟），每項的 `usecase` 是步數、分支數、未追蹤和推測的數量、經過的系統。
+
+### U7 在編輯器裡審閱
+
+1. 打開 **文檔庫 › 文檔**，點智能視圖 **用例**（3 篇）和 **未追蹤的用例**（3 篇）核對；左側文件夾多了「採購」和「庫存 › 用例」。
+2. 打開 DOC-0005，點 **編輯草稿**。
+
+   ![編輯器：右側是即時的路徑解析和體檢](images/acceptance/88-usecase-editor.png)
+
+   **預期**
+   - 欄位有參與者、入口種類、入口、目標、結果、所屬流程、經過的系統（S-INV-0001 庫存中心、S-ORD-0001 訂單中心）。
+   - 右欄 **路徑解析**：「主路徑 3 步 · 分支 1 條 · 代碼引用 4 個（0 個也在其他用例）·〈未追蹤 1〉」，下面逐步列出執行系統和一句話，3a 的步驟帶「〈未追蹤〉補償邏輯在支付中心」，最後「規則與約束 1 條 · 已知未知 1 條」。
+   - 右欄 **體檢**：「0 錯誤 · 0 提醒 · 0 建議」，體檢通過。
+3. 試一下工具欄（試完不要保存，點 **返回** 放棄）：
+   - 把游標放在主路徑最後，點 **+ 步驟** → 插入「4. [[S-]]：」和「   - 代碼：`code://`」，游標停在 `S-` 後面。路徑解析即時更新，體檢出現 U1「第 4 步缺少執行系統……」。
+   - 點 **+ 分支**，填「從第 2 步」「名稱 釋放失敗」→ 插入「### 2a 釋放失敗（從第 2 步）」。
+   - 點 **代碼引用**，搜索框輸入 `Reserve` → 列出已經引用過的 `inventory-center ReserveService.reserve`（DOC-0004）和 `ReserveService.release`（本篇），點一個插入同一個寫法，反查才能把它們對上；也可以在下面按倉庫、路徑、符號寫一個新的，符號寫成 `A.b:42` 這樣帶行號時被拒絕。
+
+### U8 發布時沉澱知識
+
+1. 回到 DOC-0005 頁面，點提示裡的 **審閱並發布**。
+
+   ![發布對話框：發布時沉澱到知識](images/acceptance/89-usecase-publish.png)
+
+   **預期**：除了文檔庫原有的部分，多了 **發布時沉澱到知識（4）**，說明「從路徑上找出的長期事實：已有的只補證據，沒有的新增為 L1，證據都是本用例。步驟本身不寫成斷言。」：
+
+   | 候選 | 默認 | 為什麼 |
+   | --- | --- | --- |
+   | 補代碼證據：A-0006「下單時按 SKU + 倉庫預佔可售庫存」← inventory-center ReserveService.release（登記為代碼符號客體）· § 主路徑·2 | 勾選 | 第 2 步引用了規則「庫存預佔規則」，並有代碼引用 |
+   | 補證據：R-0023 訂單中心 –依賴→ 庫存中心 · § 主路徑·3 · mq inventory.reservation.released | 勾選 | 訂單中心收到庫存中心的消息：消費方依賴生產方；這條關係已存在，只補證據 |
+   | 補證據：R-0016 訂單中心 –產出→ 銷售訂單 · § 主路徑·3 | 不勾 | 寫了業務對象不一定是它的建立者，要人判斷 |
+   | 新增約束斷言：庫存中心「釋放必須冪等：同一筆預佔只釋放一次。」（L1）· § 規則與約束 | 勾選 | 規則與約束裡的新句子 |
+
+   底部摘要多一句「沉澱 3 條知識（L1）。」
+2. 點 **發布 v1**。**預期**：提示「已發布 DOC-0005 v1；客體 O-0013；沉澱 3 條知識」。一次提交裡：
+   - DOC-0005 登記為制度客體 O-0013（種類「用例」）。
+   - `ReserveService.release` 登記為代碼符號客體 O-0014，A-0006 的證據多了 O-0014。
+   - R-0023 的證據變成 O-0010、O-0013（兩篇用例都看到這條依賴）。
+   - 新增 A-0011（庫存中心 · 約束，L1），證據 O-0013，`sourceRef` 是「DOC-0005§規則與約束 v1」。
+3. 核對：
+
+   ```bash
+   api $CONS GET /api/v1/items/A-0011
+   api $CONS GET /api/v1/items/R-0023
+   api $CONS GET /api/v1/objects/O-0014
+   api $OWN GET /api/v1/usecases/DOC-0005/settle
+   ```
+
+   **預期**：A-0011 `validity.level: L1`、`evidence.objectIds: ["O-0013"]`；R-0023 `evidence.objectIds: ["O-0010","O-0013"]`；O-0014 是 `代碼符號`，`locator` 是 `code://…ReserveService.java#ReserveService.release`；`candidates` 只剩沒勾的 `rel:產出:S-ORD-0001:S-ORD-0002`（已經沉澱的不再列出）。
+4. 再打開 **代碼反查**，搜索 `ReserveService` → 兩個結果：`reserve`（DOC-0004 第 3 步）和 `release`（DOC-0005 第 2 步，O-0014）。DOC-0005 的用例卡（`api $CONS GET '/api/v1/usecases/DOC-0005/trace?format=md'`）在「規則與約束」裡列出「本用例：釋放必須冪等：同一筆預佔只釋放一次。（A-0011 ‹L1 未驗證›）」。
+
+### U9 代碼倉庫和教程
+
+1. 進入 **設定 › 規則參數**。
+
+   ![規則參數：領域代碼裡的 PUR 採購，和代碼倉庫](images/acceptance/90-code-repos.png)
+
+   **預期**：「領域代碼」最後一行是 `PUR 採購`；最下面多了 **代碼倉庫（用例的代碼引用）**，每行一個倉庫：`order-center system=S-ORD-0001 service=order-center web=https://gitlab.example.com/ord/order-center/-/blob/{branch}/{path} url=…`；下面是「共用的網頁鏈接模板（倉庫沒寫 web 時用）」。
+2. 在代碼倉庫最後加一行 `訂單中心`，點 **保存規則參數** → 被拒絕：「第 4 個代碼倉庫的名稱不正確：字母、數字、點、底線、連字號」。改成 `purchase-center url=https://user:pw@gitlab.example.com/pur/purchase-center.git` 再保存 → 被拒絕：「代碼倉庫 purchase-center 的地址不能帶密碼；憑證放在服務的環境變數或 DATA_DIR」。刪掉這一行。
+3. 進入 **接入 › 智能體教程**，點 **代碼追蹤教程**。**預期**：地址變成 `…/api/v1/prompt?role=tracer&lang=zh-TW`，內容標題是「供應鏈技術知識庫：代碼追蹤教程（用例）」，教智能體從入口追代碼、用 `PUT /usecases/{id}/path` 交草稿、體檢 U1–U7 和 409 `stale_draft` 的處理。
+
 ## 驗收記錄表
 
 | 編號 | 驗收項 | 預期結果 | 結果 |
 | --- | --- | --- | --- |
-| 1 | 自動化測試 | 全部通過（157 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
+| 1 | 自動化測試 | 全部通過（166 項；沒有 OpenSSH 時 3 項跳過） | ☐ |
 | A1 | 啟動服務 | 打印服務地址、知識倉庫、教程地址 | ☐ |
 | A2 | 登入保護 | 錯誤密碼被拒，正確密碼進入後台 | ☐ |
 | B1 | 載入示例資料 | 26 個主體；重複載入被拒 | ☐ |
@@ -2231,6 +2468,16 @@ csv() {
 | T4 | API 上傳與檢查 | 智能體上傳 201、同內容 200、讀者 404；Excel 改名、UTF-16、引號、機密、DDE、xlsx、同名、消費者都被拒；引用後隨知識條目經 API 發布 | ☐ |
 | T5 | 誰能發布附件 | 貢獻者發布被 SOP 引用的附件 403 approval_required，負責人 200；舊 base 409；授權發布時附件換版本 409 stale_draft，重新審閱後 200；改名、廢止、丟棄他人版本、刪除被拒 | ☐ |
 | T6 | 附件就在 Git 裡 | 在 Git 中查看路徑；直接修改後確認為新版本 v3；沒有編號的 CSV 進待登記、登記為草稿附件；壓縮包含已發布的附件和包內鏈接 | ☐ |
+| U0 | 載入用例示例 | 單獨載入 DOC-0004，重複載入不重寫；沉澱 R-0022、R-0023、O-0011、O-0012、A-0010 | ☐ |
+| U1 | 用例文檔頁 | 欄位卡、主路徑 4 步（經、代碼、讀寫、規則、配置）、分支的〈未追蹤〉〈推測〉；可信度、經過的主體、以本文檔為依據 | ☐ |
+| U2 | 時序圖 | 4 條泳道，箭頭來自「經」，2a 虛線、3a 黃色，點編號跳回步驟 | ☐ |
+| U3 | 用例卡 | 對話框 Markdown / JSON；API 三種深度、`format=md`；消費者讀草稿 403；非用例 422 `not_usecase` | ☐ |
+| U4 | 主體上的用例 | 已預佔庫存「經過它的用例」第 3 步寫；規則、執行系統的角色 | ☐ |
+| U5 | 代碼反查 | 從 ⌕ 跳到反查：用例的步驟、規則與層級、以它為證據的知識；按名稱和目錄查；`/code/repos`、`/resolve` 的 `code` | ☐ |
+| U6 | 智能體寫用例 | 建到 庫存/用例；`dryRun` 體檢通過；寫入；舊 etag 409、無 etag 400、帶行號 400；提交後智能體發布 403；PUR 建出 採購/用例；`state=untraced` | ☐ |
+| U7 | 編輯器 | 智能視圖用例 3、未追蹤 3；路徑解析與體檢即時更新；+ 步驟、+ 分支、代碼引用 | ☐ |
+| U8 | 發布時沉澱 | 4 個候選、默認勾 3 個；發布後 O-0013、O-0014、A-0011，R-0023 補證據；已沉澱的不再列出 | ☐ |
+| U9 | 代碼倉庫和教程 | PUR 採購；代碼倉庫登記、名稱和帶密碼的地址被拒；代碼追蹤教程 | ☐ |
 
 ---
 
@@ -2275,6 +2522,9 @@ csv() {
 | FILE-0001 | 倉庫代碼對照表.csv（已發布 v1，文件夾 庫存，6 行 · 4 列） |
 | FILE-0002 | 調撥單導入模板.csv（草稿，在 DOC-0002 裡上傳，隨它首次發布） |
 | TPL-0001～0006 | 文檔模板：知識條目、設計文檔、SOP、口徑定義、SLA、評審記錄 |
+| TPL-0008 | 用例模板（代碼知識，見 U 節） |
+| DOC-0004 | 用例示例《顧客提交訂單：預佔庫存並分倉》（文件夾 訂單/用例）：單獨載入（U0），不在「載入示例資料」裡；在 L、M、T 節裡 DOC-0004 是那幾節新建的文檔 |
+| O-0010～0012、R-0022 / 0023、A-0010 | 載入用例示例後：O-0010 是 DOC-0004 的制度客體，O-0011 / O-0012 是升格的代碼符號（AllocService.chooseWarehouse、ReserveService.reserve），R-0022 / R-0023 是訂單中心依賴分倉服務、庫存中心，A-0010 是新約束 |
 | O-0005 / O-0006 | 上海一號倉 SH01 / 北京一號倉 BJ01 |
 | O-0007 | 代碼模塊 inventory-center |
 | ACT-0001～0003 | 校驗 Action：表字段存在、接口可調用、配置項取值 |

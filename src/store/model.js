@@ -23,8 +23,8 @@ export const SUBJECT_TYPES = {
 };
 
 export const OBJECT_CATEGORIES = {
-  數字: { desc: '數據表與字段、API、消息主題、配置項、代碼模塊、監控指標', kinds: ['表字段', '數據表', 'API', '消息主題', '配置項', '代碼模塊', '監控指標'] },
-  制度: { desc: '設計文檔、SOP、口徑定義文檔、SLA、評審記錄', kinds: ['設計文檔', 'SOP', '口徑定義', 'SLA', '評審記錄', '知識文檔'] },
+  數字: { desc: '數據表與字段、API、消息主題、配置項、代碼模塊、監控指標', kinds: ['表字段', '數據表', 'API', '消息主題', '配置項', '代碼模塊', '代碼符號', '頁面', '定時任務', '監控指標'] },
+  制度: { desc: '設計文檔、SOP、口徑定義文檔、SLA、評審記錄', kinds: ['設計文檔', 'SOP', '口徑定義', 'SLA', '評審記錄', '知識文檔', '用例'] },
   物理: { desc: '倉庫、庫區、庫位、設備（MVP 只登記，不接管道）', kinds: ['倉庫', '庫區', '庫位', '設備'] }
 };
 
@@ -78,7 +78,8 @@ export const DEFAULT_DOMAINS = [
   { code: 'ORD', name: '訂單' },
   { code: 'WMS', name: '倉儲' },
   { code: 'TMS', name: '運輸' },
-  { code: 'PLN', name: '計劃補貨' }
+  { code: 'PLN', name: '計劃補貨' },
+  { code: 'PUR', name: '採購' }
 ];
 
 export const PENDING_REASONS = {

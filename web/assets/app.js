@@ -14,6 +14,7 @@ import { installKeys, bindGlobalKeys, bindGoKeys, setPageKeys, setSingleKeys, sh
 import { loadPrefs, prefsNow, savePrefs, pushRecent, local } from './workspace.js';
 import { registerSubjectPages, subjectDialog, subjectContext, subjectPageKeys, undoBatch, myName, STATE_TEXT } from './subjects.js';
 import { registerListPages } from './lists.js';
+import { registerUsecasePages, subjectUsecasesPanel, codeReposPanel, parseCodeRepos } from './usecases.js';
 import { registerPowerPages } from './power.js';
 import { openPalette, setupPalette } from './palette.js';
 
@@ -36,6 +37,7 @@ const NAV = {
     ] },
     { id: 'documents', name: t('文檔庫'), en: 'DOCUMENTS', icon: 'doc', pages: [
       { id: 'docs', name: t('文檔'), aliases: ['doc', 'doc-edit', 'file'], desc: t('知識倉庫中的 Markdown 文檔。文件夾就是 Git 目錄；內容走版本，整理即時生效。') },
+      { id: 'code', name: t('代碼反查'), icon: 'search', desc: t('查哪些用例經過一段代碼、它執行哪些規則；登記的代碼倉庫和用例一覽。') },
       { id: 'doc-templates', name: t('nav|模板'), icon: 'grid', desc: t('知識文檔與管理文檔的模板：欄位、章節、誰能發布、多久複審。') },
       { id: 'doc-tags', name: t('標籤'), icon: 'tag', desc: t('標籤字典：文檔和主體共用；分組、顏色、使用數；重命名與合併會改寫所有用到它的文檔和主體。') }
     ] },
@@ -282,6 +284,7 @@ const pageCtx = {
 };
 registerSubjectPages(PAGES, pageCtx);
 registerListPages(PAGES, pageCtx);
+registerUsecasePages(PAGES, { me: () => me, schema: () => schema });
 registerPowerPages(PAGES, { ...pageCtx, ROLE_TEXT, OPS });
 
 PAGES.dashboard = async () => {
@@ -399,6 +402,7 @@ PAGES.subject = async ({ param }) => {
       { id: 'sec-bindings', label: t('客體綁定'), n: card.bindings.length },
       { id: 'sec-relations', label: t('關係'), n: relCount },
       { id: 'sec-docs', label: t('文檔'), n: docs.length },
+      ...(card.usecases?.length ? [{ id: 'sec-usecases', label: t('用例'), n: new Set(card.usecases.map(u => u.docId)).size }] : []),
       { id: 'sec-graph', label: t('一跳鄰域'), n: null },
       { id: 'sec-history', label: t('歷史'), n: history.length }
     ];
@@ -416,6 +420,7 @@ PAGES.subject = async ({ param }) => {
         <div id="sec-bindings" class="sec-anchor">${panel(t('客體綁定（{n}）', { n: card.bindings.length }), table(['ID', t('客體'), t('狀態'), t('層級'), t('驗證'), t('操作')], bindingRows, t('尚無客體綁定：綜合層級為 L2')), `<span class="muted" style="font-size:11px">${t('綜合層級 = 有效綁定中的最高層級')}</span>`)}</div>
         <div id="sec-relations" class="sec-anchor">${panel(t('關係（{n}）', { n: relCount }), table(['ID', t('起點'), t('關係'), t('終點'), t('層級'), t('操作')], [...card.relations.outgoing.map(r => relRow(r, 'out')), ...card.relations.incoming.map(r => relRow(r, 'in'))], t('尚無關係')))}</div>
         <div id="sec-docs" class="sec-anchor">${subjectDocsPanel(s, docs)}</div>
+        ${card.usecases?.length ? `<div id="sec-usecases" class="sec-anchor">${subjectUsecasesPanel(card.usecases)}</div>` : ''}
         <div id="subject-assertions" class="sec-anchor">${panel(t('斷言（{n}）', { n: card.assertions.length }), `<div id="subject-assertion-table"></div><p class="e1-fold" id="e1-fold" hidden></p><div id="subject-assertion-pager"></div>`, `<label class="panel-filter">${t('層級')}${select('assertion-level', [['active', t('有效斷言')], ['all', t('全部斷言')], 'L0', 'L1', 'L2', 'E1'], 'active', 'id="assertion-level" aria-controls="subject-assertion-table"')}</label>`, 'subject-assertions')}</div>
       </div><div class="stack">
         ${panel(t('主體資訊'), `<div class="panel-body">${info}</div>`)}
@@ -831,16 +836,18 @@ PAGES.playground = async () => {
 };
 
 PAGES.prompt = async () => {
-  const role = new URLSearchParams(location.hash.split('?')[1] || '').get('role') === 'consumer' ? 'consumer' : 'producer';
-  const query = new URLSearchParams({ ...(role === 'consumer' ? { role } : {}), lang: locale() }).toString();
+  const asked = new URLSearchParams(location.hash.split('?')[1] || '').get('role');
+  const role = ['consumer', 'tracer'].includes(asked) ? asked : 'producer';
+  const query = new URLSearchParams({ ...(role !== 'producer' ? { role } : {}), lang: locale() }).toString();
   const res = await fetch(`/api/v1/prompt?${query}`);
   const md = await res.text();
   const url = `${location.origin}/api/v1/prompt?${query}`;
-  setActions(`<div class="segmented" role="tablist"><button class="${role === 'producer' ? 'active' : ''}" id="r-prod">${t('生產教程')}</button><button class="${role === 'consumer' ? 'active' : ''}" id="r-cons">${t('消費教程')}</button></div><button class="button" id="dl-md">${t('下載 Markdown')}</button>`);
+  setActions(`<div class="segmented" role="tablist"><button class="${role === 'producer' ? 'active' : ''}" id="r-prod">${t('生產教程')}</button><button class="${role === 'consumer' ? 'active' : ''}" id="r-cons">${t('消費教程')}</button><button class="${role === 'tracer' ? 'active' : ''}" id="r-trace" title="${esc(t('給有代碼的編碼智能體：按用例追蹤代碼、經 API 交草稿'))}">${t('代碼追蹤教程')}</button></div><button class="button" id="dl-md">${t('下載 Markdown')}</button>`);
   content().innerHTML = `<div class="stack">${panel(t('拉取地址（無需金鑰）'), `<div class="panel-body stack-sm"><div class="copy-row"><code>${esc(url)}</code><button class="button" id="copy-url">${t('複製')}</button></div><div class="copy-row"><code>curl -s '${esc(url)}'</code><button class="button" id="copy-curl">${t('複製')}</button></div><p class="muted" style="font-size:12px">${t('把這個地址交給三方智能體：先讀教程，再用你在「API 金鑰」頁發放的金鑰調用 API。教程內容會隨知識庫規模、領域代碼和有效期參數即時生成。')} ${t('網址中的 lang 參數決定教程語言（zh-TW / zh-CN / en）。')}</p></div>`)}
     ${panel(t('教程內容'), `<div class="panel-body prose">${markdown(md)}</div>`)}</div>`;
   $('#r-prod').onclick = () => (location.hash = 'prompt');
   $('#r-cons').onclick = () => (location.hash = 'prompt?role=consumer');
+  $('#r-trace').onclick = () => (location.hash = 'prompt?role=tracer');
   $('#copy-url').onclick = () => copy(url);
   $('#copy-curl').onclick = () => copy(`curl -s '${url}'`);
   $('#dl-md').onclick = () => download(`knowledge-${role}-prompt${locale() === 'zh-TW' ? '' : `.${locale()}`}.md`, md, 'text/markdown');
@@ -995,7 +1002,7 @@ PAGES.repo = async () => {
     <div class="actions" style="margin-top:14px"><button class="button" type="button" id="git-test">${t('測試連接')}</button><button class="button primary" type="submit">${t('保存並切換')}</button></div></form></div>`)}
     ${sshPanel(ssh)}</div>
     <div class="stack">${panel(t('同步狀態'), `<div class="panel-body"><dl class="kv"><dt>${t('遠端')}</dt><dd>${esc(st.remote || t('未配置'))}</dd><dt>${t('分支')}</dt><dd>${esc(st.branch)}</dd><dt>${t('認證')}</dt><dd>${esc(authText(st.auth) || '—')}</dd><dt>${t('本地目錄')}</dt><dd class="mono">${esc(s.repoDir)}</dd><dt>${t('最近拉取')}</dt><dd>${fmtTime(st.lastPullAt)}</dd><dt>${t('最近推送')}</dt><dd>${fmtTime(st.lastPushAt)}</dd><dt>${t('錯誤')}</dt><dd style="white-space:pre-wrap">${esc(st.lastError || t('無'))}</dd></dl><div class="actions" style="margin-top:12px"><button class="button" id="git-sync">${t('立即同步')}</button></div></div>`)}
-    ${panel(t('示例資料'), `<div class="panel-body"><p style="font-size:12px">${t('載入設計文件中的「可售庫存」示例及庫存域試點主體（約 26 個主體、示意管道與 Action）。走真實流程：先提交為 L1/L2，再經 Action 校驗和負責人確認晉升。系統名、表名、接口名均為示意。')}${locale() === 'zh-TW' ? '' : ` ${t('示例資料的知識內容為繁體中文。')}`}</p><div class="actions" style="margin-top:10px"><button class="button" id="seed">${t('載入示例資料')}</button></div></div>`)}</div></div>`;
+    ${panel(t('示例資料'), `<div class="panel-body"><p style="font-size:12px">${t('載入設計文件中的「可售庫存」示例及庫存域試點主體（約 26 個主體、示意管道與 Action）。走真實流程：先提交為 L1/L2，再經 Action 校驗和負責人確認晉升。系統名、表名、接口名均為示意。')}${locale() === 'zh-TW' ? '' : ` ${t('示例資料的知識內容為繁體中文。')}`}</p><div class="actions" style="margin-top:10px"><button class="button" id="seed">${t('載入示例資料')}</button><button class="button" id="seed-uc" title="${esc(t('一篇已發布的用例（顧客提交訂單）和 3 個示意的代碼倉庫；要先載入示例資料'))}">${t('載入用例示例')}</button></div></div>`)}</div></div>`;
   const form = $('#git-form');
   if (repoDraft) {
     for (const [k, v] of Object.entries(repoDraft)) if (form[k]) form[k].type === 'checkbox' ? (form[k].checked = v) : (form[k].value = v);
@@ -1028,6 +1035,16 @@ PAGES.repo = async () => {
     } catch (e) { showError(e); }
     finally { button.disabled = false; }
   };
+  $('#seed-uc').onclick = async () => {
+    const button = $('#seed-uc');
+    button.disabled = true;
+    try {
+      const { data } = await post('/admin/api/seed/usecases');
+      toast(data.created ? t('已載入用例示例 {id}', { id: data.id }) : t('用例示例已存在（{id}）', { id: data.id }));
+      location.hash = `doc/${data.id}`;
+    } catch (e) { showError(e); }
+    finally { button.disabled = false; }
+  };
   if ($('#copy-pub')) $('#copy-pub').onclick = () => copy(ssh.publicKey);
   const generate = async () => { await post('/admin/api/settings/git/ssh-key'); toast(t('已產生部署金鑰：複製公鑰並添加到倉庫的 Deploy keys（勾選 Allow write access）'), 6000); rerender(); };
   if ($('#ssh-generate')) $('#ssh-generate').onclick = () => (ssh.hasKey
@@ -1056,7 +1073,7 @@ PAGES.rules = async () => {
   const exp = r.expiryDays;
   const num = (name, v) => input(name, v, 'type="number" min="1" style="width:90px"');
   content().innerHTML = `<form id="rules-form" class="stack"><div class="two-col"><div class="stack">${panel(t('領域代碼'), `<div class="panel-body">${field(t('每行一個：代碼 名稱'), textarea('domains', r.domains.map(d => `${d.code} ${d.name}`).join('\n'), 'style="min-height:140px"'), t('代碼 2–6 個大寫字母，決定主體 ID 前綴，如 S-INV-0012'))}</div>`)}
-    ${panel(t('其他參數'), `<div class="panel-body">${field(t('高頻主體比例'), input('highFrequencyRatio', r.highFrequencyRatio, 'type="number" step="0.05" min="0.01" max="1"'), t('L0 覆蓋率按被問得最多的前 N% 主體計算'))}${field(t('定期校驗間隔（小時，0 為關閉）'), input('validationIntervalHours', r.validationIntervalHours, 'type="number" min="0"'))}${field(t('對外訪問地址（教程中的 API 根地址）'), input('publicBaseUrl', s.server.publicBaseUrl, 'placeholder="https://knowledge.example.com"'), t('留空時按請求的 Host 推斷'))}</div>`)}</div>
+    ${panel(t('其他參數'), `<div class="panel-body">${field(t('高頻主體比例'), input('highFrequencyRatio', r.highFrequencyRatio, 'type="number" step="0.05" min="0.01" max="1"'), t('L0 覆蓋率按被問得最多的前 N% 主體計算'))}${field(t('定期校驗間隔（小時，0 為關閉）'), input('validationIntervalHours', r.validationIntervalHours, 'type="number" min="0"'))}${field(t('對外訪問地址（教程中的 API 根地址）'), input('publicBaseUrl', s.server.publicBaseUrl, 'placeholder="https://knowledge.example.com"'), t('留空時按請求的 Host 推斷'))}</div>`)}${codeReposPanel(r)}</div>
     <div>${panel(t('有效期初值（天）'), table([t('條目'), t('類型'), t('天數')], [...Object.entries(exp.assertion).map(([k, v]) => `<tr><td>${t('斷言')}</td><td>${esc(tv(k))}</td><td>${num(`assertion.${k}`, v)}</td></tr>`), ...Object.entries(exp.relation).map(([k, v]) => `<tr><td>${t('關係')}</td><td>${esc(tv(k, 'rel'))}</td><td>${num(`relation.${k}`, v)}</td></tr>`), ...Object.entries(exp.binding).map(([k, v]) => `<tr><td>${t('綁定')}</td><td>${esc(t('{category}客體', { category: tv(k) }))}</td><td>${num(`binding.${k}`, v)}</td></tr>`)]))}</div></div><div class="actions"><button class="button primary" type="submit">${t('保存規則參數')}</button></div></form>`;
   $('#rules-form').onsubmit = async e => {
     e.preventDefault();
@@ -1065,7 +1082,7 @@ PAGES.rules = async () => {
     const expiryDays = { assertion: {}, relation: {}, binding: {} };
     for (const [k, v] of Object.entries(d)) { const m = /^(assertion|relation|binding)\.(.+)$/.exec(k); if (m) expiryDays[m[1]][m[2]] = Number(v); }
     try {
-      await put('/api/v1/config', { domains, expiryDays, highFrequencyRatio: Number(d.highFrequencyRatio), validationIntervalHours: Number(d.validationIntervalHours) });
+      await put('/api/v1/config', { domains, expiryDays, highFrequencyRatio: Number(d.highFrequencyRatio), validationIntervalHours: Number(d.validationIntervalHours), codeRepos: parseCodeRepos(d.codeRepos), codeWeb: (d.codeWeb || '').trim() });
       await put('/admin/api/settings/server', { publicBaseUrl: d.publicBaseUrl });
       schema = await get('/api/v1/schema');
       toast(t('已保存（規則參數已提交到知識倉庫）'));

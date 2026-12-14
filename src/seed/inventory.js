@@ -2,6 +2,8 @@
 // 走真實流程：先以人身份提交（寫入上限 L1/L2），再由 Action 校驗（→ L0 自動）與負責人確認（→ L0 人工）晉升。
 import { RuleError } from '../store/validity.js';
 import { docMessages } from '../store/docs.js';
+import { settleCandidates } from '../services/usecase.js';
+import { isUsecaseTemplate } from '../store/doc-templates.js';
 import { prepareCsv, fileMessages } from '../store/files.js';
 import { tr } from '../i18n/index.js';
 
@@ -356,4 +358,111 @@ async function seedFiles(store, principal, d2) {
 `;
     return lib.saveDraft(t, d2.id, { etag: doc.draft.etag, body }, principal);
   });
+}
+
+// 用例示例（代碼知識）：單獨載入（POST /admin/api/seed/usecases），不改「載入示例資料」的結果和 ID。
+// 《顧客提交訂單：預佔庫存並分倉》已發布，發布時沉澱系統依賴和規則的代碼證據。
+// 代碼倉庫 order-center、alloc-service、inventory-center 登記在規則參數 codeRepos（還沒有登記任何倉庫時才寫入）。倉庫地址和代碼路徑為示意。
+const USECASE_TITLE = '顧客提交訂單：預佔庫存並分倉';
+const CODE_REPOS = [
+  { name: 'order-center', system: 'order-center', service: 'order-center', url: 'https://gitlab.example.com/ord/order-center.git', web: 'https://gitlab.example.com/ord/order-center/-/blob/{branch}/{path}' },
+  { name: 'alloc-service', system: 'alloc-svc', service: 'alloc-service', url: 'https://gitlab.example.com/inv/alloc-service.git', web: 'https://gitlab.example.com/inv/alloc-service/-/blob/{branch}/{path}' },
+  { name: 'inventory-center', system: 'inv-center', service: 'inventory-center', url: 'https://gitlab.example.com/inv/inventory-center.git', web: 'https://gitlab.example.com/inv/inventory-center/-/blob/{branch}/{path}' }
+];
+
+/** 載入用例示例。要先載入示例資料；已經有這篇用例時不重複寫入。返回 { id, created, settled }。 */
+export async function seedUsecaseSample(ctx, principal) {
+  const store = ctx.store;
+  const lib = store.docs;
+  const sameTitle = d => { const m = lib.head(d).meta; return m.title === USECASE_TITLE && isUsecaseTemplate(lib.templates.get(m.template)); };
+  const existing = [...lib.docs.values()].find(sameTitle);
+  if (existing) return { id: existing.id, created: false, settled: [] };
+  const S = {};
+  for (const [key, name, type, domain] of SUBJECTS) {
+    const found = [...store.subjects.values()].filter(x => x.name === name && x.type === type && x.domain === domain);
+    if (found.length === 1) S[key] = found[0].id;
+  }
+  const need = ['order-center', 'alloc-svc', 'inv-center', 'sales-order', 'atp', 'reserved', 'alloc-rule', 'reserve-rule', 'fulfil'];
+  const missing = need.filter(k => !S[k]);
+  if (missing.length) {
+    const names = missing.map(k => SUBJECTS.find(x => x[0] === k)[1]).join(tr('、'));
+    throw new RuleError(tr('用例示例要用到示例資料裡的主體（{names}）：先載入示例資料', { names }), 409, 'seed_required');
+  }
+  const objectByLocator = locator => [...store.objects.values()].find(o => o.locator === locator)?.id || null;
+  const api = objectByLocator('/inventory/v1/availability');
+  const ttl = objectByLocator('reserve.ttl');
+  const ttlRule = store.subjects.get(S.atp).assertions.find(a => a.content === '預佔 30 分鐘未支付，自動釋放' && a.validity.level !== 'E1')?.id;
+
+  let tplId = null;
+  await store.tx(principal, '[示例] 用例：模板、文件夾與代碼倉庫', t => {
+    const tpl = lib.usecaseTemplate(t);
+    tplId = tpl.id;
+    if (!lib.findFolder('訂單/用例')) lib.createFolder(t, { path: '訂單/用例', defaultTemplate: tpl.id, description: '訂單域的用例：一件事在系統裡怎麼走' }, principal);
+    if (!(store.config.codeRepos || []).length && principal?.isAdmin) store.updateConfig(t, { codeRepos: CODE_REPOS.map(r => ({ ...r, system: S[r.system] })) }, principal);
+  });
+
+  const code = (repo, file, symbol) => `\`code://${repo}/src/main/java/com/example/${file}#${symbol}\``;
+  const body = `## 概述
+
+顧客在商城提交訂單時，[[${S['order-center']}]] 先建立訂單，再請 [[${S['alloc-svc']}]] 選發貨倉、請 [[${S['inv-center']}]] 預佔庫存；兩者都成功後訂單進入待支付。
+
+## 前置條件
+
+- SKU 在售
+- 收貨地址有效
+
+## 主路徑
+
+1. [[${S['order-center']}]]：校驗 SKU 在售和收貨地址後建立訂單，狀態「待預佔」
+   - 代碼：${code('order-center', 'order/api/OrderController.java', 'OrderController.create')}、${code('order-center', 'order/submit/OrderSubmitService.java', 'OrderSubmitService.submit')}
+   - 寫：[[${S['sales-order']}]]
+2. [[${S['alloc-svc']}]]：為訂單選定發貨倉
+   - 經：http POST /alloc/v1/choose，從 [[${S['order-center']}]]
+   - 代碼：${code('alloc-service', 'alloc/AllocService.java', 'AllocService.chooseWarehouse')}
+   - 讀：[[${S.atp}]]${api ? `、[[${api}]]` : ''}
+   - 規則：[[${S['alloc-rule']}]]
+3. [[${S['inv-center']}]]：在選定的倉為訂單預佔庫存
+   - 經：http POST /inventory/v1/reservations，從 [[${S['order-center']}]]
+   - 代碼：${code('inventory-center', 'inv/reserve/ReserveService.java', 'ReserveService.reserve')}
+   - 寫：[[${S.reserved}]]
+   - 規則：[[${S['reserve-rule']}]]${ttl ? `
+   - 配置：[[${ttl}]]` : ''}
+4. [[${S['order-center']}]]：預佔成功後把訂單置為「待支付」，發出訂單已建立消息
+   - 代碼：${code('order-center', 'order/submit/OrderSubmitService.java', 'OrderSubmitService.onReserved')}
+   - 寫：[[${S['sales-order']}]]、\`mq://order.created\`
+
+## 分支
+
+### 2a 無倉可用（從第 2 步）
+
+1. [[${S['alloc-svc']}]]：沒有倉可以滿足時的處理〈未追蹤：分倉服務的降級策略還沒讀〉
+
+### 3a 預佔失敗（從第 3 步）
+
+1. [[${S['order-center']}]]：取消訂單並提示庫存不足〈推測〉
+   - 說明：來自客服經驗，還沒找到對應的代碼
+
+## 規則與約束
+
+- 預佔失敗時不得把訂單置為待支付。${ttlRule ? `
+- 預佔 30 分鐘未支付自動釋放，見 [[${ttlRule}]]。` : ''}
+
+## 已知未知
+
+- 跨境訂單是否走同一條路徑：未收錄。
+
+## 變更說明
+
+- 第一版：主路徑四步，2a 未追蹤，3a 只憑客服經驗。
+`;
+  const { result } = await store.tx(principal, docMessages.usecaseCreate, t => lib.create(t, {
+    template: tplId, title: USECASE_TITLE, folder: '訂單/用例', owner: '訂單域架構師',
+    summary: '顧客在商城提交訂單時，訂單中心請分倉服務選倉、請庫存中心預佔庫存，成功後訂單進入待支付並發出訂單已建立消息。',
+    tags: [], fields: { actor: '顧客（經商城 App）', entry: '接口', trigger: 'POST /order/v1/orders', goal: '訂單建立並鎖定庫存，等待支付', result: '銷售訂單為「待支付」；選定倉的已預佔庫存增加', process: S.fulfil },
+    body
+  }, principal));
+  // 發布：沉澱預設勾選的候選（訂單中心依賴分倉服務、庫存中心，規則的代碼證據，新的約束）
+  const settle = settleCandidates(lib, lib.get(result.id)).filter(c => c.checked).map(c => c.key);
+  const { result: pub } = await store.tx(principal, docMessages.publish, t => lib.publish(t, result.id, { note: '第一版', settle }, principal));
+  return { id: result.id, created: true, settled: pub.settled || [] };
 }

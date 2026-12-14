@@ -14,6 +14,7 @@ import { executionView } from '../services/executions.js';
 import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
 import { fileRoutes } from './files.js';
+import { usecaseRoutes, resolveCode } from './usecases.js';
 import {
   planSubjectBatch, applySubjectBatch, planSubjectUndo, subjectsCsv, confirmableItems, confirmItemsMessage,
   planSubjectImport, applySubjectImport, planRelationBatch, renewInput, renewPlan, applyRenew, renewMessage
@@ -87,13 +88,13 @@ export function v1Router(ctx) {
 
   // ------------------------------------------------------------ 公開：教程、Schema、OpenAPI
   r.get('/prompt', (req, res) => {
-    const role = req.query.role === 'consumer' ? 'consumer' : 'producer';
+    const role = ['consumer', 'tracer'].includes(req.query.role) ? req.query.role : 'producer';
     const markdown = buildPrompt({ store: S(), baseUrl: baseUrlOf(ctx, req), role });
     if (req.query.format === 'json') return ok(res, { role, format: 'markdown', prompt: markdown, version: '0.1' });
     res.type('text/markdown; charset=utf-8').send(markdown);
   });
   r.get('/prompt/:role', (req, res) => {
-    if (!['producer', 'consumer'].includes(req.params.role)) throw new HttpError(404, tr('{field} 必須為 {values}', { field: 'role', values: 'producer / consumer' }), 'not_found');
+    if (!['producer', 'consumer', 'tracer'].includes(req.params.role)) throw new HttpError(404, tr('{field} 必須為 {values}', { field: 'role', values: 'producer / consumer / tracer' }), 'not_found');
     const markdown = buildPrompt({ store: S(), baseUrl: baseUrlOf(ctx, req), role: req.params.role });
     if (req.query.format === 'json') return ok(res, { role: req.params.role, format: 'markdown', prompt: markdown, version: '0.1' });
     res.type('text/markdown; charset=utf-8').send(markdown);
@@ -107,7 +108,8 @@ export function v1Router(ctx) {
     const text = String(req.query.text || '');
     if (!text) throw new HttpError(400, tr('{field} 必填', { field: 'text' }), 'invalid_input');
     const out = S().resolveTerms(text);
-    ok(res, { ...out, canonical: out.canonical.map(id => S().subjectSummary(S().subjects.get(id))) });
+    // 代碼標識符：升格的代碼符號、已登記的表字段（例如 available_qty → 可售庫存）
+    ok(res, { ...out, canonical: out.canonical.map(id => S().subjectSummary(S().subjects.get(id))), code: resolveCode(S(), text) });
   });
   // 主體工作台：多值篩選（逗號分隔，! 開頭為排除）、狀態、視圖、排序、分頁；回應帶 page.total（不再靜默截斷）
   const meOf = req => (req.principal ? { id: req.principal.id, name: ctx.prefs.ownerName(req.principal) } : null);
@@ -654,6 +656,7 @@ export function v1Router(ctx) {
   // ------------------------------------------------------------ 文檔庫
   docRoutes(r, ctx, { consumer, contributor, owner, baseUrlOf });
   fileRoutes(r, ctx, { consumer, contributor });
+  usecaseRoutes(r, ctx, { consumer, contributor });
 
   r.use((req, res, next) => next(new HttpError(404, tr('未知端點 {endpoint}', { endpoint: `${req.method} ${req.baseUrl}${req.path}` }), 'not_found')));
   return r;

@@ -214,7 +214,8 @@ ${tr('`/ask` 的 `status`：`answered`（已回答，見 citations 中每條依�
 6. ${tr('接收反饋：用戶指出回答有誤時，調用 `POST /feedback`，觸發降級和重驗。')}
 `;
 
-  const header = `# ${role === 'consumer' ? tr('供應鏈技術知識庫：智能體消費教程') : tr('供應鏈技術知識庫：智能體知識生產教程')}
+  const title = role === 'consumer' ? tr('供應鏈技術知識庫：智能體消費教程') : role === 'tracer' ? tr('供應鏈技術知識庫：代碼追蹤教程（用例）') : tr('供應鏈技術知識庫：智能體知識生產教程');
+  const header = `# ${title}
 
 ${tr('你正在連接一個**私有供應鏈技術系統**的知識庫（訂單、庫存、倉儲、運輸、計劃補貨等自有系統的規則、口徑、數據與依賴）。這些知識**不同於公開的行業做法**，不要用行業常識推測自有系統的行為。')}
 
@@ -315,7 +316,85 @@ ${tr('引用寫法：{refs}。', { refs: '`[[S-INV-0012]]`、`[[A-0001]]`、`[[O
 
 ${docsRead}`;
 
-  const body = role === 'consumer' ? [header, concepts, consumerApi, `## ${tr('3. 文檔')}\n\n${docsRead}`] : [header, concepts, producerRules, producerApi, consumerApi, docsChapter];
+  const usecaseTpl = templates.find(tp => tp.kind === 'usecase');
+  const ucTplId = usecaseTpl?.id || 'TPL-0008';
+  const codeRead = `### ${tr('讀代碼知識（用例）')}
+- ${tr('用例從一個入口出發，寫明一件事在系統裡怎麼走：每一步由哪個系統做、經什麼到達、讀寫什麼、執行什麼規則、代碼在哪裡。`GET {api}/usecases?q=` 搜索用例；`GET {api}/usecases/{id}/trace?depth=summary|path|full&format=md` 取用例卡（`depth=summary` 只看概況和可信度，`format=json` 是結構化的）。', { api })}
+- ${tr('`GET {api}/code/lookup?locator=` 或 `?q=類名` 反查一段代碼：經過它的用例和步驟、這些步驟執行的規則（帶層級）、綁定它的主體。`GET {api}/resolve?text=` 的 `code` 把問題裡的類名、方法名、字段名對到已登記的客體和主體。', { api })}
+- ${tr('知識卡 `GET {api}/subjects/{id}` 的 `usecases` 列出經過這個主體的用例和它在其中的角色（執行、調用方、讀、寫、規則、所屬流程）。', { api })}
+- ${tr('**可信度**：路徑是某一版代碼的閱讀記錄，不是 L0 知識。帶代碼引用的步驟可以作為線索，回答時引用 `〔DOC-0201§主路徑·3·v2〕`；標〈推測〉的步驟只作線索，不作結論；標〈未追蹤〉或寫在「已知未知」裡的，說明知識到此為止，不要用常識補全。規則以卡片「規則與約束」裡斷言的層級為準。')}
+- ${tr('代碼才是最終依據：發現代碼和用例不一致時，以代碼為準，並提交 `POST {api}/feedback`，targetId 寫那一步的執行系統主體，comment 寫用例編號和步驟。', { api })}
+`;
+  const codeChapter = n => `## ${tr('{n}. 代碼知識：用例', { n })}
+
+${tr('代碼知識從用例開始積纍。用例是模板 {tpl} 的文檔，發布後登記為「用例」制度客體；步驟寫在正文的「主路徑」「分支」裡，**不寫成斷言**。發布時，路徑上可以驗證的事實（系統之間的依賴、寫入的業務對象、規則的代碼證據、新的約束）由發布人勾選後沉澱為 L1 知識，證據是這個用例。', { tpl: `\`${ucTplId}\`` })}
+
+### ${tr('寫法')}
+\`\`\`markdown
+## ${tr('主路徑')}
+
+1. [[S-ORD-0001]]：${tr('校驗下單請求並生成訂單')}
+   - ${tr('代碼')}：\`code://order-center/src/main/java/com/acme/order/api/OrderController.java#OrderController.submit\`
+   - ${tr('寫')}：[[S-ORD-0002]]
+2. [[S-ORD-0003]]：${tr('按分倉規則選倉')}
+   - ${tr('經')}：rpc AllocService.allocate，${tr('從')} [[S-ORD-0001]]
+   - ${tr('代碼')}：\`code://alloc-service/src/main/java/com/acme/alloc/AllocServiceImpl.java#AllocServiceImpl.allocate\`
+   - ${tr('規則')}：[[S-ORD-0004]]
+3. [[S-INV-0001]]：${tr('預佔庫存')}〈${tr('未追蹤')}：${tr('庫存中心倉庫沒有讀權限')}〉
+   - ${tr('經')}：http POST /inventory/v1/reservations，${tr('從')} [[S-ORD-0003]]
+
+## ${tr('分支')}
+
+### ${tr('2a 無倉可用（從第 2 步）')}
+
+1. [[S-ORD-0001]]：${tr('訂單轉為缺貨待處理')}〈${tr('推測')}〉
+\`\`\`
+
+${table([tr('項目'), tr('寫法')], [
+  [tr('步驟'), tr('`1. [[系統主體]]：一句話`，一步一件事；執行系統必須是系統類主體，沒登記先按寫入規則查重、建立')],
+  [tr('經'), tr('怎麼到達這一步：`http`、`rpc`、`mq`、`job`、`call` 開頭，接著寫接口、方法或主題，最後「從 [[上一個系統]]」；換了系統卻沒寫「經」會提醒（U6）')],
+  [tr('代碼'), tr('`code://倉庫/路徑#類名.方法名`（重載時加參數類型）、`job://倉庫/任務名`、`page://應用/頁面#操作`、`mq://主題`。倉庫名用 `GET /code/repos` 登記的名字；**不寫行號、不貼代碼**')],
+  [tr('讀、寫'), tr('業務對象、指標主體 `[[S-…]]`，或表字段客體 `[[O-…]]`')],
+  [tr('規則、配置'), tr('規則寫規則主體 `[[S-…]]`；已有的斷言在「規則與約束」用 `[[A-…]]` 引用，不重寫；配置寫配置項客體或主體')],
+  [tr('標記'), tr('沒追下去的步驟句末標 `〈未追蹤：原因〉`；沒有代碼引用、只憑經驗的標 `〈推測〉`。**寧可標記，不要編**')],
+  [tr('分支'), tr('每個分支一個 `###`，標題寫「2a 名稱（從第 2 步）」，下面同樣是有序列表')]
+])}
+
+### ${tr('流程')}
+1. ${tr('`GET {api}/code/repos` 看登記了哪些代碼倉庫；`GET {api}/usecases?q=` 確認用例還不存在。', { api })}
+2. ${tr('`POST {api}/usecases` 建立草稿：`{title, domain, summary, fields: {actor, entry, trigger, goal, result, process}}`。給了 domain 就放在該領域文件夾下的「用例」；回應帶 `id` 和 `etag`。', { api })}
+3. ${tr('從入口讀代碼，一步一步追。業務名詞先 `GET {api}/resolve?text=` 找到主體；代碼符號先 `GET {api}/code/lookup?q=` 看別的用例是否已經追過，有就用同一個寫法。', { api })}
+4. ${tr('寫路徑：`PUT {api}/usecases/{id}/path`，帶讀到的 `etag` 和 `paths`（第一條是主路徑，分支帶 `id`、`name`、`from`；每步 `{system, text, via: {type, through, from}, code, reads, writes, rules, config, notes, mark, markNote}`），可以一起給 `constraints`、`unknowns`。先帶 `"dryRun": true` 看生成的 Markdown、`problems` 和 `stats`，再去掉 dryRun 寫入。也可以直接用 `PUT {api}/docs/{id}/draft` 寫 Markdown。', { api })}
+5. ${tr('409 `stale_draft`：別人在你讀取後改過，`GET {api}/usecases/{id}/path?draft=1` 重新讀取、合併後再寫；400 `invalid_locator`：代碼引用格式不對。', { api })}
+6. ${tr('體檢沒有錯誤後 `POST {api}/docs/{id}/submit`。`GET {api}/usecases/{id}/settle` 列出發布時可以沉澱的知識，寫進提交說明給審閱人參考；發布規則與其他文檔相同。', { api })}
+
+\`\`\`json
+PUT ${api}/usecases/DOC-0201/path
+{ "etag": "<etag>", "dryRun": true,
+  "paths": [
+    { "steps": [
+      { "system": "S-ORD-0001", "text": "${tr('校驗下單請求並生成訂單')}", "code": ["code://order-center/src/main/java/com/acme/order/api/OrderController.java#OrderController.submit"], "writes": ["S-ORD-0002"] },
+      { "system": "S-ORD-0003", "text": "${tr('按分倉規則選倉')}", "via": { "type": "rpc", "through": "AllocService.allocate", "from": "S-ORD-0001" }, "rules": ["S-ORD-0004"] } ] },
+    { "id": "2a", "name": "${tr('無倉可用')}", "from": 2, "steps": [ { "system": "S-ORD-0001", "text": "${tr('訂單轉為缺貨待處理')}", "mark": "推測" } ] } ],
+  "unknowns": ["${tr('缺貨待處理之後由誰跟進，還沒追')}"] }
+\`\`\`
+
+### ${tr('體檢（用例另加）')}
+${table([tr('規則'), tr('要求')], [
+  ['U1', tr('主路徑至少一步；每步有執行系統（系統類主體）和一句話')],
+  ['U2', tr('分支標題寫「2a 名稱（從第 2 步）」且分出的步驟存在；子項只能是 經、代碼、讀、寫、規則、配置、說明')],
+  ['U3', tr('代碼引用格式正確、不帶行號，倉庫已在 codeRepos 登記')],
+  ['U4', tr('每步有代碼引用，或標〈推測〉、〈未追蹤〉')],
+  ['U5', tr('主路徑不超過 15 步，太長就拆成幾個用例')],
+  ['U6', tr('換了系統的步驟寫明「經」')],
+  ['U7', tr('正文不貼超過 10 行的代碼')]
+])}
+
+${codeRead}`;
+
+  const body = role === 'consumer' ? [header, concepts, consumerApi, `## ${tr('3. 文檔')}\n\n${docsRead}`, `## ${tr('4. 代碼知識')}\n\n${codeRead}`]
+    : role === 'tracer' ? [header, concepts, producerRules, codeChapter(3)]
+      : [header, concepts, producerRules, producerApi, consumerApi, docsChapter, codeChapter(6)];
   return body.join('\n');
 }
 
