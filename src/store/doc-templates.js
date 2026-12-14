@@ -1,4 +1,4 @@
-// 文檔模板：內置 6 個模板、模板校驗、正文骨架生成、模板欄位校驗。
+// 文檔模板：內置模板（TPL-0001–0008）、模板校驗、正文骨架生成、模板欄位校驗。
 // 模板存在知識倉庫的 doc-templates/TPL-*.yaml，名稱、欄位名、章節名是繁體原文；
 // 內置模板另帶 i18n（簡體、英文），用於按請求語言生成骨架和顯示，體檢比對章節時三種寫法都算數。
 import { RuleError } from './validity.js';
@@ -23,6 +23,41 @@ export const HANDBOOK_TEMPLATE = {
     en: { name: 'Subject handbook', description: 'Generated from the knowledge base for one subject or one domain: the body is read-only and is regenerated when the knowledge changes; never used as evidence', sections: { 概述: ['Overview'], 斷言: ['Assertions'], 關係: ['Relations'], 客體與依據: ['Objects and basis'], 相關文檔: ['Related documents'], '可用 Action': ['Available actions'] } }
   }
 };
+
+/**
+ * 用例（代碼知識，見 docs/design/code-knowledge-usecases.md）：從一個入口出發，寫明一件事在系統裡怎麼走。
+ * kind: usecase 表示正文的「主路徑」「分支」按固定寫法解析成步驟（services/usecase.js），體檢另加 U1–U7。
+ * 新倉庫和其他內置模板一起寫入；舊倉庫沒有時，第一次建立用例時以下一個模板編號寫入（同手冊）。
+ */
+export const USECASE_TEMPLATE = {
+  id: 'TPL-0008', name: '用例', purpose: '知識', objectKind: '用例', approval: 'contributor', reviewEveryDays: 180, immutable: false, defaultFolder: '通用/用例', kind: 'usecase',
+  description: '從一個入口出發，寫明一件事在系統裡怎麼走：每一步由哪個系統做、經什麼到達、讀寫什麼、執行什麼規則、代碼在哪裡',
+  fields: [
+    F('actor', '參與者', 'text', { required: true }),
+    F('entry', '入口種類', 'enum', { required: true, options: ['接口', '頁面', '定時任務', '消息'] }),
+    F('trigger', '入口', 'text', { required: true }),
+    F('goal', '目標', 'longtext', { required: true }),
+    F('result', '結果', 'longtext', { required: true }),
+    F('process', '所屬流程', 'subject', { subjectTypes: ['流程'], link: true }),
+    F('systems', '經過的系統', 'subjects', { subjectTypes: ['系統'], link: true, auto: true })
+  ],
+  sections: [
+    S('概述', { required: true, guidance: '兩三句話：誰、為了什麼、經過哪些系統、結果是什麼' }),
+    S('前置條件', { guidance: '走這條路徑之前必須成立的條件' }),
+    S('主路徑', { required: true, guidance: '一步一行：1. [[S-…]]：一句話。子項寫「經、代碼、讀、寫、規則、配置、說明」；沒追下去的步驟句末標〈未追蹤〉，只憑經驗的標〈推測〉' }),
+    S('分支', { guidance: '每個分支一個 ###，標題寫「2a 名稱（從第 2 步）」，下面同樣是有序列表' }),
+    S('規則與約束', { guidance: '這個用例特有的約束，一條一行；已有的規則用 [[A-…]] 引用，不重寫' }),
+    S('已知未知', { guidance: '還沒弄清楚的地方，讀者看到就知道地圖到此為止' }),
+    S('變更說明', { guidance: '這一版改了什麼' })
+  ],
+  i18n: {
+    'zh-CN': { name: '用例', description: '从一个入口出发，写明一件事在系统里怎么走：每一步由哪个系统做、经什么到达、读写什么、执行什么规则、代码在哪里', fields: { actor: '参与者', entry: '入口种类', trigger: '入口', goal: '目标', result: '结果', process: '所属流程', systems: '经过的系统' }, options: { 接口: '接口', 頁面: '页面', 定時任務: '定时任务', 消息: '消息' }, sections: { 概述: ['概述', '两三句话：谁、为了什么、经过哪些系统、结果是什么'], 前置條件: ['前置条件', '走这条路径之前必须成立的条件'], 主路徑: ['主路径', '一步一行：1. [[S-…]]：一句话。子项写“经、代码、读、写、规则、配置、说明”；没追下去的步骤句末标〈未追踪〉，只凭经验的标〈推测〉'], 分支: ['分支', '每个分支一个 ###，标题写“2a 名称（从第 2 步）”，下面同样是有序列表'], 規則與約束: ['规则与约束', '这个用例特有的约束，一条一行；已有的规则用 [[A-…]] 引用，不重写'], 已知未知: ['已知未知', '还没弄清楚的地方，读者看到就知道地图到此为止'], 變更說明: ['变更说明', '这一版改了什么'] } },
+    en: { name: 'Use case', description: 'Starts from one entry point and writes down how one thing travels through the systems: which system does each step, how it gets there, what it reads and writes, which rules it applies and where the code is', fields: { actor: 'Actor', entry: 'Entry type', trigger: 'Entry point', goal: 'Goal', result: 'Result', process: 'Process', systems: 'Systems on the path' }, options: { 接口: 'API', 頁面: 'Page', 定時任務: 'Scheduled job', 消息: 'Message' }, sections: { 概述: ['Overview', 'Two or three sentences: who, what for, which systems, and what the result is'], 前置條件: ['Preconditions', 'What must hold before this path starts'], 主路徑: ['Main path', 'One step per line: 1. [[S-…]]: one sentence. Sub-items: via, code, reads, writes, rules, config, note. End a step that was not followed with 〈untraced〉, and one based only on experience with 〈inferred〉'], 分支: ['Branches', 'One ### per branch, titled “2a Name (from step 2)”, followed by a numbered list'], 規則與約束: ['Rules and constraints', 'Constraints specific to this use case, one per line; reference existing rules with [[A-…]] instead of restating them'], 已知未知: ['Known unknowns', 'What is not understood yet, so readers know where the map ends'], 變更說明: ['Change notes', 'What changed in this version'] } }
+  }
+};
+
+/** 用例模板：kind 為 usecase 的模板（舊倉庫裡編號可能不是 TPL-0008）。 */
+export const isUsecaseTemplate = tpl => tpl?.kind === 'usecase';
 
 export const BUILTIN_TEMPLATES = [
   {
@@ -139,7 +174,8 @@ export const BUILTIN_TEMPLATES = [
       en: { name: 'Review record', description: 'The record of one review: what was reviewed, who took part, the verdict and follow-ups. Not edited after publishing; if wrong, make it obsolete and publish a new record', fields: { target: 'Reviewed document', reviewedOn: 'Review date', participants: 'Participants', verdict: 'Verdict' }, options: { 通過: 'Approved', 有條件通過: 'Approved with conditions', 不通過: 'Rejected' }, sections: { 評審內容: ['Scope of review', 'What was reviewed: document version, key points of the proposal'], 意見與討論: ['Comments and discussion'], 結論: ['Verdict', 'The verdict and why; list the conditions when approved with conditions'], 待辦事項: ['Follow-ups', 'Item, owner, due date'] } }
     }
   },
-  HANDBOOK_TEMPLATE
+  HANDBOOK_TEMPLATE,
+  USECASE_TEMPLATE
 ];
 
 const KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
@@ -177,6 +213,7 @@ export function normalizeTemplate(input, { id, objectKinds } = {}) {
       out.objectCategories = f.objectCategories;
     }
     if (f.link && ['subject', 'subjects', 'object', 'objects', 'doc'].includes(f.type)) out.link = true;
+    if (f.auto === true) out.auto = true;
     return out;
   });
   const keys = new Set();
@@ -208,6 +245,7 @@ export function normalizeTemplate(input, { id, objectKinds } = {}) {
   // 四眼原則（第二期）：發布人不能是這一版的作者
   if (input.requireOtherApprover === true) tpl.requireOtherApprover = true;
   if (input.generator === 'handbook') tpl.generator = 'handbook';
+  if (input.kind === 'usecase') tpl.kind = 'usecase';
   if (input.i18n && typeof input.i18n === 'object') tpl.i18n = input.i18n;
   return tpl;
 }

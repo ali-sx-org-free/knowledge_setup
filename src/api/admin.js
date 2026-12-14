@@ -2,7 +2,7 @@
 import express from 'express';
 import { requireAdmin, HttpError } from './auth.js';
 import { GitRepo } from '../git/repo.js';
-import { seedInventory } from '../seed/inventory.js';
+import { seedInventory, seedUsecaseSample } from '../seed/inventory.js';
 import { tr } from '../i18n/index.js';
 import { isMaskedSecret } from '../config.js';
 
@@ -152,6 +152,11 @@ export function adminRouter(ctx) {
   // ---- 維護
   r.post('/sync', requireAdmin, async (req, res) => res.json({ data: await S().sync() }));
   r.post('/seed', requireAdmin, async (req, res) => res.status(201).json({ data: await seedInventory(ctx, req.principal) }));
+  // 用例示例（代碼知識）：單獨載入，不改示例資料的 ID；要先載入示例資料
+  r.post('/seed/usecases', requireAdmin, async (req, res) => {
+    const data = await seedUsecaseSample(ctx, req.principal);
+    res.status(data.created ? 201 : 200).json({ data });
+  });
   r.post('/maintenance/expiry', requireAdmin, async (req, res) => res.json({ data: await ctx.runExpirySweep() }));
   r.post('/maintenance/flush', requireAdmin, async (req, res) => res.json({ data: { commit: await S().flushLazy() } }));
 

@@ -17,6 +17,7 @@ import { tr, tk } from '../i18n/index.js';
 import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash } from './rpa.js';
 import { DocLibrary, DOCS_README } from './docs.js';
 import { BUILTIN_TEMPLATES } from './doc-templates.js';
+import { normalizeCodeRepos } from '../services/usecase.js';
 import { derived, querySubjects, subjectFacets, similarSubjects } from './subject-query.js';
 
 const DIRS = {
@@ -542,6 +543,7 @@ export class KnowledgeStore {
       },
       actions,
       documents: this.docs.documentsFor(s.id),
+      usecases: this.docs.usecasesFor(s.id),
       dynamicValueNote: actions.some(a => a.kind === '取值') ? tr('動態值不作為知識存儲；回答數量、狀態等動態值時必須調用取值 Action') : null,
       levels: LEVEL_INFO
     };
@@ -1466,6 +1468,13 @@ export class KnowledgeStore {
     }
     if (patch.highFrequencyRatio !== undefined) this.config.highFrequencyRatio = Math.min(1, Math.max(0.01, Number(patch.highFrequencyRatio)));
     if (patch.validationIntervalHours !== undefined) this.config.validationIntervalHours = Math.max(0, Number(patch.validationIntervalHours));
+    // 代碼倉庫（用例的代碼引用）：codeRepos 登記倉庫，codeWeb 是共用的網頁鏈接模板（{repo} {branch} {path}）
+    if (patch.codeRepos !== undefined) this.config.codeRepos = normalizeCodeRepos(patch.codeRepos || [], this);
+    if (patch.codeWeb !== undefined) {
+      const web = clean(patch.codeWeb) || null;
+      if (web && !/^https?:\/\/\S+$/i.test(web)) throw new RuleError(tr('代碼網頁鏈接模板必須是 http 或 https'), 400, 'invalid_input');
+      if (web) this.config.codeWeb = web; else delete this.config.codeWeb;
+    }
     t.configChanged = true;
     return this.config;
   }

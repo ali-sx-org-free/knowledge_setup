@@ -1,9 +1,11 @@
 // 文檔體檢 D1–D13（設計文件 §9.3；D13 附件見 docs/design/document-attachments.md §6.2）：讓文檔對智能體和檢索系統友好，人也讀得懂。
+// 用例文檔另加 U1–U7（docs/design/code-knowledge-usecases.md §7.3）。
 // 返回 [{ rule, level: error|warning|info, message, section?, line?, field? }]。
 // phase：save 保存時（缺項只提醒）、submit 提交審閱、publish 發布（缺項是錯誤）。錯誤阻止提交和發布；D10 機密阻止保存。
 import { DYNAMIC_RE } from './ask.js';
 import { parseSections, extractRefs, stripComments } from '../../web/assets/markdown.js';
-import { checkFields, headingAliases, localizeTemplate, HINT_RE } from '../store/doc-templates.js';
+import { checkFields, headingAliases, localizeTemplate, HINT_RE, isUsecaseTemplate } from '../store/doc-templates.js';
+import { lintUsecase } from './usecase.js';
 import { tr, tk } from '../i18n/index.js';
 
 export const hasErrors = problems => problems.some(p => p.level === 'error');
@@ -113,6 +115,8 @@ export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', field
     });
     // D12 管理文檔的負責人
     if (tpl.purpose === '管理' && !String(meta.owner || '').trim() && !(meta.ownerIds || []).length) add('D12', strict ? 'error' : 'warning', tr('管理文檔需要負責人（owner）'));
+    // U1–U7 用例的路徑（見 services/usecase.js）
+    if (isUsecaseTemplate(tpl)) for (const p of lintUsecase(lib, { body: text, phase })) problems.push({ ...p, ...(p.line ? { section: sectionAt(sections, p.line) } : {}) });
   }
 
   // D6 引用

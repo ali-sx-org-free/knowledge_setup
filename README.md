@@ -180,7 +180,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **生命週期**：草稿 → 待審 → 已發布 → 已廢止。內容修改走「修訂」：讀者繼續看到已發布版本，修訂發布後版本號加 1，歷史和差異從 Git 讀出；移動、標籤、關聯屬於「整理」，即時生效、不改版本。智能體和管道默認只能寫草稿、提交審閱，不能發布。具備發布權限的人可以在後台發布，也可以用自己的人員金鑰（類型「人」）經 API 發布：權限與後台相同，先帶 `dryRun` 檢查，版本記在這個人名下並標「經 API」。要讓智能體發布，管理員在「智能體 + 貢獻者」金鑰上疊加附加權限 `docs:publish`（規則與授權確認 L0 相同）：它在用戶審閱並同意後代為發布，必須附審閱過的草稿 `etag`，受指定審閱人和四眼限制，審計記為這把金鑰並標「授權發布」。見 [docs/api/doc-publish.md](docs/api/doc-publish.md)。
 - **與知識的關係**：首次發布時文檔登記為制度客體（`doc://DOC-0001`），也可以接管已登記的制度客體（不改定位、版本從你填的數字起算）。主體可以綁定它，斷言可以用它作證據。發布修訂時列出以本文檔為依據的知識：小修不動它們；重大修訂預設全選，勾選的降為 L1 並排入重驗（原因「客體已變化」）。廢止時客體下線，沿用現有的級聯規則。
 - **知識庫友好**：保存和發布時體檢（標題、摘要、章節、模板提示、引用、未關聯的主體、動態值、相對時間、機密等）；搜索會先把別名解析為規範主體；`GET /api/v1/doc-sections` 返回命中的章節與引用寫法 `〔DOC-0001§計算公式·v4〕`；`GET /api/v1/docs/export` 導出為按章節分段的 JSONL。
-- **示例資料**：載入示例資料後有 3 篇文檔和 2 個 CSV 附件。DOC-0001《庫存口徑定義》從 wiki 接管 O-0001（v3 起算，v4 小修），DOC-0002《跨倉調撥作業 SOP》是草稿，DOC-0003《知識庫寫作指南》是寫作規範。FILE-0001《倉庫代碼對照表》已發布；FILE-0002《調撥單導入模板》是 DOC-0002 草稿裡上傳的，跟著 DOC-0002 一起發布。
+- **示例資料**：載入示例資料後有 3 篇文檔和 2 個 CSV 附件（用例示例另外載入，見下文「代碼知識」）。DOC-0001《庫存口徑定義》從 wiki 接管 O-0001（v3 起算，v4 小修），DOC-0002《跨倉調撥作業 SOP》是草稿，DOC-0003《知識庫寫作指南》是寫作規範。FILE-0001《倉庫代碼對照表》已發布；FILE-0002《調撥單導入模板》是 DOC-0002 草稿裡上傳的，跟著 DOC-0002 一起發布。
 - **實作時的細化**：標題中檔名不允許的字元在檔名裡替換掉，標題本身不變；可選章節只剩模板提示時體檢只是提醒；「待登記」的檔案登記後成為草稿；同一 ID 出現在多個檔案時，以檔名以 ID 開頭的那份為準。
 
 第二期：文檔與知識互相生成。
@@ -208,6 +208,20 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **在 Git 裡改**：直接修改 `docs/` 下附件的 CSV，拉取後附件頁提示它在 Git 中被直接修改過，點 **確認為新版本** 發布成新版本；放進 `docs/` 的沒有編號的 `.csv` 出現在「待登記」裡，登記後成為草稿附件。
 - **還不做**：Excel、Word、PDF 附件，在後台編輯表格內容，以及讓問答引用 CSV 的內容。
 
+## 代碼知識：用例
+
+設計見 [docs/design/code-knowledge-usecases.md](docs/design/code-knowledge-usecases.md)，已實作第一期；API 見 [docs/api/usecases.md](docs/api/usecases.md)，驗收步驟見 [驗收教程](docs/acceptance-guide.md) 的 U 節。
+
+- **用例是文檔，不是主體**：一件事在系統裡怎麼走，寫成模板 TPL-0008「用例」的文檔，發布後登記為制度客體（種類「用例」），步驟裡的主體自動關聯。主體模型不改；步驟不變成斷言，只有長期有效的知識在發布時沉澱。
+- **路徑的寫法**：`## 主路徑` 是有序列表，每步「`N. [[S-…]]：一句話`」，下面寫 經、代碼、讀、寫、規則、配置、說明；分支寫 `### 2a 名稱（從第 2 步）`；沒追到的標〈未追蹤〉，猜的標〈推測〉。體檢 U1–U7 檢查寫法。智能體用 `PUT /api/v1/usecases/{id}/path` 交 JSON，服務端生成正文。
+- **代碼引用**：`code://倉庫/路徑#類名.方法名`、`job://`、`page://`、`mq://`，不帶行號。引用只進記憶體裡的索引，不增加知識條目；發布時沉澱為規則的證據時，才升格為「代碼符號」客體。倉庫在 **規則參數 › 代碼倉庫** 登記（`codeRepos`、`codeWeb`），用來檢查倉庫名、生成 GitLab 鏈接；知識庫服務不訪問代碼倉庫。
+- **頁面**：用例文檔頁按步驟顯示，可以切換成時序圖；**用例卡（智能體）** 顯示智能體讀到的內容；編輯器有「+ 步驟」「+ 分支」「代碼引用」和即時的路徑解析；發布對話框列出「可以沉澱的知識」；主體頁多一節「經過它的用例」；**文檔庫 › 代碼反查** 從類、方法、文件或目錄查經過它的用例和規則；文檔庫的智能視圖「用例」「未追蹤的用例」。
+- **智能體**：`GET /api/v1/usecases/{id}/trace` 讀用例卡（`depth=summary|path|full`，`format=md|json`）；`GET /api/v1/code/lookup` 反查；`GET /api/v1/prompt/tracer` 是代碼追蹤教程；`/resolve` 會把文字裡的類名、方法名對到升格的代碼符號。
+- **沉澱**：發布時勾選：系統依賴（從「經」，mq 是消費方依賴生產方）、規則的代碼證據、規則與約束裡的新約束、產出關係（默認不勾）。已有的只補證據，新增的最高 L1，`sourceRef` 寫到步驟。
+- **用例示例**：載入示例資料後，在 **設定 › 知識倉庫** 點 **載入用例示例**（或 `POST /admin/api/seed/usecases`），不改示例資料本身的編號。`DOC-0004`《顧客提交訂單：預佔庫存並分倉》在 `訂單/用例`，4 步主路徑、一條〈未追蹤〉和一條〈推測〉的分支；登記 3 個佔位的代碼倉庫；發布時沉澱了訂單中心依賴分倉服務、庫存中心（`R-0022`、`R-0023`），把兩個代碼符號（`O-0011`、`O-0012`）升格為規則斷言的證據，新增約束 `A-0010`。
+- **試點領域**：默認領域多了 `PUR` 採購。`POST /api/v1/usecases` 給 `domain` 時放在那個領域文件夾下的 `用例`，領域還沒有文件夾就按領域名稱建立（`PUR` → `採購/用例`）。
+- **還不做**：代碼保鮮（代碼變了標到步驟）、入口掃描、覆蓋率、總覽卡片（見設計 §13、§21）。
+
 ## 設計文件到實作的對應
 
 | 設計要求 | 實作位置 |
@@ -233,6 +247,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 文檔庫：模板、草稿與發布、修訂、文件夾、標籤、體檢、版本與差異、段級搜索 | `src/store/docs.js`、`src/store/doc-templates.js`、`src/services/doc-*.js`、`src/api/docs.js`、`web/assets/docs.js` |
 | 文檔庫第二期：導入、AI 起草與提取斷言、手冊、壓縮包導出、問答引用文檔、全局搜索 | `src/services/doc-convert.js`、`src/services/zip.js`、`src/services/doc-ai.js`、`src/services/doc-generate.js`、`src/services/doc-export.js`、`src/services/ask.js`、`src/api/docs.js` |
 | 主體管理：多值篩選與聯動計數、批量整理與撤銷、導入查重、批量關係、我的視圖；列表工作台、命令面板、快捷鍵 | `src/store/subject-query.js`、`src/services/batch-log.js`、`src/services/prefs.js`、`src/api/v1.js`、`web/assets/workspace.js`、`web/assets/subjects.js`、`web/assets/lists.js`、`web/assets/palette.js`、`web/assets/keys.js` |
+| 代碼知識：用例模板、路徑解析與體檢 U1–U7、代碼引用索引、用例卡、反查、發布時沉澱、追蹤教程 | `src/services/usecase.js`、`src/api/usecases.js`、`src/store/doc-templates.js`（TPL-0008）、`src/store/docs.js`（`settle`）、`src/services/prompt.js`（`tracer`）、`web/assets/usecases.js` |
 
 ## API 概覽
 

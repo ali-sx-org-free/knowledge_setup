@@ -6,6 +6,7 @@ import { t, tk, tv, td, locale } from './i18n.js';
 import { renderMarkdown, parseSections } from './markdown.js';
 import { savedViews, saveViews } from './workspace.js';
 import { setPageKeys } from './keys.js';
+import { isUsecaseTpl, usecaseArticleHtml, trustPanel, pathSubjectsPanel, bindUsecaseArticle, traceCardDialog, settleHtml, settleKeys, loadSettle, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
 import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, filePreviewHtml, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
 
 let ctx = null;
@@ -32,7 +33,7 @@ const isEmpty = v => v === null || v === undefined || v === '' || (Array.isArray
 const day = iso => (iso ? String(iso).slice(0, 10) : '—');
 
 // ------------------------------------------------------------------ 代碼 → 文字（取用時經 t()）
-const VIEWS = [['mine', tk('我的草稿')], ['review', tk('待我審閱')], ['recent', tk('最近更新')], ['review-soon', tk('即將複審')], ['review-overdue', tk('逾期複審')], ['broken-refs', tk('引用了失效知識')], ['unlinked', tk('未關聯')], ['unregistered', tk('待登記')], ['obsolete', tk('已廢止')], ['files-pending', tk('附件待發布')], ['files-unreferenced', tk('未被引用的附件')]];
+const VIEWS = [['mine', tk('我的草稿')], ['review', tk('待我審閱')], ['recent', tk('最近更新')], ['review-soon', tk('即將複審')], ['review-overdue', tk('逾期複審')], ['broken-refs', tk('引用了失效知識')], ['unlinked', tk('未關聯')], ['unregistered', tk('待登記')], ['obsolete', tk('已廢止')], ['files-pending', tk('附件待發布')], ['files-unreferenced', tk('未被引用的附件')], ['usecases', tk('用例')], ['untraced', tk('未追蹤的用例')]];
 const DRAFT_VIEWS = ['mine', 'review', 'unregistered', 'files-pending', 'files-unreferenced'];
 const FILE_VIEWS = ['files-pending', 'files-unreferenced'];
 const HOT_VIEWS = ['review', 'review-overdue', 'broken-refs'];
@@ -930,7 +931,8 @@ function historyDialog(d, history, { diff } = {}) {
 }
 
 async function publishDialog(d, { confirmGitEdit = false } = {}) {
-  const [draft, impact] = await Promise.all([confirmGitEdit || !d.draft ? null : get(`/api/v1/docs/${enc(d.id)}?draft=1`), get(`/api/v1/docs/${enc(d.id)}/impact`)]);
+  const usecase = isUsecaseTpl(tplOf(d.template)) && !confirmGitEdit;
+  const [draft, impact, settle] = await Promise.all([confirmGitEdit || !d.draft ? null : get(`/api/v1/docs/${enc(d.id)}?draft=1`), get(`/api/v1/docs/${enc(d.id)}/impact`), usecase ? loadSettle(d.id) : []]);
   const problems = draft?.problems || (d.side === 'draft' ? d.problems || [] : []);
   const errors = problems.filter(x => x.level === 'error');
   const first = !d.version;
@@ -958,6 +960,7 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
     ${field(t('版本說明'), input('note', '', `maxlength="200" placeholder="${esc(t('這一版改了什麼'))}"`))}
     ${impactHtml}
     ${bindHtml}
+    ${settleHtml(settle)}
     <p class="notice warn" id="pub-summary"></p>
     ${d.draft?.status === '待審' && isReviewer(d) && !confirmGitEdit ? `<div class="dialog-inline-actions"><button type="button" class="button" id="pub-reject">${t('退回修改')}</button></div>` : ''}</div>`, {
     label: t('發布 v{v}', { v: next }),
@@ -965,11 +968,12 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
       const c = $('#pub-root');
       const body = { major: $('[name=major]:checked', c)?.value === '1', note: $('[name=note]', c).value, affect: $$('[name=affect]:checked', c).map(x => x.value), bindSubjects: $$('[name=bind]:checked', c).map(x => x.value) };
       if (confirmGitEdit) body.confirmGitEdit = true;
+      if (usecase) body.settle = settleKeys(c);
       const r = await post(`/api/v1/docs/${enc(d.id)}/publish`, body);
       const x = r.data;
       cache.docList = null;
       const att = (x.attachments || []).filter(a => a.action !== 'link');
-      toast([x.first ? t('已發布 {id} v{v}；客體 {obj}', { id: x.id, v: x.version, obj: x.objectId }) : t('已發布 {id} v{v}：{l0} 條 L0 降為 L1，{n} 條排入重驗', { id: x.id, v: x.version, l0: x.demoted, n: x.queued }), att.length ? t('一併發布 {n} 個附件', { n: att.length }) : ''].filter(Boolean).join(t('；')), 6000);
+      toast([x.first ? t('已發布 {id} v{v}；客體 {obj}', { id: x.id, v: x.version, obj: x.objectId }) : t('已發布 {id} v{v}：{l0} 條 L0 降為 L1，{n} 條排入重驗', { id: x.id, v: x.version, l0: x.demoted, n: x.queued }), att.length ? t('一併發布 {n} 個附件', { n: att.length }) : '', x.settled?.length ? t('沉澱 {n} 條知識', { n: x.settled.length }) : ''].filter(Boolean).join(t('；')), 6000);
       go(`doc/${x.id}`);
     }
   });
@@ -984,6 +988,7 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
       first ? t('發布後：v{v} 成為第一個已發布版本。', { v: next }) : t('發布後：v{v} 成為當前版本（{kind}）。', { v: next, kind: major ? t('重大修訂') : t('小修') }),
       picked.length ? t('{l0} 條 L0 降為 L1，{n} 條排入重驗（原因：客體已變化）。', { l0, n: picked.length }) : t('依賴它的知識不變。'),
       binds ? t('新建 {n} 個綁定。', { n: binds }) : '',
+      settleKeys(c).length ? t('沉澱 {n} 條知識（L1）。', { n: settleKeys(c).length }) : '',
       t('一次 Git 提交。')
     ].filter(Boolean).join(' ');
   };
@@ -1191,7 +1196,8 @@ async function pageDoc({ param }) {
   if (d.draft && canWrite()) more.push(`<button type="button" data-act="discard">${d.version ? t('丟棄修訂') : t('刪除草稿')}</button>`);
   if (d.version && !obsolete && isReviewer(d)) more.push(`<button type="button" data-act="obsolete" class="danger-text">${t('廢止')}</button>`);
   if (me()?.isAdmin) more.push(`<button type="button" data-act="remove" class="danger-text">${t('刪除（管理員）')}</button>`);
-  setActions(`<div class="actions" id="doc-actions"><button class="button" id="doc-history">${t('歷史與差異')}</button>${d.git?.url ? `<a class="button" href="${esc(d.git.url)}" target="_blank" rel="noopener noreferrer">${t('在 Git 中查看')}</a>` : `<button class="button" id="doc-git">${t('在 Git 中查看')}</button>`}<details class="menu"><summary class="button">${t('導出')}</summary><div class="menu-list"><button type="button" data-act="md">${t('下載 Markdown')}</button><button type="button" data-act="print">${t('打印 / 存為 PDF')}</button></div></details>${more.length ? `<details class="menu"><summary class="button">${t('更多')}</summary><div class="menu-list">${more.join('')}</div></details>` : ''}${editable ? `<a class="button primary" href="#doc-edit/${esc(d.id)}">${esc(editLabel)}</a>` : ''}</div>`);
+  const usecase = !!d.usecase;
+  setActions(`<div class="actions" id="doc-actions"><button class="button" id="doc-history">${t('歷史與差異')}</button>${usecase ? `<button class="button" data-act="uc-card">${t('用例卡（智能體）')}</button>` : ''}${d.git?.url ? `<a class="button" href="${esc(d.git.url)}" target="_blank" rel="noopener noreferrer">${t('在 Git 中查看')}</a>` : `<button class="button" id="doc-git">${t('在 Git 中查看')}</button>`}<details class="menu"><summary class="button">${t('導出')}</summary><div class="menu-list"><button type="button" data-act="md">${t('下載 Markdown')}</button><button type="button" data-act="print">${t('打印 / 存為 PDF')}</button></div></details>${more.length ? `<details class="menu"><summary class="button">${t('更多')}</summary><div class="menu-list">${more.join('')}</div></details>` : ''}${editable ? `<a class="button primary" href="#doc-edit/${esc(d.id)}">${esc(editLabel)}</a>` : ''}</div>`);
 
   // ---- 提示條
   const notes = [];
@@ -1220,7 +1226,8 @@ async function pageDoc({ param }) {
   if (history.editedInGit && published && !historical && isReviewer(d) && !obsolete) notes.push(`<div class="notice warn">${t('已發布的檔案在 Git 中被直接修改過，還沒有確認為新版本。')} <button type="button" class="text-btn" data-act="confirm-git">${t('確認為新版本')}</button></div>`);
 
   // ---- 正文
-  const { html } = renderMarkdown(d.body, { resolveRef: refResolver(d.refs), assetUrl: assetUrlOf(d.id) });
+  const renderMd = md => renderMarkdown(md, { resolveRef: refResolver(d.refs), assetUrl: assetUrlOf(d.id) }).html;
+  const html = usecase ? usecaseArticleHtml(d, renderMd) : renderMd(d.body);
   const fieldRows = (tpl?.fields || []).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields?.[f.key])}</dd>`).join('');
   const canReview = published && !obsolete && !historical && d.review && isReviewer(d);
   const chips = list => list.map(x => (x.missing ? refChip(x.id, { state: 'missing' }) : refChip(x.id, { label: x.name || (x.title ? `《${x.title}》` : null), lvl: x.level, state: x.status === '下線' || x.status === '已廢止' ? 'e1' : 'ok' }))).join('') || '<span class="muted">—</span>';
@@ -1228,6 +1235,7 @@ async function pageDoc({ param }) {
   content().innerHTML = `<div id="doc-root"><div class="doc-notes">${notes.join('')}</div><div class="doc-page">
     <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
+      ${usecase ? trustPanel(d) + pathSubjectsPanel(d) : ''}
       ${panel(t('欄位'), `<div class="panel-body"><dl class="kv">${fieldRows}<dt>${t('負責人')}</dt><dd>${esc(d.owner || '—')}</dd>${d.reviewers?.length ? `<dt>${t('審閱人')}</dt><dd>${d.reviewers.map(esc).join(t('、'))}</dd>` : ''}${d.review ? `<dt>${t('下次複審')}</dt><dd>${reviewCell(d)}${canReview ? ` <button type="button" class="text-btn" data-act="review">${t('確認複審')}</button>` : ''}</dd>` : ''}<dt>${t('文件夾')}</dt><dd><a href="#docs?folder=${enc(d.folder)}">${esc(d.folder)}</a></dd><dt>${t('檔案')}</dt><dd class="mono small">${esc(d.git?.file || d.path)}</dd></dl></div>`, `<small class="muted">${esc(t('模板：{name}', { name: tpl?.label || d.template }))}</small>`)}
       ${docFilesPanel(d, { historical })}
       ${panel(t('標籤與關聯'), `<div class="panel-body doc-links"><h3>${t('標籤')}</h3><div class="chip-row">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</div><h3>${t('關聯主體')}</h3><div class="chip-col">${chips(d.subjectInfo)}</div><h3>${t('涉及的客體')}</h3><div class="chip-col">${chips(d.objectInfo)}</div>${d.relatedInfo.length ? `<h3>${t('相關文檔')}</h3><div class="chip-col">${chips(d.relatedInfo)}</div>` : ''}${d.object ? `<h3>${t('本文檔的客體')}</h3><div>${idLink(d.object.id)} <small class="muted">${esc(tv('制度'))} · ${esc(tv(d.object.kind) || '')}${d.object.managed ? ` · ${esc(t('由文檔庫管理'))}` : ''}${d.object.status === '下線' ? ` · ${esc(tv('下線'))}` : ''}</small></div>` : ''}</div>`, canOrganize ? `<button type="button" class="text-btn" data-act="organize">${t('編輯')}</button>` : '')}
@@ -1237,6 +1245,7 @@ async function pageDoc({ param }) {
 
   if (extractable) bindSelectionExtract(d);
   bindFileCards($('#doc-prose'));
+  if (usecase) bindUsecaseArticle($('#doc-root'), d);
 
   // 章節錨點：複製鏈接
   for (const h of $$('#doc-prose [data-anchor]')) h.insertAdjacentHTML('beforeend', ` <button type="button" class="anchor-link" data-anchor-copy="${esc(h.dataset.anchor)}" title="${esc(t('複製本節鏈接'))}" aria-label="${esc(t('複製本節鏈接'))}">#</button>`);
@@ -1262,6 +1271,7 @@ async function pageDoc({ param }) {
       case 'obsolete': return obsoleteDialog(d);
       case 'remove': return modal(t('刪除 {id}', { id: d.id }), `<p class="notice warn">${t('刪除會移除檔案（Git 歷史仍保留），客體不再由文檔庫管理。正常情況請用「廢止」。')}</p>`, { label: t('確認刪除'), run: async () => { await del(`/api/v1/docs/${enc(d.id)}`); toast(t('已刪除')); cache.docList = null; location.hash = 'docs'; } });
       case 'publish': return publishDialog(d);
+      case 'uc-card': return traceCardDialog(d.id, { draft: draftMode || !d.version });
       case 'regenerate': {
         const r = await post(`/api/v1/docs/${enc(d.id)}/regenerate`);
         toast(r.data.changed ? t('已重新生成 {id} v{v}', { id: d.id, v: r.data.version }) : t('知識沒有變化，手冊不變'));
@@ -1450,12 +1460,13 @@ async function pageEdit({ param }) {
         ${boxField(t('相關文檔'), chipBox('related', d.related, 'doc-options', { ids: true }))}
       </details>
     </div>`)}
-    ${panel(t('正文'), `<div class="md-toolbar" role="toolbar" aria-label="${esc(t('格式'))}">${TOOLS.map(([k, label, title]) => `<button type="button" class="tool" data-tool="${k}" title="${esc(t(title))}" aria-label="${esc(t(title))}">${esc(label)}</button>`).join('')}<input type="file" id="ed-image" accept="image/png,image/jpeg,image/gif,image/webp" hidden><input type="file" id="ed-csv" accept=".csv,text/csv" multiple hidden></div><div class="md-split mode-${esc(mode)}" id="md-split"><textarea id="md-src" class="md-src" spellcheck="false" aria-label="${esc(t('Markdown 原文'))}">${esc(d.body)}</textarea><div class="md-preview prose doc-prose" id="md-preview" aria-live="off"></div></div>`, `<div class="segmented" role="group" aria-label="${esc(t('顯示方式'))}">${[['edit', t('只看原文')], ['split', t('分欄')], ['preview', t('只看預覽')]].map(([k, l]) => `<button type="button" data-view-mode="${k}" class="${mode === k ? 'active' : ''}">${l}</button>`).join('')}</div>`)}`;
+    ${panel(t('正文'), `<div class="md-toolbar" role="toolbar" aria-label="${esc(t('格式'))}">${TOOLS.map(([k, label, title]) => `<button type="button" class="tool" data-tool="${k}" title="${esc(t(title))}" aria-label="${esc(t(title))}">${esc(label)}</button>`).join('')}${isUsecaseTpl(state.tpl) ? `<span class="tool-sep" aria-hidden="true"></span>${USECASE_TOOLS.map(([k, label, title]) => `<button type="button" class="tool uc-tool" data-tool="${k}" title="${esc(t(title))}">${esc(t(label))}</button>`).join('')}` : ''}<input type="file" id="ed-image" accept="image/png,image/jpeg,image/gif,image/webp" hidden><input type="file" id="ed-csv" accept=".csv,text/csv" multiple hidden></div><div class="md-split mode-${esc(mode)}" id="md-split"><textarea id="md-src" class="md-src" spellcheck="false" aria-label="${esc(t('Markdown 原文'))}">${esc(d.body)}</textarea><div class="md-preview prose doc-prose" id="md-preview" aria-live="off"></div></div>`, `<div class="segmented" role="group" aria-label="${esc(t('顯示方式'))}">${[['edit', t('只看原文')], ['split', t('分欄')], ['preview', t('只看預覽')]].map(([k, l]) => `<button type="button" data-view-mode="${k}" class="${mode === k ? 'active' : ''}">${l}</button>`).join('')}</div>`)}`;
 
   content().innerHTML = `${subjOpts}${tagDatalist()}${folderDatalist()}${objectDatalist()}${docDatalist()}
     <div id="editor-notes" class="doc-notes"></div>
     <div class="doc-editor" id="doc-editor"><div class="stack" id="ed-main"></div>
     <aside class="stack editor-side">
+      ${isUsecaseTpl(state.tpl) ? panel(t('路徑解析'), `<div class="panel-body" id="uc-parse">${parsePanelHtml(null)}</div>`, `<small class="muted">${t('步驟按這裡的解析保存')}</small>`) : ''}
       ${panel(t('體檢'), `<div class="panel-body" id="lint-out"><p class="muted">${t('載入中…')}</p></div>`, '<small id="lint-state" class="muted"></small>')}
       ${panel(t('附件'), `<div class="panel-body" id="file-list"></div><p class="att-foot">${t('CSV，5 MB 以內。拖到正文裡即上傳並插入引用；發布文檔時，未發布的附件和在這裡上傳的新版本一起發布。')}</p>`, `<button type="button" class="text-btn" data-tool="file">${t('上傳')}</button>`)}
       ${panel(t('圖片'), `<div class="panel-body" id="asset-list"><p class="muted">${t('載入中…')}</p></div>`, `<button type="button" class="text-btn" data-tool="image">${t('上傳')}</button>`)}
@@ -1500,6 +1511,16 @@ async function pageEdit({ param }) {
     ensureFileRefs();
     if (el) el.innerHTML = renderMarkdown($('#md-src').value, { resolveRef: refResolver(state.refs), assetUrl: assetUrlOf(id) }).html || `<p class="muted">${t('預覽會顯示在這裡')}</p>`;
     renderFiles();
+    renderParse();
+  };
+  // 用例：右欄的路徑解析（服務端解析，停止輸入後更新）
+  const renderParse = () => {
+    const box = $('#uc-parse');
+    if (!box || !isUsecaseTpl(state.tpl)) return;
+    clearTimeout(state.parseTimer);
+    state.parseTimer = setTimeout(async () => {
+      try { const r = await previewUsecase(id, $('#md-src').value); if (editor === state && $('#uc-parse')) $('#uc-parse').innerHTML = parsePanelHtml(r); } catch { /* 解析失敗不打斷編輯 */ }
+    }, 400);
   };
   // 上傳附件後，服務端只因為 withFiles 變了而改寫草稿時，接著用新的 etag 保存
   const adoptDraftEtag = out => { if (out?.draft && out.draft.from === state.etag) state.etag = out.draft.etag; };
@@ -1649,6 +1670,7 @@ async function pageEdit({ param }) {
       if (kind === 'ref') { const s = ta.selectionStart; const en = ta.selectionEnd; return refDialog(ref => insertText(ta, `[[${ref}]]`, { s, e: en })); }
       if (kind === 'image') return $('#ed-image').click();
       if (kind === 'file') return $('#ed-csv').click();
+      if (kind.startsWith('uc-')) return usecaseTool(ta, kind, (text, at) => insertText(ta, text, at));
       return applyTool(ta, kind);
     }
     const vm = e.target.closest('[data-view-mode]');
