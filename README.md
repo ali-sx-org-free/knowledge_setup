@@ -11,6 +11,7 @@
 | 消費型 API | `POST /api/v1/ask` 返回結構化知識卡 + 自然語言答案（經 **OpenRouter** 組織，未配置時用規則模板）；另有知識卡、圖譜、術語解析、取值 Action 等 |
 | 文檔庫 | 後台 **文檔庫** 與 `/api/v1/docs`：人和智能體按模板寫 Markdown 文檔，存放在知識倉庫的 `docs/`；草稿、審閱、發布與版本歷史；發布後登記為制度客體，可綁定主體、作斷言證據，修訂時讓依賴它的知識降級重驗；文件夾、標籤、智能視圖、台賬、體檢與段級搜索。第二期加入導入 Word/PDF、AI 起草、從知識生成手冊、從文檔提取斷言、問答引用文檔、四眼審閱、全局搜索和 Markdown 壓縮包導出。CSV 可以作為附件上傳（後台或 `/api/v1/files`），在文檔裡用 `[[FILE-0001]]` 引用，隨文檔一起發布。見下方「[文檔庫](#文檔庫)」 |
 | 主體管理 | 後台 **知識庫 › 主體** 是一個工作台：導航欄平鋪領域、層級、狀態、類型、負責人、標籤，點一下篩選，數量聯動；批量整理（負責人、標籤、出錯代價、有效期）提交前看計畫、可撤銷；確認為 L0 時可按種類（斷言、綁定、關係）全選、只選、反選，Shift 連續勾選；矩陣、我的視圖、批量導入與查重、命令面板 `⌘K` / `Ctrl+K` 和全後台快捷鍵（按 `?` 查看）。斷言、客體、關係、重驗隊列用同一套工作台。設計見 [docs/design/subject-management.md](docs/design/subject-management.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 N 節 |
+| 知識圖譜 | 後台 **圖譜 › 知識圖譜**：全景按領域分區，名稱不重疊，關係名稱只在懸停或選中時出現；點選打開浮動卡片，雙擊以此為中心，改成左右分欄、`+N` 逐層展開；縮小到 50% 以下看領域鳥瞰；左欄按領域、類型、關係、層級篩選，帶數量；狀態寫進網址。主體頁的一跳鄰域用同樣的分欄。設計見 [docs/design/graph-canvas.md](docs/design/graph-canvas.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 V 節 |
 
 ## 一鍵安裝（不需要 clone）
 
@@ -307,7 +308,7 @@ npm run seed    # 命令列載入示例資料
 npm run ssh-key # 顯示 SSH 部署金鑰的公鑰（沒有時產生）
 ```
 
-技術選型：Node.js + Express 5 + `yaml`，後台為無建置步驟的原生 JS（ES modules），圖譜為自寫的力導向 SVG，無 CDN 依賴。
+技術選型：Node.js + Express 5 + `yaml`，後台為無建置步驟的原生 JS（ES modules），圖譜為自寫的 SVG 畫布（按領域分區、分欄聚焦、領域鳥瞰，設計見 [docs/design/graph-canvas.md](docs/design/graph-canvas.md)），無 CDN 依賴。
 
 ## MVP 不做（與設計文件一致）
 
