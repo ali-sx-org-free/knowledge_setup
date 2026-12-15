@@ -4,7 +4,8 @@ import {
   $, $$, esc, structuredValueText, icon, shell, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del,
   setUnauthorizedHandler, level, pill, vpill, tag, idLink, fmtTime, ago, pct, panel, table, formData, field, input, select, textarea, markdown, LEVEL_TEXT
 } from './core.js';
-import { renderGraph, legend } from './graph.js';
+import { renderNeighborhood } from './graph.js';
+import { registerGraphPage } from './graph-page.js';
 import { groupHistory } from './history.js';
 import { compareDdlCommentsFirst } from './assertion-order.js';
 import { evidenceSourceHtml, evidenceSourceInfo } from './evidence.js';
@@ -42,7 +43,7 @@ const NAV = {
       { id: 'doc-tags', name: t('標籤'), icon: 'tag', desc: t('標籤字典：文檔和主體共用；分組、顏色、使用數；重命名與合併會改寫所有用到它的文檔和主體。') }
     ] },
     { id: 'graph', name: t('圖譜'), en: 'GRAPH', icon: 'node', pages: [
-      { id: 'graph', name: t('知識圖譜'), desc: t('拖曳節點、滾輪縮放、拖曳空白處平移；點選節點查看主體。') },
+      { id: 'graph', name: t('知識圖譜'), desc: t('按領域分區；懸停看關係，點選固定，雙擊以此為中心。縮小到 50% 以下看領域鳥瞰。') },
       { id: 'levels', name: t('層級分佈'), icon: 'chart', desc: t('有效性層級的分佈與遷移規則：只有校驗或確認能升到 L0，任何異常先降回 L1。') }
     ] },
     { id: 'governance', name: t('治理'), en: 'GOVERNANCE', icon: 'shield', pages: [
@@ -425,7 +426,7 @@ PAGES.subject = async ({ param }) => {
       </div><div class="stack">
         ${panel(t('主體資訊'), `<div class="panel-body">${info}</div>`)}
         ${panel(t('可用 Action'), `<div class="panel-body stack-sm">${actionLibrary(card.actions) || `<p class="muted">${t('綁定的客體沒有配置 Action。')}</p>`}${card.dynamicValueNote ? `<p class="notice">${esc(card.dynamicValueNote)}</p>` : ''}</div>`)}
-        <div id="sec-graph" class="sec-anchor">${panel(t('一跳鄰域'), `<div id="mini-graph" class="graph-canvas"></div>`)}</div>
+        <div id="sec-graph" class="sec-anchor">${panel(t('一跳鄰域'), `<div id="mini-graph"></div>`)}</div>
         <div id="sec-history" class="sec-anchor">${panel(t('版本歷史'), historyHtml(history))}</div>
       </div></div>`;
     const paging = { page: 1, size: 10, sizes: [10, 20, 50] };
@@ -448,7 +449,7 @@ PAGES.subject = async ({ param }) => {
     };
     $('#e1-fold').onclick = e => { if (e.target.closest('#show-e1')) { assertionLevel = 'all'; $('#assertion-level').value = 'all'; paging.page = 1; renderAssertions(); } };
     renderAssertions();
-    renderGraph($('#mini-graph'), graph, { focus: s.id, height: 300, onSelect: n => { if (n.id !== s.id) location.hash = `subject/${n.id}`; } });
+    renderNeighborhood($('#mini-graph'), graph, { focus: s.id, onSelect: id => { if (id !== s.id) location.hash = `subject/${id}`; } });
     const closeMenus = () => $$('#page-actions details[open]').forEach(d => d.removeAttribute('open'));
     const edit = () => { closeMenus(); subjectDialog({ ...s }); };
     const actions = {
@@ -629,38 +630,7 @@ PAGES.object = async ({ param: id }) => {
   };
 };
 
-PAGES.graph = async ({ param }) => {
-  const sc = schema;
-  const opts = await subjectOptions();
-  const focus = param || '';
-  // 「在圖譜中顯示這些主體」：主體工作台把選中的主體放在 sessionStorage，這裡只畫它們和它們之間的關係
-  let selection = null;
-  if (/[?&]selection=1/.test(location.hash)) { try { selection = new Set(JSON.parse(sessionStorage.getItem('graph.ids') || '[]')); } catch { selection = null; } }
-  content().innerHTML = `${opts}${selection ? `<p class="notice" id="g-selection" style="margin-bottom:12px">${esc(t('只顯示從主體工作台選中的 {n} 個主體和它們之間的關係。', { n: selection.size }))} <a href="#graph">${t('顯示全圖')}</a></p>` : ''}<section class="panel"><div class="toolbar"><label class="grow">${t('聚焦主體')} <input id="g-focus" list="subject-options" placeholder="${esc(t('留空顯示全圖'))}" value="${esc(focus ? `${focus}` : '')}"></label><label>${t('深度')} ${select('depth', [1, 2, 3], 2, 'id="g-depth"')}</label><label>${t('領域')} ${select('domain', [['', t('全部')], ...sc.domains.map(d => [d.code, domainName(d)])], '', 'id="g-domain"')}</label><label>${t('關係')} ${select('rel', [['', t('全部')], ...Object.keys(sc.relationTypes).map(k => [k, tv(k, 'rel')])], '', 'id="g-rel"')}</label><label class="check"><input type="checkbox" id="g-alias" checked> ${t('nav|別名')}</label><label class="check"><input type="checkbox" id="g-e1"> ${t('含 E1')}</label><button class="button" id="g-reset">${t('重置視圖')}</button></div>
-    <div class="graph-wrap" style="border-top:1px solid var(--line)"><div id="graph" class="graph-canvas"></div><aside class="panel-body side-panel" id="g-side"><h3>${t('主體詳情')}</h3><p class="muted" style="font-size:12px">${t('點選圖中節點查看。')}</p></aside></div>${legend()}</section>`;
-  let view;
-  const draw = async () => {
-    const f = parseId($('#g-focus').value);
-    if (f && selection) { selection = null; $('#g-selection')?.remove(); }
-    const data = await get('/api/v1/graph?' + qs({ focus: f, depth: $('#g-depth').value, domain: $('#g-domain').value, relationTypes: $('#g-rel').value, aliases: $('#g-alias').checked ? '1' : '0', e1: $('#g-e1').checked ? '1' : '' }));
-    if (selection) {
-      data.nodes = data.nodes.filter(n => selection.has(n.id));
-      data.edges = data.edges.filter(e => selection.has(e.from) && selection.has(e.to));
-    }
-    const height = window.innerWidth < 700 ? 420 : Math.max(480, Math.min(720, window.innerHeight - 260));
-    view = renderGraph($('#graph'), data, { focus: f, height, onSelect: showNode });
-  };
-  async function showNode(n) {
-    const card = await get(`/api/v1/subjects/${n.id}`);
-    const s = card.subject;
-    $('#g-side').innerHTML = `<h3>${esc(s.name)}</h3><div class="chip-row">${tag(s.id)} ${vpill(s.type)} ${s.level ? level(s.level) : ''}</div><p style="font-size:12px;margin:8px 0">${esc(s.definition || card.alias?.guidance || '')}</p>${card.assertions ? `<dl class="kv"><dt>${t('nav|斷言')}</dt><dd>${card.assertions.length}（L0 ${card.assertions.filter(a => a.level === 'L0').length}）</dd><dt>${t('nav|綁定')}</dt><dd>${card.bindings.length}</dd><dt>${t('nav|關係')}</dt><dd>${card.relations.outgoing.length + card.relations.incoming.length}</dd></dl>` : ''}<div class="actions" style="margin-top:10px"><a class="button" href="#subject/${esc(s.id)}">${t('打開主體')}</a><button class="button" id="g-focus-btn">${t('以此為中心')}</button></div>`;
-    $('#g-focus-btn').onclick = () => { $('#g-focus').value = `${s.id} ${s.name}`; draw(); };
-  }
-  ['#g-depth', '#g-domain', '#g-rel', '#g-alias', '#g-e1'].forEach(s => ($(s).onchange = draw));
-  $('#g-focus').onchange = draw;
-  $('#g-reset').onclick = () => view?.reset();
-  await draw();
-};
+registerGraphPage(PAGES, { schema: () => schema });
 
 PAGES.levels = async () => {
   const [h, fc] = await Promise.all([get('/api/v1/metrics'), get('/api/v1/subjects/facets?view=all&pivot=domain')]);
