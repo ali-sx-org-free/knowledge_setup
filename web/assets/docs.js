@@ -6,7 +6,7 @@ import { t, tk, tv, td, locale } from './i18n.js';
 import { renderMarkdown, parseSections } from './markdown.js';
 import { savedViews, saveViews } from './workspace.js';
 import { setPageKeys } from './keys.js';
-import { isUsecaseTpl, usecaseArticleHtml, trustPanel, pathSubjectsPanel, bindUsecaseArticle, traceCardDialog, settleHtml, settleKeys, loadSettle, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
+import { isUsecaseTpl, usecaseArticleHtml, trustPanel, pathSubjectsPanel, hierarchyPanel, usecaseNotes, bindUsecaseArticle, traceCardDialog, settleHtml, settleKeys, loadSettle, nestingPublishHtml, withUsecasesPicked, usecaseListBrief, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
 import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, filePreviewHtml, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
 
 let ctx = null;
@@ -33,7 +33,7 @@ const isEmpty = v => v === null || v === undefined || v === '' || (Array.isArray
 const day = iso => (iso ? String(iso).slice(0, 10) : '—');
 
 // ------------------------------------------------------------------ 代碼 → 文字（取用時經 t()）
-const VIEWS = [['mine', tk('我的草稿')], ['review', tk('待我審閱')], ['recent', tk('最近更新')], ['review-soon', tk('即將複審')], ['review-overdue', tk('逾期複審')], ['broken-refs', tk('引用了失效知識')], ['unlinked', tk('未關聯')], ['unregistered', tk('待登記')], ['obsolete', tk('已廢止')], ['files-pending', tk('附件待發布')], ['files-unreferenced', tk('未被引用的附件')], ['usecases', tk('用例')], ['untraced', tk('未追蹤的用例')]];
+const VIEWS = [['mine', tk('我的草稿')], ['review', tk('待我審閱')], ['recent', tk('最近更新')], ['review-soon', tk('即將複審')], ['review-overdue', tk('逾期複審')], ['broken-refs', tk('引用了失效知識')], ['unlinked', tk('未關聯')], ['unregistered', tk('待登記')], ['obsolete', tk('已廢止')], ['files-pending', tk('附件待發布')], ['files-unreferenced', tk('未被引用的附件')], ['usecases', tk('用例')], ['untraced', tk('未追蹤的用例')], ['includes-changed', tk('子用例已變更')], ['orphan-subflows', tk('沒有被包含的子流程')]];
 const DRAFT_VIEWS = ['mine', 'review', 'unregistered', 'files-pending', 'files-unreferenced'];
 const FILE_VIEWS = ['files-pending', 'files-unreferenced'];
 const HOT_VIEWS = ['review', 'review-overdue', 'broken-refs'];
@@ -503,7 +503,7 @@ async function pageLibrary() {
     const rows = items.map(d => {
       const subj = d.subjects?.length ? `${esc(nameOf(d.subjects[0]) || d.subjects[0])}${d.subjects.length > 1 ? esc(t(' 等 {n} 個', { n: d.subjects.length })) : ''}` : '<span class="muted">—</span>';
       const match = d.match ? `<a class="doc-match" href="${hrefOfDoc(d.id, d.match.anchor)}"><b>§ ${esc(d.match.heading || t('前言'))}</b> ${highlight(d.match.snippet, terms)}</a>` : '';
-      return `<tr data-id="${esc(d.id)}" class="${st.sel === d.id ? 'selected' : ''}" draggable="${pick && me().kind === 'human'}">${pick ? `<td class="check-cell"><input type="checkbox" data-pick="${esc(d.id)}" ${selected.has(d.id) ? 'checked' : ''} aria-label="${esc(t('選擇 {id}', { id: d.id }))}"></td>` : ''}<td class="wrap doc-cell"><a href="#doc/${esc(d.id)}" class="doc-title" draggable="false"><span class="file-badge md">MD</span> ${esc(d.title)}</a><span class="cell-sub">${esc(d.id)} · ${esc(d.templateInfo?.label || tplLabel(d.template))}${!d.version && d.createdBy ? ` · ${esc(who(d.createdBy))}` : ''}${st.folder !== d.folder ? ` · ${esc(d.folder)}` : ''}</span>${match}</td><td>${statusBadges(d)}</td><td class="wrap-sm">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</td><td class="wrap-sm">${subj}</td><td>${esc(d.owner || '—')}</td><td title="${esc(fmtTime(d.updatedAt))}">${ago(d.updatedAt)}</td></tr>`;
+      return `<tr data-id="${esc(d.id)}" class="${st.sel === d.id ? 'selected' : ''}" draggable="${pick && me().kind === 'human'}">${pick ? `<td class="check-cell"><input type="checkbox" data-pick="${esc(d.id)}" ${selected.has(d.id) ? 'checked' : ''} aria-label="${esc(t('選擇 {id}', { id: d.id }))}"></td>` : ''}<td class="wrap doc-cell"><a href="#doc/${esc(d.id)}" class="doc-title" draggable="false"><span class="file-badge md">MD</span> ${esc(d.title)}</a><span class="cell-sub">${esc(d.id)} · ${esc(d.templateInfo?.label || tplLabel(d.template))}${!d.version && d.createdBy ? ` · ${esc(who(d.createdBy))}` : ''}${st.folder !== d.folder ? ` · ${esc(d.folder)}` : ''}${usecaseListBrief(d.usecase)}</span>${match}</td><td>${statusBadges(d)}</td><td class="wrap-sm">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</td><td class="wrap-sm">${subj}</td><td>${esc(d.owner || '—')}</td><td title="${esc(fmtTime(d.updatedAt))}">${ago(d.updatedAt)}</td></tr>`;
     });
     for (const f of files) rows.push(fileListRow(f, { sel: st.sel, folder: st.folder }));
     const empty = st.q ? t('沒有找到相符的文檔。試試更短的詞，或勾選「全部（含已廢止）」。') : st.view ? t('這個視圖目前沒有文檔') : st.kind === 'files' ? t('這裡還沒有附件：點「上傳附件」，或把 CSV 拖到這裡') : t('這裡還沒有文檔');
@@ -899,7 +899,7 @@ function diffHtml(x, tpl) {
     ${x.hunks.length ? x.hunks.map(h => `<div class="diff"><div class="dl hunk">${esc(h.header)}</div>${h.lines.map(l => `<div class="dl${l.op === '+' ? ' add' : l.op === '-' ? ' del' : ''}"><span class="ln">${l.a ?? ''}</span><span class="ln">${l.b ?? ''}</span><span class="op">${esc(l.op)}</span>${esc(l.text) || ' '}</div>`).join('')}</div>`).join('') : `<p class="muted">${t('正文沒有變化')}</p>`}`;
 }
 
-function historyDialog(d, history, { diff } = {}) {
+function historyDialog(d, history, { diff, from = null } = {}) {
   const tpl = tplOf(d.template);
   const opts = [...(d.draft && canWrite() ? [['draft', t('修訂草稿')]] : []), ...history.versions.map(v => [String(v.version), `v${v.version}`])];
   const canDiff = canWrite() && opts.length > 1;
@@ -907,7 +907,7 @@ function historyDialog(d, history, { diff } = {}) {
   const to0 = diff ? String(diff) : d.draft && canWrite() ? 'draft' : cur;
   // 版本號不一定連續（接管時從 v3 起算），上一版按歷史列表找
   const prevOf = v => { const i = history.versions.findIndex(x => String(x.version) === String(v)); return i >= 0 && history.versions[i + 1] ? String(history.versions[i + 1].version) : null; };
-  const from0 = to0 === 'draft' ? cur : prevOf(to0);
+  const from0 = from ? String(from) : to0 === 'draft' ? cur : prevOf(to0);
   modal(t('歷史與差異 · {id}', { id: d.id }), `<div id="hist-root">${canDiff ? `<div class="inline-form diff-pick">${field(t('從'), select('from', opts, from0 && opts.some(o => o[0] === from0) ? from0 : to0))}${field(t('到'), select('to', opts, to0))}<button type="button" class="button" id="diff-go">${t('比較')}</button></div><div id="diff-out" class="diff-out"></div>` : ''}<h3 class="dialog-h">${t('時間線')}</h3>${timelineHtml(d, history)}${history.events.length >= 100 ? `<p class="muted">${t('只顯示最近 100 個提交；更早的請在 Git 中查看。')}</p>` : ''}</div>`);
   const show = async () => {
     const out = $('#diff-out');
@@ -932,7 +932,10 @@ function historyDialog(d, history, { diff } = {}) {
 
 async function publishDialog(d, { confirmGitEdit = false } = {}) {
   const usecase = isUsecaseTpl(tplOf(d.template)) && !confirmGitEdit;
-  const [draft, impact, settle] = await Promise.all([confirmGitEdit || !d.draft ? null : get(`/api/v1/docs/${enc(d.id)}?draft=1`), get(`/api/v1/docs/${enc(d.id)}/impact`), usecase ? loadSettle(d.id) : []]);
+  // 用例：預演一次發布，拿到「包含本用例的用例」發布後會怎樣；體檢不通過時預演失敗，不顯示這一段
+  const dryOf = major => post(`/api/v1/docs/${enc(d.id)}/publish`, { dryRun: true, major }).then(r => r.data).catch(() => null);
+  const [draft, impact, settle, dry0] = await Promise.all([confirmGitEdit || !d.draft ? null : get(`/api/v1/docs/${enc(d.id)}?draft=1`), get(`/api/v1/docs/${enc(d.id)}/impact`), usecase ? loadSettle(d.id) : [], usecase ? dryOf(false) : null]);
+  const ucDoc = draft || d;
   const problems = draft?.problems || (d.side === 'draft' ? d.problems || [] : []);
   const errors = problems.filter(x => x.level === 'error');
   const first = !d.version;
@@ -961,6 +964,7 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
     ${impactHtml}
     ${bindHtml}
     ${settleHtml(settle)}
+    ${usecase ? nestingPublishHtml(ucDoc, dry0) : ''}
     <p class="notice warn" id="pub-summary"></p>
     ${d.draft?.status === '待審' && isReviewer(d) && !confirmGitEdit ? `<div class="dialog-inline-actions"><button type="button" class="button" id="pub-reject">${t('退回修改')}</button></div>` : ''}</div>`, {
     label: t('發布 v{v}', { v: next }),
@@ -969,11 +973,12 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
       const body = { major: $('[name=major]:checked', c)?.value === '1', note: $('[name=note]', c).value, affect: $$('[name=affect]:checked', c).map(x => x.value), bindSubjects: $$('[name=bind]:checked', c).map(x => x.value) };
       if (confirmGitEdit) body.confirmGitEdit = true;
       if (usecase) body.settle = settleKeys(c);
+      if (usecase && withUsecasesPicked(c).length) body.withUsecases = withUsecasesPicked(c);
       const r = await post(`/api/v1/docs/${enc(d.id)}/publish`, body);
       const x = r.data;
       cache.docList = null;
       const att = (x.attachments || []).filter(a => a.action !== 'link');
-      toast([x.first ? t('已發布 {id} v{v}；客體 {obj}', { id: x.id, v: x.version, obj: x.objectId }) : t('已發布 {id} v{v}：{l0} 條 L0 降為 L1，{n} 條排入重驗', { id: x.id, v: x.version, l0: x.demoted, n: x.queued }), att.length ? t('一併發布 {n} 個附件', { n: att.length }) : '', x.settled?.length ? t('沉澱 {n} 條知識', { n: x.settled.length }) : ''].filter(Boolean).join(t('；')), 6000);
+      toast([x.first ? t('已發布 {id} v{v}；客體 {obj}', { id: x.id, v: x.version, obj: x.objectId }) : t('已發布 {id} v{v}：{l0} 條 L0 降為 L1，{n} 條排入重驗', { id: x.id, v: x.version, l0: x.demoted, n: x.queued }), att.length ? t('一併發布 {n} 個附件', { n: att.length }) : '', x.withUsecases?.length ? t('一併發布子用例 {list}', { list: x.withUsecases.map(u => `${u.id} v${u.version}`).join(t('、')) }) : '', x.includedBy?.some(u => u.after === 'changed') ? t('{n} 個包含本用例的用例待複核', { n: x.includedBy.filter(u => u.after === 'changed').length }) : '', x.settled?.length ? t('沉澱 {n} 條知識', { n: x.settled.length }) : ''].filter(Boolean).join(t('；')), 6000);
       go(`doc/${x.id}`);
     }
   });
@@ -988,12 +993,24 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
       first ? t('發布後：v{v} 成為第一個已發布版本。', { v: next }) : t('發布後：v{v} 成為當前版本（{kind}）。', { v: next, kind: major ? t('重大修訂') : t('小修') }),
       picked.length ? t('{l0} 條 L0 降為 L1，{n} 條排入重驗（原因：客體已變化）。', { l0, n: picked.length }) : t('依賴它的知識不變。'),
       binds ? t('新建 {n} 個綁定。', { n: binds }) : '',
+      usecase && withUsecasesPicked(c).length ? t('一併發布 {n} 個子用例。', { n: withUsecasesPicked(c).length }) : '',
       settleKeys(c).length ? t('沉澱 {n} 條知識（L1）。', { n: settleKeys(c).length }) : '',
       t('一次 Git 提交。')
     ].filter(Boolean).join(' ');
   };
   c.addEventListener('change', e => {
     if (e.target.name === 'major') $$('[name=affect]', c).forEach(x => (x.checked = e.target.value === '1' && x.dataset.suggested !== '0'));
+    // 重大修訂和小修對「包含本用例的用例」的影響不同：重新預演，保留已勾選的一併發布
+    if (e.target.name === 'major' && usecase && $('#pub-nesting', c)) {
+      const keep = withUsecasesPicked(c);
+      dryOf(e.target.value === '1').then(dry => {
+        const box = $('#pub-nesting', c);
+        if (!dry || !box) return;
+        box.outerHTML = nestingPublishHtml(ucDoc, dry);
+        $$('[name=with-uc]', c).forEach(x => (x.checked = keep.includes(x.value)));
+        update();
+      });
+    }
     update();
   });
   c.addEventListener('click', e => {
@@ -1101,6 +1118,7 @@ async function obsoleteDialog(d) {
   const others = impact.items.length - bindings;
   const candidates = [...cache.docList.values()].filter(x => x.id !== d.id && x.status === '已發布');
   modal(t('廢止 {id}', { id: d.id }), `<p class="notice warn">${esc(t('廢止後文檔仍可閱讀，但不能再修訂。它的客體 {obj} 下線：{b} 個綁定轉為 E1，{n} 條以它為證據的知識降為 L1 並排入重驗。', { obj: d.objectId || '—', b: bindings, n: others }))}</p>
+    ${d.usecase?.includedBy?.length ? `<p class="notice warn">${esc(t('有 {n} 個用例包含本用例：{list}。廢止後它們的包含步驟失效（體檢報錯），要逐個修訂；填了替代文檔時，體檢會提示換成替代者。', { n: d.usecase.includedBy.length, list: d.usecase.includedBy.map(x => `${x.id}《${x.title || ''}》`).join(t('、')) }))}</p>` : ''}
     ${field(t('廢止原因'), textarea('reason', '', 'required'))}
     ${field(t('替代文檔（選填）'), select('replacedBy', [['', '—'], ...candidates.map(x => [x.id, `${x.id} ${x.title}`])], '', 'id="obs-replace"'))}
     <label class="check" id="obs-migrate-row" hidden><input type="checkbox" name="migrate" checked> ${esc(t('把依據遷移到替代文檔：為 {b} 個綁定了本文檔的主體綁定替代文檔的客體（L1，等待確認或校驗）', { b: bindings }))}</label>`, {
@@ -1223,6 +1241,7 @@ async function pageDoc({ param }) {
     const can = canPublish(d);
     notes.push(`<div class="notice${errors ? ' warn' : ''}">${esc(d.status === '待審' ? t('草稿待審閱，從未發布。') : t('草稿，從未發布。'))} ${esc(t('體檢：{e} 個錯誤、{w} 個提醒。', { e: errors, w: problems.length - errors }))}${d.status === '草稿' && !can ? ` <button type="button" class="text-btn" data-act="submit">${t('提交審閱')}</button>` : ''}${can ? ` <button type="button" class="text-btn" data-act="publish">${t('發布')}</button>` : ''}${problems.length ? `<ul class="lint-list compact">${problems.slice(0, 6).map(x => problemLi(x)).join('')}</ul>` : ''}</div>`);
   }
+  if (usecase && !historical && !obsolete && !draftMode) notes.push(usecaseNotes(d, { canEdit: canWrite() }));
   if (history.editedInGit && published && !historical && isReviewer(d) && !obsolete) notes.push(`<div class="notice warn">${t('已發布的檔案在 Git 中被直接修改過，還沒有確認為新版本。')} <button type="button" class="text-btn" data-act="confirm-git">${t('確認為新版本')}</button></div>`);
 
   // ---- 正文
@@ -1235,7 +1254,7 @@ async function pageDoc({ param }) {
   content().innerHTML = `<div id="doc-root"><div class="doc-notes">${notes.join('')}</div><div class="doc-page">
     <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
-      ${usecase ? trustPanel(d) + pathSubjectsPanel(d) : ''}
+      ${usecase ? trustPanel(d) + hierarchyPanel(d) + pathSubjectsPanel(d) : ''}
       ${panel(t('欄位'), `<div class="panel-body"><dl class="kv">${fieldRows}<dt>${t('負責人')}</dt><dd>${esc(d.owner || '—')}</dd>${d.reviewers?.length ? `<dt>${t('審閱人')}</dt><dd>${d.reviewers.map(esc).join(t('、'))}</dd>` : ''}${d.review ? `<dt>${t('下次複審')}</dt><dd>${reviewCell(d)}${canReview ? ` <button type="button" class="text-btn" data-act="review">${t('確認複審')}</button>` : ''}</dd>` : ''}<dt>${t('文件夾')}</dt><dd><a href="#docs?folder=${enc(d.folder)}">${esc(d.folder)}</a></dd><dt>${t('檔案')}</dt><dd class="mono small">${esc(d.git?.file || d.path)}</dd></dl></div>`, `<small class="muted">${esc(t('模板：{name}', { name: tpl?.label || d.template }))}</small>`)}
       ${docFilesPanel(d, { historical })}
       ${panel(t('標籤與關聯'), `<div class="panel-body doc-links"><h3>${t('標籤')}</h3><div class="chip-row">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</div><h3>${t('關聯主體')}</h3><div class="chip-col">${chips(d.subjectInfo)}</div><h3>${t('涉及的客體')}</h3><div class="chip-col">${chips(d.objectInfo)}</div>${d.relatedInfo.length ? `<h3>${t('相關文檔')}</h3><div class="chip-col">${chips(d.relatedInfo)}</div>` : ''}${d.object ? `<h3>${t('本文檔的客體')}</h3><div>${idLink(d.object.id)} <small class="muted">${esc(tv('制度'))} · ${esc(tv(d.object.kind) || '')}${d.object.managed ? ` · ${esc(t('由文檔庫管理'))}` : ''}${d.object.status === '下線' ? ` · ${esc(tv('下線'))}` : ''}</small></div>` : ''}</div>`, canOrganize ? `<button type="button" class="text-btn" data-act="organize">${t('編輯')}</button>` : '')}
@@ -1245,7 +1264,7 @@ async function pageDoc({ param }) {
 
   if (extractable) bindSelectionExtract(d);
   bindFileCards($('#doc-prose'));
-  if (usecase) bindUsecaseArticle($('#doc-root'), d);
+  if (usecase) bindUsecaseArticle($('#doc-root'), d, { reload: () => go(`doc/${d.id}`) });
 
   // 章節錨點：複製鏈接
   for (const h of $$('#doc-prose [data-anchor]')) h.insertAdjacentHTML('beforeend', ` <button type="button" class="anchor-link" data-anchor-copy="${esc(h.dataset.anchor)}" title="${esc(t('複製本節鏈接'))}" aria-label="${esc(t('複製本節鏈接'))}">#</button>`);
@@ -1313,7 +1332,7 @@ async function pageDoc({ param }) {
     modal(t('在 Git 中查看'), `<p class="notice">${t('知識倉庫的遠端不是 GitHub 或 GitLab，或還沒有配置遠端。檔案在倉庫中的路徑：')}</p><div class="copy-row" style="margin-top:10px"><code>${esc(d.git?.file || d.path)}</code><button type="button" class="button" id="copy-path">${t('複製')}</button></div>`);
     $('#copy-path').onclick = () => copy(d.git?.file || d.path);
   });
-  if (p.get('diff')) historyDialog(d, history, { diff: p.get('diff') });
+  if (p.get('diff')) historyDialog(d, history, { diff: p.get('diff'), from: p.get('from') });
   else if (p.get('publish') === '1' && canPublish(d) && d.draft) publishDialog(d).catch(showError);
 }
 
@@ -1670,7 +1689,7 @@ async function pageEdit({ param }) {
       if (kind === 'ref') { const s = ta.selectionStart; const en = ta.selectionEnd; return refDialog(ref => insertText(ta, `[[${ref}]]`, { s, e: en })); }
       if (kind === 'image') return $('#ed-image').click();
       if (kind === 'file') return $('#ed-csv').click();
-      if (kind.startsWith('uc-')) return usecaseTool(ta, kind, (text, at) => insertText(ta, text, at));
+      if (kind.startsWith('uc-')) return usecaseTool(ta, kind, (text, at) => insertText(ta, text, at), { id, save: o => state.save?.(o), state });
       return applyTool(ta, kind);
     }
     const vm = e.target.closest('[data-view-mode]');

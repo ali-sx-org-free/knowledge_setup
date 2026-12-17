@@ -140,7 +140,7 @@ test('示例用例：用例卡（JSON、Markdown、depth）、代碼反查、/re
   const list = (await reader('GET', '/api/v1/usecases?q=預佔')).body;
   assert.equal(list.data.length, 1);
   const id = list.data[0].id;
-  assert.deepEqual(list.data[0].usecase, { steps: 4, branches: 2, untraced: 1, guess: 1, systems: ['S-ORD-0001', 'S-INV-0002', 'S-INV-0001'] });
+  assert.deepEqual(list.data[0].usecase, { steps: 4, branches: 2, untraced: 1, guess: 1, systems: ['S-ORD-0001', 'S-INV-0002', 'S-INV-0001'], includes: 0, changed: 0, includedBy: 0 });
 
   const card = (await reader('GET', `/api/v1/usecases/${id}/trace`)).body.data;
   assert.equal(card.trust.reviewed, true);

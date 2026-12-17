@@ -972,7 +972,7 @@ PAGES.repo = async () => {
     <div class="actions" style="margin-top:14px"><button class="button" type="button" id="git-test">${t('測試連接')}</button><button class="button primary" type="submit">${t('保存並切換')}</button></div></form></div>`)}
     ${sshPanel(ssh)}</div>
     <div class="stack">${panel(t('同步狀態'), `<div class="panel-body"><dl class="kv"><dt>${t('遠端')}</dt><dd>${esc(st.remote || t('未配置'))}</dd><dt>${t('分支')}</dt><dd>${esc(st.branch)}</dd><dt>${t('認證')}</dt><dd>${esc(authText(st.auth) || '—')}</dd><dt>${t('本地目錄')}</dt><dd class="mono">${esc(s.repoDir)}</dd><dt>${t('最近拉取')}</dt><dd>${fmtTime(st.lastPullAt)}</dd><dt>${t('最近推送')}</dt><dd>${fmtTime(st.lastPushAt)}</dd><dt>${t('錯誤')}</dt><dd style="white-space:pre-wrap">${esc(st.lastError || t('無'))}</dd></dl><div class="actions" style="margin-top:12px"><button class="button" id="git-sync">${t('立即同步')}</button></div></div>`)}
-    ${panel(t('示例資料'), `<div class="panel-body"><p style="font-size:12px">${t('載入設計文件中的「可售庫存」示例及庫存域試點主體（約 26 個主體、示意管道與 Action）。走真實流程：先提交為 L1/L2，再經 Action 校驗和負責人確認晉升。系統名、表名、接口名均為示意。')}${locale() === 'zh-TW' ? '' : ` ${t('示例資料的知識內容為繁體中文。')}`}</p><div class="actions" style="margin-top:10px"><button class="button" id="seed">${t('載入示例資料')}</button><button class="button" id="seed-uc" title="${esc(t('一篇已發布的用例（顧客提交訂單）和 3 個示意的代碼倉庫；要先載入示例資料'))}">${t('載入用例示例')}</button></div></div>`)}</div></div>`;
+    ${panel(t('示例資料'), `<div class="panel-body"><p style="font-size:12px">${t('載入設計文件中的「可售庫存」示例及庫存域試點主體（約 26 個主體、示意管道與 Action）。走真實流程：先提交為 L1/L2，再經 Action 校驗和負責人確認晉升。系統名、表名、接口名均為示意。')}${locale() === 'zh-TW' ? '' : ` ${t('示例資料的知識內容為繁體中文。')}`}</p><div class="actions" style="margin-top:10px"><button class="button" id="seed">${t('載入示例資料')}</button><button class="button" id="seed-uc" title="${esc(t('一篇已發布的用例（顧客提交訂單）和 3 個示意的代碼倉庫；要先載入示例資料'))}">${t('載入用例示例')}</button><button class="button" id="seed-uc-nest" title="${esc(t('子用例《為訂單選倉並預佔庫存》和包含它的《客服代客下單》；沒有用例示例時先載入它'))}">${t('載入用例嵌套示例')}</button></div></div>`)}</div></div>`;
   const form = $('#git-form');
   if (repoDraft) {
     for (const [k, v] of Object.entries(repoDraft)) if (form[k]) form[k].type === 'checkbox' ? (form[k].checked = v) : (form[k].value = v);
@@ -1012,6 +1012,16 @@ PAGES.repo = async () => {
       const { data } = await post('/admin/api/seed/usecases');
       toast(data.created ? t('已載入用例示例 {id}', { id: data.id }) : t('用例示例已存在（{id}）', { id: data.id }));
       location.hash = `doc/${data.id}`;
+    } catch (e) { showError(e); }
+    finally { button.disabled = false; }
+  };
+  $('#seed-uc-nest').onclick = async () => {
+    const button = $('#seed-uc-nest');
+    button.disabled = true;
+    try {
+      const { data } = await post('/admin/api/seed/usecases/nesting');
+      toast(data.created ? t('已載入用例嵌套示例：{parent} 包含子用例 {child}', { parent: data.parent, child: data.child }) : t('用例嵌套示例已存在（{parent}）', { parent: data.parent }), 6000);
+      location.hash = `doc/${data.parent}`;
     } catch (e) { showError(e); }
     finally { button.disabled = false; }
   };

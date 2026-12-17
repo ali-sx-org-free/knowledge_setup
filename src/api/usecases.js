@@ -1,4 +1,4 @@
-// 用例與代碼反查 API（docs/design/code-knowledge-usecases.md §14），掛在 /api/v1 下。
+// 用例與代碼反查 API（docs/design/code-knowledge-usecases.md §14、docs/design/usecase-nesting.md §10），掛在 /api/v1 下。
 // 用例是文檔庫的文檔：讀寫權限沿用文檔庫（讀已發布：consumer；讀草稿、寫：contributor；發布按模板判定）。
 import { HttpError } from './auth.js';
 import { docMessages } from '../store/docs.js';
@@ -7,7 +7,7 @@ import { parseSections } from '../../web/assets/markdown.js';
 import { isUsecaseTemplate } from '../store/doc-templates.js';
 import {
   parseUsecase, pathStats, normalizePathInput, bodyWithPath, pathJson, traceCard, traceMarkdown, lookupCode, codeRepos, codeUrl,
-  settleCandidates, resolvedPaths, usecaseIndex, findCodeObject, isUsecaseDoc, subjectsOfPath
+  settleCandidates, resolvedPaths, usecaseIndex, findCodeObject, isUsecaseDoc, subjectsOfPath, includeCheck, includeTree
 } from '../services/usecase.js';
 import { tr, currentLocale } from '../i18n/index.js';
 
@@ -61,12 +61,14 @@ export function usecaseRoutes(r, ctx, { consumer, contributor }) {
     const tplId = usecaseTemplateId();
     if (!tplId) return res.json({ data: [], total: 0, next: null });
     const q = { ...req.query, template: tplId, drafts: L().canSeeDrafts(req.principal) ? '1' : '' };
-    const state = String(req.query.state || '');
-    if (state === 'untraced') q.view = 'untraced';
+    let state = String(req.query.state || '');
+    // 嵌套的狀態篩選：子用例已變更、沒有被包含的子流程（同名的智能視圖）
+    const VIEW_OF = { untraced: 'untraced', 'includes-changed': 'includes-changed', 子用例已變更: 'includes-changed', 子用例已变更: 'includes-changed', 'orphan-subflows': 'orphan-subflows', 沒有被包含的子流程: 'orphan-subflows', 没有被包含的子流程: 'orphan-subflows' };
+    if (VIEW_OF[state]) { q.view = VIEW_OF[state]; state = 'view'; }
     const out = L().list(q, req.principal);
     let items = out.items;
     if (['草稿', '待審', '已發布'].includes(state)) items = items.filter(x => x.status === state || x.draftStatus === state);
-    res.json({ data: items, total: state && state !== 'untraced' ? items.length : out.total, next: out.next });
+    res.json({ data: items, total: state && state !== 'view' ? items.length : out.total, next: out.next });
   });
 
   r.post('/usecases', contributor, async (req, res) => {
@@ -102,10 +104,13 @@ export function usecaseRoutes(r, ctx, { consumer, contributor }) {
     const draft = req.query.draft === '1';
     if (draft) needDrafts(req);
     const depth = ['summary', 'path', 'full'].includes(req.query.depth) ? req.query.depth : 'full';
-    const card = traceCard(L(), doc, { depth, side: draft ? 'draft' : 'pub' });
+    const expand = ['0', '1', 'all'].includes(String(req.query.expand || '0')) ? String(req.query.expand || '0') : null;
+    if (expand === null) throw new HttpError(400, tr('{field} 必須為 {values}', { field: 'expand', values: '0 / 1 / all' }), 'invalid_input');
+    const card = traceCard(L(), doc, { depth, side: draft ? 'draft' : 'pub', expand });
     if (req.query.format === 'md') return res.type('text/markdown; charset=utf-8').send(traceMarkdown(card));
     const repos = codeRepos(S());
-    if (card.paths) for (const p of card.paths) for (const s of p.steps) for (const c of s.code) c.url ||= codeUrl(S(), c.locator, repos);
+    const links = paths => { for (const p of paths || []) for (const s of p.steps) { for (const c of s.code) c.url ||= codeUrl(S(), c.locator, repos); if (s.expanded?.paths) links(s.expanded.paths); } };
+    links(card.paths);
     res.json({ data: { ...card, etag: draft ? doc.draft?.etag || null : doc.pub?.etag || null } });
   });
 
@@ -143,13 +148,35 @@ export function usecaseRoutes(r, ctx, { consumer, contributor }) {
       const known = id => S().subjects.has(id);
       const meta = { ...base.meta, id: doc.id, subjects: [...new Set([...(base.meta.subjects || []), ...subjects.filter(known)])], fields: { ...(base.meta.fields || {}), systems: systems.filter(id => S().subjects.get(id)?.type === '系統') } };
       const problems = lintDoc(lib, { id: doc.id, meta, body: markdown, folder }, { phase: 'submit' });
-      return res.json({ data: { dryRun: true, id: doc.id, etag: base.etag, markdown, stats, changedSections: changes, paths: resolvedPaths(lib, parsed) }, problems });
+      return res.json({ data: { dryRun: true, id: doc.id, etag: base.etag, markdown, stats, changedSections: changes, paths: resolvedPaths(lib, parsed, { records: doc.pub?.meta.includes || null, drafts: true }), nesting: includeCheck(lib, doc.id, parsed) }, problems });
     }
     const out = await tx(req, docMessages.usecasePath, t => {
       const r0 = lib.saveDraft(t, doc.id, { etag: doc.draft ? doc.draft.etag : doc.pub.etag, body: markdown }, req.principal);
-      return { ...r0, stats, changedSections: changes };
+      // 片段複用：包含了幾個已有用例、它們覆蓋了多少步（和代碼引用的複用率一起看是否越積越快）
+      return { ...r0, stats, changedSections: changes, reuse: { includes: stats.includes, usecases: stats.usecases, coveredSteps: stats.coveredSteps, codeReuseRate: stats.reuseRate } };
     });
     json(res, out);
+  });
+
+  // ------------------------------------------------------------ 嵌套：包含樹、確認仍適用、抽出為子用例
+  r.get('/usecases/:id/includes', consumer, (req, res) => {
+    const doc = usecaseDoc(req.params.id);
+    const direction = ['down', 'up', 'both'].includes(req.query.direction) ? req.query.direction : 'both';
+    res.json({ data: includeTree(L(), doc.id, { direction, depth: req.query.depth, drafts: L().canSeeDrafts(req.principal) }) });
+  });
+
+  // 子用例變了，父用例的假設仍然成立：人或智能體（貢獻者）確認，不改版本號
+  r.post('/usecases/:id/includes/confirm', contributor, async (req, res) => {
+    usecaseDoc(req.params.id);
+    const out = await tx(req, docMessages.usecaseConfirm, t => L().confirmIncludes(t, req.params.id, req.body || {}, req.principal));
+    json(res, out);
+  });
+
+  // 選中連續的幾步抽成子用例：一次提交裡新建子用例的草稿，父用例的草稿改為包含它
+  r.post('/usecases/:id/extract', contributor, async (req, res) => {
+    usecaseDoc(req.params.id);
+    const out = await tx(req, docMessages.usecaseExtract, t => L().extractUsecase(t, req.params.id, req.body || {}, req.principal));
+    json(res, out, 201);
   });
 
   // 發布時可以沉澱的知識（不寫入）：發布時把要沉澱的 key 放在 POST /docs/{id}/publish 的 settle
@@ -163,7 +190,8 @@ export function usecaseRoutes(r, ctx, { consumer, contributor }) {
   r.post('/usecases/preview', contributor, (req, res) => {
     const b = req.body || {};
     const parsed = parseUsecase(String(b.body || ''));
-    res.json({ data: { paths: resolvedPaths(L(), parsed), stats: pathStats(L(), parsed, { docId: b.id || null }), constraints: parsed.constraints, unknowns: parsed.unknowns } });
+    const doc = b.id ? L().docs.get(String(b.id)) : null;
+    res.json({ data: { paths: resolvedPaths(L(), parsed, { records: doc?.pub?.meta.includes || null, drafts: true }), stats: pathStats(L(), parsed, { docId: b.id || null }), constraints: parsed.constraints, unknowns: parsed.unknowns, nesting: includeCheck(L(), doc ? doc.id : null, parsed) } });
   });
 
   // ------------------------------------------------------------ 代碼

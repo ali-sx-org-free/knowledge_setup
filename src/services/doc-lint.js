@@ -1,11 +1,11 @@
 // 文檔體檢 D1–D13（設計文件 §9.3；D13 附件見 docs/design/document-attachments.md §6.2）：讓文檔對智能體和檢索系統友好，人也讀得懂。
-// 用例文檔另加 U1–U7（docs/design/code-knowledge-usecases.md §7.3）。
+// 用例文檔另加 U1–U12（docs/design/code-knowledge-usecases.md §7.3、docs/design/usecase-nesting.md §7.4）。
 // 返回 [{ rule, level: error|warning|info, message, section?, line?, field? }]。
 // phase：save 保存時（缺項只提醒）、submit 提交審閱、publish 發布（缺項是錯誤）。錯誤阻止提交和發布；D10 機密阻止保存。
 import { DYNAMIC_RE } from './ask.js';
 import { parseSections, extractRefs, stripComments } from '../../web/assets/markdown.js';
 import { checkFields, headingAliases, localizeTemplate, HINT_RE, isUsecaseTemplate } from '../store/doc-templates.js';
-import { lintUsecase } from './usecase.js';
+import { lintUsecase, parseUsecase, includesOf } from './usecase.js';
 import { tr, tk } from '../i18n/index.js';
 
 export const hasErrors = problems => problems.some(p => p.level === 'error');
@@ -52,9 +52,9 @@ const sectionAt = (sections, line) => {
 /**
  * @param {import('../store/docs.js').DocLibrary} lib
  * @param {{ id?: string, meta: object, body: string, folder?: string }} doc
- * @param {{ phase?: 'save'|'submit'|'publish', fieldProblems?: object[] }} [opts]
+ * @param {{ phase?: 'save'|'submit'|'publish', fieldProblems?: object[], coPublish?: string[] }} [opts] coPublish：發布時一併發布的子用例
  */
-export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', fieldProblems } = {}) {
+export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', fieldProblems, coPublish = [] } = {}) {
   const st = lib.store;
   const problems = [];
   const add = (rule, level, message, extra = {}) => problems.push({ rule, level, message, ...extra });
@@ -92,6 +92,7 @@ export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', field
   if ([...text].length > 50000) add('D3', 'warning', tr('正文超過 50,000 字，建議拆成多篇文檔'));
 
   // D4 模板欄位與章節
+  const includeRefs = new Set();
   if (!tpl) add('D4', 'error', tr('模板 {id} 不存在', { id: meta.template }));
   else {
     const fp = fieldProblems || checkFields(tpl, meta.fields, { store: st, docs: lib.docs, phase }).problems;
@@ -115,14 +116,20 @@ export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', field
     });
     // D12 管理文檔的負責人
     if (tpl.purpose === '管理' && !String(meta.owner || '').trim() && !(meta.ownerIds || []).length) add('D12', strict ? 'error' : 'warning', tr('管理文檔需要負責人（owner）'));
-    // U1–U7 用例的路徑（見 services/usecase.js）
-    if (isUsecaseTemplate(tpl)) for (const p of lintUsecase(lib, { body: text, phase })) problems.push({ ...p, ...(p.line ? { section: sectionAt(sections, p.line) } : {}) });
+    // U1–U12 用例的路徑和包含（見 services/usecase.js）
+    if (isUsecaseTemplate(tpl)) {
+      const parsed = parseUsecase(text);
+      for (const p of lintUsecase(lib, { body: text, parsed, phase, id, meta, coPublish })) problems.push({ ...p, ...(p.line ? { section: sectionAt(sections, p.line) } : {}) });
+      // 包含步驟引用的子用例由 U9 檢查（候選標〈未追蹤〉可以發布），D6 不重複報
+      for (const inc of includesOf(parsed)) includeRefs.add(`${inc.line}:${inc.usecase}`);
+    }
   }
 
   // D6 引用
   const refs = extractRefs(text);
   const seen = new Set();
   for (const r of refs) {
+    if (includeRefs.has(`${r.line}:${r.id}`)) continue;
     const key = `${r.id}#${r.anchor || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);

@@ -9,11 +9,14 @@ import YAML from 'yaml';
 import { RuleError, sourceOf, demoteToL1 } from './validity.js';
 import { OBJECT_CATEGORIES, ID_PREFIX, kindOfId, ASSERTION_TYPES, SCOPE_PUBLISH_DOCS, canDelegatePublish } from './model.js';
 import { normalizeTemplate, checkFields, skeleton, localizeTemplate, HANDBOOK_TEMPLATE, USECASE_TEMPLATE, isUsecaseTemplate } from './doc-templates.js';
-import { parseUsecase, subjectsOfPath, usecaseView, settleCandidates, applySettle, usecasesForSubject } from '../services/usecase.js';
+import {
+  parseUsecase, subjectsOfPath, usecaseView, settleCandidates, applySettle, usecasesForSubject, parsedOf, includesOf, includeRecords, includeState, recordOf,
+  usecaseGraph, parentsOf, contractOf, lastMajorOf, extractPlan, bodyWithPath, normalizePathInput, unmarkIncludes, includeStateText, findCycle
+} from '../services/usecase.js';
 import { lintDoc, hasErrors } from '../services/doc-lint.js';
 import { DocSearch } from '../services/doc-search.js';
 import { parseSections, extractRefs } from '../../web/assets/markdown.js';
-import { tr } from '../i18n/index.js';
+import { tr, currentLocale } from '../i18n/index.js';
 import { renderHandbook } from '../services/doc-generate.js';
 import { FileLibrary } from './files.js';
 
@@ -29,10 +32,10 @@ export const ASSET_MAX = 2 * 1024 * 1024;
 export const ASSET_TOTAL = 20 * 1024 * 1024;
 export const ASSET_TYPES = { 'image/png': ['png'], 'image/jpeg': ['jpg', 'jpeg'], 'image/gif': ['gif'], 'image/webp': ['webp'] };
 export const TAG_COLORS = ['gray', 'blue', 'green', 'amber', 'red', 'purple'];
-export const VIEWS = ['mine', 'review', 'recent', 'review-soon', 'review-overdue', 'broken-refs', 'unlinked', 'unregistered', 'obsolete', 'usecases', 'untraced'];
+export const VIEWS = ['mine', 'review', 'recent', 'review-soon', 'review-overdue', 'broken-refs', 'unlinked', 'unregistered', 'obsolete', 'usecases', 'untraced', 'includes-changed', 'orphan-subflows'];
 const DAY = 86400000;
 
-const META_ORDER = ['id', 'title', 'template', 'status', 'version', 'summary', 'tags', 'owner', 'ownerIds', 'subjects', 'objects', 'related', 'objectId', 'fields', 'review', 'change', 'withFiles',
+const META_ORDER = ['id', 'title', 'template', 'status', 'version', 'lastMajor', 'summary', 'tags', 'owner', 'ownerIds', 'subjects', 'objects', 'related', 'includes', 'objectId', 'fields', 'review', 'change', 'withFiles',
   'generated', 'aiDraft', 'editors', 'folder', 'startVersion', 'baseVersion', 'reviewNote', 'submittedAt', 'submittedBy', 'replacedBy', 'obsoleteReason', 'obsoleteAt', 'obsoleteBy', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'];
 const LIST_KEYS = ['tags', 'ownerIds', 'subjects', 'objects', 'related'];
 
@@ -415,7 +418,7 @@ export class DocLibrary {
       obsoleteReason: pubM?.obsoleteReason || null,
       obsoleteAt: pubM?.obsoleteAt || null,
       generated: pubM?.generated ? { kind: pubM.generated.kind, target: pubM.generated.target } : null,
-      usecase: this.usecaseBrief(e),
+      usecase: this.usecaseBrief(e, doc),
       aiDraft: doc.draft?.meta.aiDraft || null,
       createdAt: m.createdAt || null,
       createdBy: m.createdBy || null,
@@ -425,17 +428,22 @@ export class DocLibrary {
   }
 
   /** 用例的路徑概況（列表用）：主路徑步數、分支數、未追蹤和推測的步數；不是用例時為 null。 */
-  usecaseBrief(entry) {
+  usecaseBrief(entry, doc = null) {
     if (!entry || !isUsecaseTemplate(this.templates.get(entry.meta.template))) return null;
-    const parsed = parseUsecase(entry.body);
+    const parsed = parsedOf(entry);
     const steps = parsed.paths.flatMap(p => p.steps);
     const main = parsed.paths.find(p => p.key === 'main');
-    return { steps: main?.steps.length || 0, branches: parsed.paths.length - (main ? 1 : 0), untraced: steps.filter(x => x.mark === 'untraced').length, guess: steps.filter(x => x.mark === 'guess').length, systems: subjectsOfPath(parsed).systems };
+    const kids = [...new Set(includesOf(parsed).map(x => x.usecase))];
+    const id = doc?.id || entry.meta.id;
+    // 包含：含幾個子用例、其中已變更幾個（只看已發布版本記下的）；被幾個已發布用例包含
+    const changed = doc?.pub && entry === doc.pub ? kids.filter(k => includeState(this, k, recordOf(doc.pub.meta, k)).state === 'changed').length : 0;
+    const parents = id ? new Set((usecaseGraph(this).pubParents.get(id) || []).map(e => e.from)).size : 0;
+    return { steps: main?.steps.length || 0, branches: parsed.paths.length - (main ? 1 : 0), untraced: steps.filter(x => x.mark === 'untraced').length, guess: steps.filter(x => x.mark === 'guess').length, systems: subjectsOfPath(parsed).systems, includes: kids.length, changed, includedBy: parents };
   }
 
-  /** 主體上的「經過它的用例」（知識卡 usecases）。 */
-  usecasesFor(subjectId) {
-    return usecasesForSubject(this, subjectId);
+  /** 主體上的「經過它的用例」（知識卡 usecases）；indirect 時加上經子用例間接經過的。 */
+  usecasesFor(subjectId, { indirect = false } = {}) {
+    return usecasesForSubject(this, subjectId, { indirect });
   }
 
   /** 讀一篇文檔（GET /docs/:id）。 */
@@ -468,7 +476,7 @@ export class DocLibrary {
       files: this.filesOf(e.body, principal ?? null, { versions: e === doc.pub ? m.change?.files : null }),
       ...(e === doc.draft ? { attachments: this.files.planForDoc(doc.id, e.body), withFiles: m.withFiles || null } : { fileUpdates: this.fileUpdatesOf(doc) }),
       impact: { total: impact.length, byLevel: impact.reduce((acc, x) => ({ ...acc, [x.level]: (acc[x.level] || 0) + 1 }), {}) },
-      ...(isUsecaseTemplate(this.templates.get(m.template)) ? { usecase: usecaseView(this, doc, e) } : {})
+      ...(isUsecaseTemplate(this.templates.get(m.template)) ? { usecase: usecaseView(this, doc, e, { drafts: principal === undefined || this.canSeeDrafts(principal) }) } : {})
     };
   }
 
@@ -805,17 +813,23 @@ export class DocLibrary {
     let values = fieldsInput !== undefined ? fieldsInput : meta.fields;
     // 用例：路徑上的主體自動加入關聯；各步的執行系統寫進「經過的系統」欄位（只收已存在的主體，不存在的由體檢 D6 指出）
     let pathSubjects = [];
+    let pathDocs = [];
     if (isUsecaseTemplate(tpl)) {
-      const { subjects, systems } = subjectsOfPath(parseUsecase(body));
+      const { subjects, systems, usecases } = subjectsOfPath(parseUsecase(body));
       const st = this.store;
       pathSubjects = subjects.filter(id => st.subjects.has(id));
+      // 包含的子用例加進 related（只收存在的；不存在、包含自己由體檢 U8、U9 指出）
+      pathDocs = usecases.filter(id => id !== meta.id && this.docs.has(id));
       if (tpl.fields.some(f => f.key === 'systems')) values = { ...(values || {}), systems: systems.filter(id => st.subjects.get(id)?.type === '系統') };
     }
     const fc = checkFields(tpl, values, { store: this.store, docs: this.docs, phase: 'save' });
     meta.fields = fc.fields;
     meta.subjects = uniq([...idList(meta.subjects), ...fc.links.subjects, ...pathSubjects]);
     meta.objects = uniq([...idList(meta.objects), ...fc.links.objects]);
-    meta.related = uniq([...idList(meta.related), ...fc.links.related]);
+    meta.related = uniq([...idList(meta.related), ...fc.links.related, ...pathDocs]);
+    // 草稿不帶 includes、lastMajor：它們只記在已發布版本裡，發布時重寫（usecase-nesting.md §5.3）
+    delete meta.includes;
+    delete meta.lastMajor;
     this.checkLinks(meta);
     if (Buffer.byteLength(body) > MAX_BODY) throw fail(413, 'doc_too_large', tr('正文超過 1 MB，請拆分成多篇文檔'));
     const folder = doc?.pub ? folderOfPath(doc.pub.path) : meta.folder;
@@ -947,8 +961,8 @@ export class DocLibrary {
     return { id, deleted, title, ...(files.length ? { files } : {}) };
   }
 
-  lintCurrent(doc, phase, entry = doc.draft) {
-    return lintDoc(this, { id: doc.id, meta: entry.meta, body: entry.body, folder: doc.pub ? folderOfPath(doc.pub.path) : entry.meta.folder }, { phase });
+  lintCurrent(doc, phase, entry = doc.draft, { coPublish = [] } = {}) {
+    return lintDoc(this, { id: doc.id, meta: entry.meta, body: entry.body, folder: doc.pub ? folderOfPath(doc.pub.path) : entry.meta.folder }, { phase, coPublish });
   }
 
   lintFailed(problems) {
@@ -989,7 +1003,7 @@ export class DocLibrary {
    * 發布前的全部檢查（不寫入）：權限、四眼、體檢、同名、受影響的知識、順手綁定。publish 先調用它，
    * dryRun 只返回它的結果，所以兩者的判斷完全一致；經 API 發布的人可以先確認自己有權限、發布後會發生什麼。
    */
-  publishCheck(id, input = {}, principal, { dryRun = false } = {}) {
+  publishCheck(id, input = {}, principal, { dryRun = false, coPublish = [] } = {}) {
     const st = this.store;
     const doc = this.get(id);
     let source = doc.draft;
@@ -1001,6 +1015,8 @@ export class DocLibrary {
     if (doc.pub?.meta.generated) throw this.generatedError(id);
     const tpl = this.getTemplate(source.meta.template);
     const mode = this.assertCanPublish(principal, tpl, doc);
+    // 一併發布的子用例（usecase-nesting.md §9、§11）：本版包含的、從未發布過的子用例草稿，要有它們的發布權限
+    const co = this.coPublishPlan(doc, source, input.withUsecases, principal, { dryRun, tpl });
     // 審閱版本：授權發布（delegated）必須附讀到的草稿 etag（dryRun 時可以不附，回應裡返回 etag）；附了就核對，內容在審閱後變了就拒絕
     const etag = input.etag == null || input.etag === '' ? null : String(input.etag);
     if (mode === 'delegated' && !dryRun && !etag) throw fail(400, 'etag_required', tr('授權發布必須附審閱過的草稿版本 etag（讀取草稿時返回的 etag，或 dryRun 返回的 etag）'));
@@ -1024,7 +1040,8 @@ export class DocLibrary {
     const authors = source === doc.pub ? [] : [...authorsOf(source.meta, { firstVersion: !doc.pub }), ...withDoc.map(x => x.uploadedBy?.id).filter(Boolean)];
     if (tpl.requireOtherApprover && authors.includes(principal.id)) throw fail(403, 'four_eyes_required', tr('模板「{name}」要求四眼審閱：這一版有你參與編寫，需要另一位負責人審閱並發布', { name: tpl.name }));
     const folder = doc.pub ? folderOfPath(doc.pub.path) : source.meta.folder || DEFAULT_FOLDER;
-    const problems = this.lintCurrent(doc, 'publish', source);
+    // coPublish：同一個提交裡一起發布的其他用例（檢查一併發布的子用例時，是父用例和其他子用例），體檢時當作已發布
+    const problems = this.lintCurrent(doc, 'publish', source, { coPublish: [...co.map(x => x.id), ...coPublish] });
     if (hasErrors(problems)) throw this.lintFailed(problems);
     this.assertUniqueTitle(folder, source.meta.title, id);
 
@@ -1060,7 +1077,48 @@ export class DocLibrary {
       for (const k of settleKeys) if (!cands.some(c => c.key === k)) throw fail(400, 'invalid_settle', tr('{key} 不是這篇用例可以沉澱的知識（或已經沉澱過）', { key: k }));
       settle = cands.filter(c => settleKeys.includes(c.key));
     }
-    return { doc, source, tpl, folder, problems, objectId, takeover, impact, affect, bindSubjects, version, mode, etag: source.etag, attachments, settle };
+    return { doc, source, tpl, folder, problems, objectId, takeover, impact, affect, bindSubjects, version, mode, etag: source.etag, attachments, settle, co };
+  }
+
+  /** 一併發布的子用例：[{ id, etag, check }]；不是用例、沒有被這一版包含、發布過的，都拒絕。 */
+  coPublishPlan(doc, source, list, principal, { dryRun = false, tpl } = {}) {
+    const items = (Array.isArray(list) ? list : list ? [list] : []).map(x => (x && typeof x === 'object' ? { id: clean(x.id), etag: x.etag ?? null } : { id: clean(x), etag: null })).filter(x => x.id);
+    if (!items.length) return [];
+    if (!isUsecaseTemplate(tpl)) throw fail(400, 'invalid_input', tr('只有用例可以一併發布子用例（withUsecases）'));
+    const included = new Set(includesOf(parseUsecase(source.body)).map(x => x.usecase));
+    const seen = new Set();
+    const out = [];
+    const together = [doc.id, ...new Set(items.map(x => x.id))];
+    for (const { id: cid, etag } of items) {
+      if (seen.has(cid)) continue;
+      seen.add(cid);
+      if (!included.has(cid)) throw fail(400, 'invalid_input', tr('{id} 沒有被 {doc} 的這一版包含，不能一併發布', { id: cid, doc: doc.id }));
+      const cd = this.get(cid);
+      if (!isUsecaseTemplate(this.templates.get(this.head(cd).meta.template))) throw fail(422, 'not_usecase', tr('{id} 不是用例文檔', { id: cid }));
+      if (cd.pub) throw fail(409, 'already_published', tr('{id} 已經發布過：只能一併發布還沒有發布過的子用例；它的修訂請單獨發布', { id: cid }));
+      let check;
+      try {
+        check = this.publishCheck(cid, { etag }, principal, { dryRun, coPublish: together.filter(x => x !== cid) });
+      } catch (e) {
+        // 子用例的錯誤寫明是哪一篇：父用例的發布對話框和 API 都只看到一個錯誤
+        if (e && typeof e.message === 'string' && !e.usecase) Object.assign(e, { message: tr('一併發布的子用例 {id}：{message}', { id: cid, message: e.message }), usecase: cid });
+        throw e;
+      }
+      out.push({ id: cid, etag, check });
+    }
+    return out;
+  }
+
+  /** 發布後「包含本用例的用例」會怎樣（§11）：follow 直接跟隨，changed 標〈子用例已變更〉，unrecorded 沒有記錄。 */
+  includedByAfter(doc, source, { major, version }) {
+    const newContract = contractOf(source.meta);
+    const newLastMajor = doc.pub && major ? version : lastMajorOf(doc.pub?.meta);
+    return parentsOf(this, doc.id).map(p => {
+      const rec = recordOf(this.docs.get(p.id)?.pub?.meta, doc.id);
+      const contractChanged = !!rec?.contract && rec.contract !== newContract;
+      const after = !rec ? 'unrecorded' : rec.version === null || rec.version === undefined ? 'changed' : rec.version === version ? 'ok' : contractChanged || (newLastMajor !== null && newLastMajor > rec.version) ? 'changed' : 'followed';
+      return { id: p.id, title: p.title, version: p.version, at: p.at, recorded: rec ? rec.version ?? null : null, now: p.state, after, contractChanged };
+    });
   }
 
   /** 發布預演（dryRun）：只做 publishCheck，按發布的回應格式返回會發生什麼，不寫入、不提交。 */
@@ -1075,6 +1133,12 @@ export class DocLibrary {
       ...(c.settle.length ? { settle: c.settle.map(x => ({ key: x.key, kind: x.kind, action: x.action })) } : {}),
       // 用例：列出全部可以沉澱的候選（checked 是預設勾選），審閱人據此選 settle
       ...(isUsecaseTemplate(c.tpl) ? { settleCandidates: settleCandidates(this, { ...c.doc, draft: c.source, pub: c.doc.pub }, { side: 'draft' }) } : {}),
+      // 用例嵌套：這一版記下的子用例版本、一併發布的子用例、包含本用例的用例發布後會怎樣
+      ...(isUsecaseTemplate(c.tpl) ? {
+        includes: includeRecords(this, parseUsecase(c.source.body)).map(r => { const x = c.co.find(y => y.id === r.id); return x ? { ...r, version: x.check.version, contract: contractOf(x.check.source.meta), withParent: true } : r; }),
+        withUsecases: c.co.map(x => ({ id: x.id, title: x.check.source.meta.title, version: x.check.version, etag: x.check.etag, problems: x.check.problems })),
+        includedBy: this.includedByAfter(c.doc, c.source, { major: input.major === true, version: c.version })
+      } : {}),
       publishedBy: sourceOf(principal), ...(via === 'api' ? { via } : {}), ...delegation(c.mode, c.etag), etag: c.etag, attachments: c.attachments, problems: c.problems
     };
   }
@@ -1085,9 +1149,15 @@ export class DocLibrary {
    * via：經 API 金鑰調用時為 'api'，記在本版本的 change.via 和提交說明裡（後台發布不記）。
    * 授權發布（docs:publish）另記 change.method = delegated、scope 和審閱過的草稿版本 reviewedEtag，提交說明寫出授權金鑰。
    */
-  async publish(t, id, input = {}, principal, { via = null } = {}) {
+  async publish(t, id, input = {}, principal, { via = null, withParent = null } = {}) {
     const st = this.store;
-    const { doc, source, tpl, folder, problems, version, takeover, affect, bindSubjects, objectId: checkedObjectId, mode, etag, attachments, settle } = this.publishCheck(id, input, principal);
+    const { doc, source, tpl, folder, problems, version, takeover, affect, bindSubjects, objectId: checkedObjectId, mode, etag, attachments, settle, co } = this.publishCheck(id, input, principal);
+    // 一併發布的子用例先發布（同一個提交），父用例記下的就是它們的第一版
+    const withUsecases = [];
+    for (const x of co) {
+      const r = await this.publish(t, x.id, { etag: x.etag, note: clean(input.note) || null }, principal, { via, withParent: id });
+      withUsecases.push({ id: x.id, title: r.title, version: r.version, objectId: r.objectId });
+    }
     const delegated = delegation(mode, etag);
     const at = nowIso();
     const by = sourceOf(principal);
@@ -1161,17 +1231,94 @@ export class DocLibrary {
     const everyDays = Number(doc.pub?.meta.review?.everyDays) || Number(tpl.reviewEveryDays) || null;
     meta.review = everyDays ? { everyDays, nextAt: dateOnly(Date.now() + everyDays * DAY), lastAt: at, lastBy: by.id } : null;
     const author = source.meta.updatedBy?.id || source.meta.createdBy?.id || null;
-    meta.change = { major, note, publishedAt: at, publishedBy: by, approvedBy: by, ...(author === by.id ? { selfApproved: true } : {}), ...(source === doc.pub ? { fromGit: true } : {}), ...(editors.length ? { authors: editors } : {}), ...(aiDraft ? { aiDraft } : {}), ...(viaApi ? { via: 'api' } : {}), ...(delegated.method ? { method: delegated.method, scope: delegated.scope, reviewedEtag: delegated.reviewedEtag } : {}), ...(Object.keys(fileVersions).length ? { files: fileVersions } : {}) };
+    meta.change = { major, note, publishedAt: at, publishedBy: by, approvedBy: by, ...(author === by.id ? { selfApproved: true } : {}), ...(source === doc.pub ? { fromGit: true } : {}), ...(editors.length ? { authors: editors } : {}), ...(aiDraft ? { aiDraft } : {}), ...(viaApi ? { via: 'api' } : {}), ...(delegated.method ? { method: delegated.method, scope: delegated.scope, reviewedEtag: delegated.reviewedEtag } : {}), ...(Object.keys(fileVersions).length ? { files: fileVersions } : {}), ...(withParent ? { withParent } : {}), ...(withUsecases.length ? { withUsecases: withUsecases.map(x => x.id) } : {}) };
     meta.updatedAt = at;
     meta.updatedBy = by;
+    // 最近一次重大修訂的版本號（每篇文檔都記，子用例的父用例據此判斷要不要複核）
+    const lastMajor = hadPub && major ? version : lastMajorOf(doc.pub?.meta);
+    if (lastMajor) meta.lastMajor = lastMajor; else delete meta.lastMajor;
+    // 用例：記下審閱人看到的子用例版本和介面雜湊；一併發布的子用例，包含步驟上的〈未追蹤〉去掉
+    let body = source.body;
+    let unmarked = [];
+    if (isUsecaseTemplate(tpl)) {
+      if (withUsecases.length) ({ body, unmarked } = unmarkIncludes(body, withUsecases.map(x => x.id)));
+      const records = includeRecords(this, parseUsecase(body));
+      if (records.length) meta.includes = records; else delete meta.includes;
+    } else delete meta.includes;
     const rel = `${DOCS}/${folder}/${fileNameFor(id, meta.title)}`;
     if (doc.pub && doc.pub.path !== rel) t.removeRaw(doc.pub.path);
     if (doc.draft) t.removeRaw(doc.draft.path);
-    doc.pub = { path: rel, meta, body: source.body, etag: null };
+    const includedBy = isUsecaseTemplate(tpl) ? this.includedByAfter(doc, source, { major, version }) : [];
+    doc.pub = { path: rel, meta, body, etag: null };
     doc.draft = null;
     if (!this.folders.has(folder)) this.createFolderEntry(t, folder, {});
     this.writeEntry(t, doc, 'pub');
-    return { id, title: meta.title, version, first: !hadPub, major, note, objectId, registered, tookOver, affected: affect.length, demoted, queued: affect.length, bound, ...(settled.length ? { settled } : {}), path: rel, publishedBy: by, ...(viaApi ? { via: 'api' } : {}), ...delegated, attachments, problems };
+    return { id, title: meta.title, version, first: !hadPub, major, note, objectId, registered, tookOver, affected: affect.length, demoted, queued: affect.length, bound, ...(settled.length ? { settled } : {}), path: rel, publishedBy: by, ...(viaApi ? { via: 'api' } : {}), ...delegated, attachments, ...(meta.includes ? { includes: meta.includes } : {}), ...(withUsecases.length ? { withUsecases, unmarked } : {}), ...(includedBy.length ? { includedBy } : {}), problems };
+  }
+
+  /**
+   * 確認仍適用（usecase-nesting.md §11）：子用例變了，父用例對它的假設仍然成立。把已發布版本 includes 裡這些子用例的
+   * 版本和介面雜湊更新為當前的，記下確認人；不改版本號、不改任何知識的層級。能貢獻知識的人和智能體都可以確認（管道不行）。
+   * usecases 不給時確認全部「已變更」和「未記錄」的。一次提交。
+   */
+  confirmIncludes(t, id, input = {}, principal) {
+    this.store.assertCanContribute(principal);
+    if (principal.kind === 'pipeline') throw fail(403, 'forbidden', tr('管道不能確認子用例仍適用：由人或智能體確認'));
+    const doc = this.get(id);
+    if (!isUsecaseTemplate(this.templates.get(this.head(doc).meta.template))) throw fail(422, 'not_usecase', tr('{id} 不是用例文檔', { id }));
+    if (!doc.pub || doc.pub.meta.status !== '已發布') throw fail(409, 'not_published', tr('{id} 還沒有發布：發布時會記下子用例的版本，不用確認', { id }));
+    const m = doc.pub.meta;
+    const incs = includesOf(parsedOf(doc.pub));
+    const ids = [...new Set(incs.map(x => x.usecase))];
+    const states = new Map(ids.map(cid => [cid, includeState(this, cid, recordOf(m, cid))]));
+    const wanted = uniq(idList(input.usecases));
+    for (const cid of wanted) if (!states.has(cid)) throw fail(422, 'invalid_input', tr('{id} 沒有被 {doc} 包含', { id: cid, doc: id }));
+    const targets = wanted.length ? wanted : ids.filter(cid => ['changed', 'unrecorded'].includes(states.get(cid).state));
+    for (const cid of targets) {
+      const stt = states.get(cid);
+      if (['missing', 'not_usecase', 'obsolete', 'unpublished'].includes(stt.state)) throw fail(409, 'include_broken', tr('{id} 的狀態是「{state}」，不能確認仍適用：修訂本用例', { id: cid, state: includeStateText(stt.state) }));
+    }
+    if (!targets.length) throw fail(409, 'nothing_to_confirm', tr('{id} 沒有需要確認的子用例', { id }));
+    const by = sourceOf(principal);
+    const at = nowIso();
+    const note = clean(input.note) || null;
+    const old = Array.isArray(m.includes) ? m.includes : [];
+    const records = includeRecords(this, parsedOf(doc.pub)).map(r => {
+      const prev = old.find(x => x && x.id === r.id && x.at === r.at) || old.find(x => x && x.id === r.id) || null;
+      if (targets.includes(r.id)) return { ...r, confirmedBy: by, confirmedAt: at, ...(note ? { note } : {}) };
+      // 沒有確認的子用例：保留原來記下的
+      return prev ? { ...prev, at: r.at } : r;
+    });
+    const confirmed = targets.map(cid => ({ id: cid, from: states.get(cid).recorded?.version ?? null, to: states.get(cid).version }));
+    m.includes = records;
+    this.writeEntry(t, doc, 'pub');
+    return { id, title: m.title, version: m.version, confirmed, by, at, note, includes: records };
+  }
+
+  /**
+   * 抽出為子用例（usecase-nesting.md §9）：一次提交裡新建子用例的草稿（選中的步驟搬過去，重新編號），
+   * 父用例的草稿把這幾步換成一個包含步驟（標〈未追蹤〉，子用例發布後去掉或一併發布）。必須附讀到的 etag。
+   */
+  extractUsecase(t, id, input = {}, principal) {
+    this.store.assertCanContribute(principal);
+    const doc = this.get(id);
+    const base = doc.draft || doc.pub;
+    const tpl = this.getTemplate(base.meta.template);
+    if (!isUsecaseTemplate(tpl)) throw fail(422, 'not_usecase', tr('{id} 不是用例文檔', { id }));
+    if (doc.pub?.meta.status === '已廢止') throw fail(409, 'doc_obsolete', tr('{id} 已廢止，不能修改', { id }));
+    const etag = input.etag == null || input.etag === '' ? null : String(input.etag);
+    if (!etag) throw fail(400, 'etag_required', tr('寫入路徑必須附讀到的 etag（GET /usecases/{id}/path 或 GET /docs/{id}?draft=1 返回的 etag）', { id }));
+    if (etag !== base.etag) throw fail(409, 'stale_draft', tr('{id} 的內容在讀取後已變更（目前 etag {etag}）：請重新讀取再寫入', { id, etag: base.etag }), { current: { etag: base.etag, updatedAt: base.meta.updatedAt || null, updatedBy: base.meta.updatedBy || null } });
+    const plan = extractPlan(this, doc, base, input);
+    const locale = currentLocale();
+    const title = clean(input.title) || plan.defaultTitle;
+    const childPlan = plan.child(input);
+    const childNorm = normalizePathInput({ paths: childPlan.paths, overview: childPlan.overview });
+    const childBody = bodyWithPath(skeleton(tpl, locale), childNorm, locale);
+    const child = this.create(t, { title, template: tpl.id, folder: this.folderOf(doc), summary: clean(input.summary) || null, fields: childPlan.fields, body: childBody, related: [id], tags: this.head(doc).meta.tags }, principal);
+    const parentNorm = normalizePathInput(plan.parent(child.id, clean(input.text) || title));
+    const parent = this.saveDraft(t, id, { etag: base.etag, body: bodyWithPath(base.body, parentNorm, locale) }, principal);
+    return { id, title: base.meta.title, where: plan.where, moved: plan.moved, picked: plan.picked, child: { id: child.id, title: child.title, etag: child.etag, path: child.path, fields: childPlan.fields, problems: child.problems }, parent: { id, etag: parent.etag, problems: parent.problems } };
   }
 
   obsolete(t, id, input = {}, principal) {
@@ -1827,7 +1974,7 @@ export class DocLibrary {
         const n = pub?.status === '已發布' && pub.review?.nextAt ? Date.parse(pub.review.nextAt) : null;
         return n !== null && n < now;
       }
-      case 'broken-refs': return pub?.status === '已發布' && Object.values(this.refsOf(d.pub.body)).some(r => r.state !== 'ok');
+      case 'broken-refs': return pub?.status === '已發布' && this.hasBrokenRefs(d);
       case 'unlinked': { const m = this.head(d).meta; return !pub?.generated && !m.subjects.length && !m.objects.length; }
       case 'obsolete': return pub?.status === '已廢止';
       case 'usecases': return isUsecaseTemplate(this.templates.get(this.head(d).meta.template)) && pub?.status !== '已廢止';
@@ -1837,8 +1984,22 @@ export class DocLibrary {
         const b = this.usecaseBrief(e);
         return !!b && pub?.status !== '已廢止' && (!b.steps || b.untraced > 0);
       }
+      // 子用例已變更：已發布用例裡有〈子用例已變更〉的包含，等人或智能體確認仍適用，或者修訂
+      case 'includes-changed': return pub?.status === '已發布' && isUsecaseTemplate(this.templates.get(pub.template)) && includesOf(parsedOf(d.pub)).some(x => includeState(this, x.usecase, recordOf(pub, x.usecase)).state === 'changed');
+      // 沒有被包含的子流程（U12）：入口種類是「子流程」，卻沒有被任何已發布用例包含
+      case 'orphan-subflows': return pub?.status === '已發布' && isUsecaseTemplate(this.templates.get(pub.template)) && pub.fields?.entry === '子流程' && !(usecaseGraph(this).pubParents.get(d.id) || []).length;
       default: return true;
     }
+  }
+
+  /** 引用了失效的知識：失效或不存在的引用；用例另算包含了不是用例的文檔、包含成環的（候選子用例不算）。 */
+  hasBrokenRefs(d) {
+    const refs = Object.values(this.refsOf(d.pub.body));
+    if (!isUsecaseTemplate(this.templates.get(d.pub.meta.template))) return refs.some(r => r.state !== 'ok');
+    const kids = new Set(includesOf(parsedOf(d.pub)).map(x => x.usecase));
+    if (refs.some(r => r.state !== 'ok' && !(kids.has(r.id) && this.docs.get(r.id) && !this.docs.get(r.id).pub))) return true;
+    if ([...kids].some(cid => includeState(this, cid).state === 'not_usecase')) return true;
+    return kids.size > 0 && !!findCycle(usecaseGraph(this), d.id);
   }
 
   viewCounts(principal) {
@@ -1880,6 +2041,17 @@ export class DocLibrary {
     const statuses = idList(query.status);
     if (statuses.length) entries = entries.filter(e => statuses.includes(this.statusOf(e.doc)) || (e.doc.draft && statuses.includes(e.doc.draft.meta.status) && drafts));
     if (clean(query.owner)) { const o = clean(query.owner).toLowerCase(); entries = entries.filter(e => { const m = this.head(e.doc).meta; return (m.owner || '').toLowerCase().includes(o) || m.ownerIds.includes(clean(query.owner)); }); }
+    // 用例嵌套的篩選：includes=DOC-x 包含它的用例；includedBy=DOC-y 它包含的用例
+    if (clean(query.includes)) {
+      const x = clean(query.includes);
+      entries = entries.filter(e => { const en = e.side === 'draft' ? e.doc.draft || e.doc.pub : e.doc.pub; return !!en && isUsecaseTemplate(this.templates.get(en.meta.template)) && includesOf(parsedOf(en)).some(i => i.usecase === x); });
+    }
+    if (clean(query.includedBy)) {
+      const p = this.docs.get(clean(query.includedBy));
+      const en = p ? p.pub || (drafts ? p.draft : null) : null;
+      const kids = new Set(en && isUsecaseTemplate(this.templates.get(en.meta.template)) ? includesOf(parsedOf(en)).map(i => i.usecase) : []);
+      entries = entries.filter(e => kids.has(e.doc.id));
+    }
     if (clean(query.subjectId)) entries = entries.filter(e => this.head(e.doc).meta.subjects.includes(clean(query.subjectId)) || Object.values(this.head(e.doc).meta.fields || {}).flat().includes(clean(query.subjectId)));
     if (clean(query.objectId)) entries = entries.filter(e => { const m = this.head(e.doc).meta; return m.objects.includes(clean(query.objectId)) || m.objectId === clean(query.objectId) || e.doc.pub?.meta.objectId === clean(query.objectId); });
     if (query.since) { const since = Date.parse(query.since); if (!Number.isNaN(since)) entries = entries.filter(e => Date.parse(this.summary(e.doc, e.side).updatedAt || 0) >= since); }
@@ -1941,7 +2113,7 @@ export class DocLibrary {
 
 function revisionMeta(pubMeta) {
   const m = structuredClone(pubMeta);
-  for (const k of ['version', 'change', 'review', 'replacedBy', 'obsoleteReason', 'obsoleteAt', 'obsoleteBy', 'generated', 'aiDraft', 'editors', 'withFiles']) delete m[k];
+  for (const k of ['version', 'change', 'review', 'replacedBy', 'obsoleteReason', 'obsoleteAt', 'obsoleteBy', 'generated', 'aiDraft', 'editors', 'withFiles', 'includes', 'lastMajor']) delete m[k];
   m.status = '草稿';
   m.baseVersion = pubMeta.version ?? null;
   return m;
@@ -1999,6 +2171,7 @@ export const docMessages = {
     if (r.affected) parts.push(`${r.demoted} 條知識降為 L1，${r.queued} 條排入重驗`);
     if (r.bound.length) parts.push(`綁定 ${r.bound.length} 個主體`);
     if (r.settled?.length) parts.push(`沉澱 ${r.settled.length} 條知識（新增 ${r.settled.filter(x => x.action === 'create').length}，補證據 ${r.settled.filter(x => x.action === 'evidence').length}）`);
+    if (r.withUsecases?.length) parts.push(`一併發布子用例 ${r.withUsecases.map(x => `${x.id} v${x.version}`).join('、')}`);
     if (r.method === 'delegated') parts.push(`授權金鑰 ${r.publishedBy?.name || r.publishedBy?.id}（${r.publishedBy?.id}，${r.scope}）`);
     else if (r.via === 'api') parts.push('經 API');
     return `[文檔] 發布 ${r.id} v${r.version}（${parts.join('，')}）${r.note ? `：${String(r.note).slice(0, 80)}` : ''}`;
@@ -2023,6 +2196,8 @@ export const docMessages = {
   asset: r => `[文檔] 上傳圖片 ${r.id}/${r.name}`,
   usecasePath: r => `[用例] 寫入路徑 ${r.id}《${r.title}》（主路徑 ${r.stats.steps} 步、分支 ${r.stats.branches} 條）`,
   usecaseCreate: r => `[用例] 新建候選 ${r.id}《${r.title}》`,
+  usecaseExtract: r => `[用例] 抽出子用例 ${r.child.id}《${r.child.title}》：${r.id} 的${r.where}改為包含它`,
+  usecaseConfirm: r => `[複核] ${r.id}：子用例 ${r.confirmed.map(c => `${c.id} ${c.from ? `v${c.from}` : '候選'} → v${c.to}`).join('、')} 仍適用${r.by?.kind === 'agent' ? `（智能體 ${r.by.name || r.by.id} 確認）` : ''}${r.note ? `：${String(r.note).slice(0, 80)}` : ''}`,
   folderCreate: r => `[文檔] 新建文件夾 ${r.path}`,
   folderUpdate: r => (r.moved ? `[文檔] 重命名文件夾 ${r.moved.from} → ${r.moved.to}（${r.moved.docs} 篇）` : `[文檔] 文件夾設定 ${r.path}`),
   folderDelete: r => `[文檔] 刪除文件夾 ${r.path}`,

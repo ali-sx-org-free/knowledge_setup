@@ -16,7 +16,7 @@ import {
 import { tr, tk } from '../i18n/index.js';
 import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash } from './rpa.js';
 import { DocLibrary, DOCS_README } from './docs.js';
-import { BUILTIN_TEMPLATES } from './doc-templates.js';
+import { BUILTIN_TEMPLATES, upgradeTemplate } from './doc-templates.js';
 import { normalizeCodeRepos } from '../services/usecase.js';
 import { derived, querySubjects, subjectFacets, similarSubjects } from './subject-query.js';
 
@@ -194,7 +194,7 @@ export class KnowledgeStore {
         }
         if (kind === 'relation') doc.validity = normalizeValidity(doc.validity);
         if (kind === 'object') doc.actionIds ||= [];
-        if (kind === 'template') { doc.fields ||= []; doc.sections ||= []; }
+        if (kind === 'template') { doc.fields ||= []; doc.sections ||= []; upgradeTemplate(doc); }
         this[COLLECTION[kind]].set(doc.id, doc);
         this.bumpCounter(doc.id);
         if (kind === 'subject') {
@@ -517,7 +517,7 @@ export class KnowledgeStore {
   }
 
   /** 結構化知識卡：智能體消費的核心數據結構。 */
-  card(subjectId, { includeHistory = false } = {}) {
+  card(subjectId, { includeHistory = false, indirect = false } = {}) {
     const s = this.getSubject(subjectId);
     const strip = v => (includeHistory ? v : { ...v, history: undefined });
     const levelUsage = lvl => LEVEL_INFO[lvl]?.usage;
@@ -543,7 +543,7 @@ export class KnowledgeStore {
       },
       actions,
       documents: this.docs.documentsFor(s.id),
-      usecases: this.docs.usecasesFor(s.id),
+      usecases: this.docs.usecasesFor(s.id, { indirect }),
       dynamicValueNote: actions.some(a => a.kind === '取值') ? tr('動態值不作為知識存儲；回答數量、狀態等動態值時必須調用取值 Action') : null,
       levels: LEVEL_INFO
     };

@@ -17,9 +17,9 @@
 
 | 方法 | 路徑 | 角色 | 用途 |
 | --- | --- | --- | --- |
-| GET | `/usecases?q=&folder=&subjectId=&state=&limit=&cursor=` | consumer | 用例列表，等於 `GET /docs?template=TPL-0008`，每項多一個 `usecase`（步數、分支數、未追蹤和推測的步數、經過的系統）。`state` 是 `untraced`（主路徑還沒有步驟或有〈未追蹤〉的步驟）、`草稿`、`待審`、`已發布`；contributor 起包含草稿 |
+| GET | `/usecases?q=&folder=&subjectId=&includes=&state=&limit=&cursor=` | consumer | 用例列表，等於 `GET /docs?template=TPL-0008`，每項多一個 `usecase`（步數、分支數、未追蹤和推測的步數、經過的系統，和 `includes`、`changed`、`includedBy` 三個計數）。`state` 是 `untraced`（主路徑還沒有步驟或有〈未追蹤〉的步驟）、`includes-changed`（子用例已變更）、`orphan-subflows`（沒有被包含的子流程）、`草稿`、`待審`、`已發布`；`includes=DOC-…` 只列包含它的用例；contributor 起包含草稿 |
 | POST | `/usecases` | contributor | 建立用例草稿：`POST /docs` 的簡寫，模板固定為用例。多一個 `domain`：給了就放在那個領域文件夾下的 `用例`（例如 `PUR` → `採購/用例`）；領域文件夾和 `用例` 子文件夾不存在時自動建立 |
-| GET | `/usecases/{id}/trace?depth=summary\|path\|full&format=json\|md&draft=1` | consumer（`draft` 要 contributor） | 用例卡 |
+| GET | `/usecases/{id}/trace?depth=summary\|path\|full&format=json\|md&expand=0\|1\|all&draft=1` | consumer（`draft` 要 contributor） | 用例卡；`expand` 是子用例展開幾層（默認 0），見 §8.3 |
 | GET | `/usecases/{id}/path?draft=1` | consumer（`draft` 要 contributor） | 路徑的 JSON（和 PUT 的格式相同）、`etag`、`stats`；還沒發布的用例，contributor 默認讀草稿 |
 | PUT | `/usecases/{id}/path` | contributor | JSON → 草稿的路徑章節；必須帶 `etag`；`dryRun: true` 只返回生成的 Markdown、體檢和改動的章節 |
 | POST | `/usecases/preview` | contributor | `{ body }` → 解析好的路徑和概況（編輯器的「路徑解析」用），不寫入 |
@@ -27,6 +27,9 @@
 | GET | `/code/lookup?locator=` / `?repo=&path=` / `?q=` | consumer（`drafts=1` 要 contributor） | 反查：一個引用、一個文件或目錄、或按名稱搜索 |
 | GET | `/code/repos` | consumer | 登記的代碼倉庫、各自被多少用例引用；`unregistered` 是被引用了但沒有登記的倉庫名 |
 | GET | `/code/object?locator=` | consumer | 這個引用是否已升格為代碼符號客體 |
+| GET | `/usecases/{id}/includes?direction=down\|up\|both&depth=` | consumer | 包含樹：`down` 本用例包含的（遞迴），`up` 包含本用例的（遞迴），每條帶狀態和審閱時的版本；`levels`、`warnAt: 3`、`maxLevels: 5`。見 §8 |
+| POST | `/usecases/{id}/includes/confirm` | contributor（人或智能體，管道不行） | 子用例變了，本用例的假設仍然成立：記下新版本和確認人，不改本用例的版本號。見 §8.4 |
+| POST | `/usecases/{id}/extract` | contributor | 把連續的幾步抽成子用例：一次提交裡新建子用例草稿，本用例的草稿改為包含它。見 §8.5 |
 
 現有端點只加欄位：
 
@@ -36,6 +39,7 @@
 - `POST /docs/{id}/publish`：多一個 `settle`（要沉澱的候選 `key` 數組）；`dryRun` 的回應多一個 `settleCandidates`，發布回應多一個 `settled`。
 - `GET /prompt?role=tracer`、`GET /prompt/tracer`：代碼追蹤教程。消費教程多一節「代碼知識」，寫作教程多一節「代碼追蹤（用例）」。
 - `PUT /config`（規則參數，限管理員）：`codeRepos`、`codeWeb`，見 §7。
+- 用例嵌套（§8）：`GET /docs/{id}` 的 `usecase` 多 `includes`（本用例包含的子用例和狀態）、`includedBy`（包含本用例的）、`chain`（層數）；`GET /docs?view=includes-changed|orphan-subflows` 兩個智能視圖；`GET /code/lookup` 每個引用多 `indirect`（經子用例間接經過它的用例）；`GET /subjects/{id}?indirect=1` 的 `usecases` 加上間接經過的（`indirect: true`、`through`）；`POST /docs/{id}/publish` 收 `withUsecases`，回應多 `includes`、`withUsecases`、`unmarked`、`includedBy`。
 
 ## 3. 寫一篇用例（智能體的流程）
 
@@ -277,7 +281,95 @@ curl -s -X POST "$BASE/api/v1/docs/DOC-0005/publish" -H "Authorization: Bearer $
 - 地址不能帶密碼（400 `secret_detected`）；第一期知識庫服務不訪問代碼倉庫，不需要憑證。
 - 用例示例（**設定 › 知識倉庫 › 載入用例示例**，或管理員會話 `POST /admin/api/seed/usecases`；要先載入示例資料，否則 409 `seed_required`）在還沒有登記倉庫時登記 `order-center`、`alloc-service`、`inventory-center` 三個倉庫，地址是佔位的 `gitlab.example.com`。
 
-## 8. 錯誤碼
+## 8. 用例嵌套
+
+設計見 [用例嵌套](../design/usecase-nesting.md)。一個用例的某一步可以走另一個用例的整條主路徑（UML 的 include）：引用而不複製，讀的時候跟隨子用例的最新版本；子用例做了重大修訂，或改了入口、觸發、結果時，包含它的用例標〈子用例已變更〉，等人或智能體確認仍適用，或者修訂。
+
+### 8.1 寫法
+
+正文裡，包含步驟的執行系統換成用例：
+
+```markdown
+2. [[DOC-0005]]：為代客訂單選倉並預佔庫存
+   - 經：http POST /alloc/v1/choose，從 [[S-ORD-0001]]
+   - 說明：顧客下單和代客下單共用
+```
+
+- 一句話寫本用例的說法，可以和子用例的標題不同。子項只能寫「經」和「說明」（U11）：代碼、讀寫、規則、配置在子用例裡。
+- 子用例還沒有發布時標〈未追蹤〉（U9）；一併發布（§8.6）時自動去掉。
+- 分支可以從包含步驟分出（`### 2a 預佔失敗（從第 2 步）`），也可以在分支裡包含。
+- `PUT /usecases/{id}/path` 的 JSON：`{"usecase":"DOC-0005","text":"為代客訂單選倉並預佔庫存","via":{…},"notes":["…"],"mark":"未追蹤"}`。`usecase` 和 `system` 二選一，包含步驟不收 `code`、`reads`、`writes`、`rules`、`config`（400 `invalid_input`）。`GET /path` 返回同樣的格式。
+- 發布時，用例的 front matter 記下 `includes: [{ id, at, version, contract }]`：審閱時子用例的版本和介面（入口、觸發、結果的摘要）。子用例記下 `lastMajor`（最近一次重大修訂的版本）。
+
+### 8.2 子用例的狀態
+
+`GET /docs/{id}` 的 `usecase.includes[]`、用例卡的 `trust.includes.items[]` 和 `GET /usecases/{id}/includes` 的每一條都帶 `state`：
+
+| state | 含義 | 頁面和用例卡 |
+| --- | --- | --- |
+| `ok` | 子用例還是審閱時的版本，或已經確認過 | 正常 |
+| `followed` | 子用例之後只有小修，介面沒變 | 「v1 → v2 小修，已跟隨」 |
+| `changed` | 審閱後子用例有重大修訂，或入口、觸發、結果變了（`contractChanged: true`） | 〈子用例已變更：本用例按 v1 審閱〉，進智能視圖「子用例已變更」 |
+| `unrecorded` | 嵌套上線前發布的版本，沒有記錄 | 下次發布時記下 |
+| `unpublished` | 子用例還是草稿（候選） | 〈候選：還沒有發布〉 |
+| `obsolete` / `missing` / `not_usecase` | 子用例已廢止、不存在、不是用例 | 紅色；體檢 U9 錯誤，要修訂本用例 |
+| `cycle` | 形成循環 | 紅色；體檢 U8 錯誤 |
+
+### 8.3 讀：用例卡展開、包含樹、間接反查
+
+- `GET /usecases/{id}/trace?expand=0`（默認）：包含步驟只寫子用例的標題、版本、結果、經過的系統、步數和讀卡地址，例如「2. [子用例 ▸ 為訂單選倉並預佔庫存（DOC-0005 v1）] 為代客訂單選倉並預佔庫存」。智能體需要時再讀子用例卡。
+- `expand=1` 展開一層，`expand=all` 展開到底（最多 5 層）：子用例的步驟編號為 2.1、2.2，子用例的分支列在「子用例的分支」；規則與約束、詞彙合併進來並標〔來自 DOC-0005〕；最後一節「用例層級」列出上下層。引用子用例的步驟寫子用例自己的編號（〔DOC-0005§主路徑·n·v1〕）。其他值 400 `invalid_input`。
+- 子用例是 `changed` 時，用例卡開頭寫「子用例：DOC-0005 v3〈已變更：本用例按 v1 審閱〉」，包含步驟下面寫「這一步前後的假設以子用例卡為準」。
+- `GET /usecases/{id}/includes?direction=both`：`down` 是本用例包含的（`children` 遞迴），`up` 是包含本用例的（`parents` 遞迴），`levels` 是整條鏈的層數。
+- `GET /code/lookup`：每個引用的 `usecases` 只列直接引用它的步驟；`indirect` 列出經子用例間接經過它的用例（`through` 是中間的子用例鏈，`steps` 是本用例的包含步驟）。改一段代碼前，`indirect` 裡的用例也要通知。
+
+### 8.4 確認仍適用
+
+```http
+POST /api/v1/usecases/DOC-0006/includes/confirm
+{ "usecases": ["DOC-0005"], "note": "換倉重試不影響代客下單：失敗時仍走 2a" }
+```
+
+- `usecases` 可省略：確認全部 `changed` 和 `unrecorded` 的子用例（`followed` 不用確認，也可以點名確認）。回應的 `confirmed` 是 `[{ id, from, to }]`，`version` 不變；front matter 的記錄更新為子用例的當前版本和介面，並記下 `confirmedBy`、`confirmedAt`、`note`。一個提交：「[複核] DOC-0006：子用例 DOC-0005 v1 → v3 仍適用（智能體 冷啟動智能體 確認）：…」。
+- 人和智能體（contributor 起）都可以確認，智能體確認時頁面和提交寫明「智能體」；管道 403。確認只說「本用例對子用例的假設仍然成立」；假設不成立時修訂本用例，發布時自動記下新版本。
+- 子用例廢止、不存在、還沒有發布：409 `include_broken`，要修訂本用例。沒有要確認的：409 `nothing_to_confirm`。本用例還沒有發布：409 `not_published`。
+
+### 8.5 抽出為子用例
+
+```http
+POST /api/v1/usecases/DOC-0004/extract
+{ "etag": "…", "path": "main", "from": 2, "to": 3, "title": "顧客下單選倉並預佔庫存", "result": "選定發貨倉並預佔庫存；無倉可用或預佔失敗時返回原因" }
+```
+
+- 一個提交裡：新建子用例草稿（同一文件夾、同樣的標籤，入口種類「子流程」，入口取第一步的第一個代碼引用，參與者「上層用例（…）」），選中的步驟原樣搬過去並重新編號，從這幾步分出的分支一起搬；本用例的草稿把它們換成一個包含步驟，標〈未追蹤〉。
+- `etag` 是本用例草稿（沒有草稿時是已發布版本）的 `etag`，不符 409 `stale_draft`；`path` 是 `main` 或分支的編號；`title` 默認是第一步的一句話；`summary`、`actor`、`trigger`、`goal`、`text`（包含步驟的一句話，默認是標題）可選。子用例發布前要補上摘要。
+- 回應：`child`（`id`、`etag`、`fields`、`problems`）、`parent`（`etag`、`problems`）、`where`（「主路徑第 2–3 步」）、`moved`（搬走的分支）。
+
+### 8.6 一併發布
+
+`POST /docs/{id}/publish` 帶 `withUsecases: ["DOC-0007"]`：本用例和還沒有發布過的子用例在同一個提交裡發布，包含步驟的〈未追蹤〉去掉，`includes` 記下子用例的 v1。
+
+- 只能一併發布本版包含的（否則 400 `invalid_input`）、還沒有發布過的（否則 409 `already_published`，修訂請單獨發布）用例；要有它們的發布權限。
+- 每個子用例也要過體檢；失敗時錯誤寫明是哪一篇：422 `lint_failed`「一併發布的子用例 DOC-0007：…」，`error.usecase` 是它的 ID。互相包含的草稿在這裡報 U8。
+- 發布回應的 `includedBy` 列出包含本用例的用例，以及發布後它們會怎樣（`after`：`followed` 直接跟隨、`changed` 標〈子用例已變更〉、`ok` 不變）；`dryRun` 也返回，後台的發布對話框用它顯示。
+
+### 8.7 體檢 U8–U12
+
+| 規則 | 檢查 | 級別 |
+| --- | --- | --- |
+| U8 | 不能形成循環（包括包含自己）。按已發布版本的包含，加上正在檢查的這一篇和一起發布的子用例的草稿算；別人的草稿不算 | 保存時提醒；提交、發布時錯誤 |
+| U9 | 子用例存在、是用例文檔、沒有廢止；沒有發布的子用例，步驟要標〈未追蹤〉 | 保存時提醒；提交、發布時錯誤 |
+| U10 | 包含鏈超過 3 層提醒，超過 5 層錯誤 | 見左 |
+| U11 | 包含步驟的子項只能是「經」「說明」 | 錯誤 |
+| U12 | 入口種類是「子流程」，卻沒有被任何已發布用例包含 | 提醒 |
+
+U6（換系統要寫「經」）在包含步驟上看子用例第一步的執行系統，包含步驟之後的一步接在子用例最後一步的系統後面。
+
+### 8.8 示例資料
+
+管理員在 **設定 › 知識倉庫 › 載入用例嵌套示例**，或管理員會話 `POST /admin/api/seed/usecases/nesting`：沒有用例示例時先載入它（DOC-0004），再建子用例 DOC-0005《為訂單選倉並預佔庫存》（子流程）和包含它的 DOC-0006《客服代客下單》，DOC-0006 發布時一併發布 DOC-0005。第一次 201，已經存在時 200（`created: false`），不重複寫入。
+
+## 9. 錯誤碼
 
 | 錯誤碼 | 狀態 | 含義 |
 | --- | --- | --- |
@@ -285,9 +377,14 @@ curl -s -X POST "$BASE/api/v1/docs/DOC-0005/publish" -H "Authorization: Bearer $
 | `etag_required` | 400 | `PUT /usecases/{id}/path` 沒帶 `etag` |
 | `stale_draft` | 409 | 讀取後草稿被改過；`error.current` 帶最新的 `etag`、修改人、時間，重新讀取、合併後再寫 |
 | `invalid_locator` | 400 | `PUT /path` 的代碼引用格式不對（例如帶了行號） |
-| `invalid_input` | 400 / 422 | `paths` 為空、分支沒寫 `from`、`system` 不是主體 ID、`mark` 不認識；`POST /usecases` 的 `domain` 不在規則參數的領域裡；`codeRepos` 格式不對 |
+| `invalid_input` | 400 / 422 | `paths` 為空、分支沒寫 `from`、`system` 不是主體 ID、`mark` 不認識；包含步驟同時寫了 `system` 或代碼、讀寫；`expand` 不是 0 / 1 / all；`withUsecases` 不在本版包含裡；`POST /usecases` 的 `domain` 不在規則參數的領域裡；`codeRepos` 格式不對 |
 | `doc_obsolete` | 409 | 用例已廢止，不能再寫路徑 |
-| `lint_failed` | 422 | 提交或發布時體檢有錯誤（含 U1–U7），`error.problems` 列出原因 |
+| `lint_failed` | 422 | 提交或發布時體檢有錯誤（含 U1–U12），`error.problems` 列出原因；一併發布的子用例體檢不過時 `error.usecase` 是它的 ID |
 | `invalid_settle` | 400 | `settle` 用在不是用例的文檔上，或 `key` 不在候選裡（或已經沉澱過） |
 | `secret_detected` | 400 | `codeRepos` 的地址帶密碼 |
 | `unknown_subject` | 422 | `codeRepos` 的 `system` 不存在 |
+| `include_broken` | 409 | 確認仍適用時子用例已廢止、不存在或還沒有發布：修訂本用例 |
+| `nothing_to_confirm` | 409 | 沒有需要確認的子用例 |
+| `not_published` | 409 | 本用例還沒有發布，不用確認 |
+| `already_published` | 409 | `withUsecases` 裡的子用例已經發布過，修訂要單獨發布 |
+| `forbidden` | 403 | 管道確認子用例仍適用 |
