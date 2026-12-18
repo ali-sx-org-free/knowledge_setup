@@ -171,9 +171,9 @@ export function v1Router(ctx) {
     });
     txOut(res, out, 201);
   });
-  r.get('/subjects/:id', consumer, (req, res) => ok(res, S().card(req.params.id, { includeHistory: req.query.history === '1' })));
+  r.get('/subjects/:id', consumer, (req, res) => ok(res, S().card(req.params.id, { includeHistory: req.query.history === '1', indirect: req.query.indirect === '1' })));
   r.get('/subjects/:id/context', consumer, (req, res) => {
-    const card = S().card(req.params.id);
+    const card = S().card(req.params.id, { indirect: req.query.indirect === '1' });
     const neighborIds = new Set();
     for (const rel of [...(card.relations?.outgoing || []), ...(card.relations?.incoming || [])]) for (const s of [rel.from, rel.to]) if (s && s.id !== req.params.id) neighborIds.add(s.id);
     const neighbors = [...neighborIds].map(id => {

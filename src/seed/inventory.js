@@ -370,13 +370,29 @@ const CODE_REPOS = [
   { name: 'inventory-center', system: 'inv-center', service: 'inventory-center', url: 'https://gitlab.example.com/inv/inventory-center.git', web: 'https://gitlab.example.com/inv/inventory-center/-/blob/{branch}/{path}' }
 ];
 
+// 用例嵌套示例（docs/design/usecase-nesting.md）：單獨載入（POST /admin/api/seed/usecases/nesting），不改用例示例和驗收教程 U 節的編號。
+// DOC-0004 不改；追加子用例《為訂單選倉並預佔庫存》（入口種類「子流程」）和父用例《客服代客下單》（第 2 步包含前者）。
+// 父用例發布時一併發布子用例，包含步驟上的〈未追蹤〉隨之去掉。
+const CHILD_TITLE = '為訂單選倉並預佔庫存';
+const PARENT_TITLE = '客服代客下單';
+
 /** 載入用例示例。要先載入示例資料；已經有這篇用例時不重複寫入。返回 { id, created, settled }。 */
-export async function seedUsecaseSample(ctx, principal) {
-  const store = ctx.store;
-  const lib = store.docs;
-  const sameTitle = d => { const m = lib.head(d).meta; return m.title === USECASE_TITLE && isUsecaseTemplate(lib.templates.get(m.template)); };
-  const existing = [...lib.docs.values()].find(sameTitle);
-  if (existing) return { id: existing.id, created: false, settled: [] };
+export const seedUsecaseSample = (ctx, principal) => seedMainUsecase(ctx, principal);
+
+/**
+ * 載入用例嵌套示例。要先載入示例資料；還沒有用例示例時先載入它。已經有《客服代客下單》時不重複寫入。
+ * 返回 { child, parent, created, withUsecases }。
+ */
+export async function seedUsecaseNesting(ctx, principal) {
+  await seedMainUsecase(ctx, principal);
+  const lib = ctx.store.docs;
+  const parent = findUsecase(lib, PARENT_TITLE);
+  if (parent) return { child: findUsecase(lib, CHILD_TITLE)?.id || null, parent: parent.id, created: false, withUsecases: [] };
+  return { ...(await seedNestingSample(ctx, principal)), created: true };
+}
+
+/** 示例資料裡的主體：按名稱、類型、領域找到 ID；缺少時要求先載入示例資料。 */
+function sampleSubjects(store) {
   const S = {};
   for (const [key, name, type, domain] of SUBJECTS) {
     const found = [...store.subjects.values()].filter(x => x.name === name && x.type === type && x.domain === domain);
@@ -388,6 +404,17 @@ export async function seedUsecaseSample(ctx, principal) {
     const names = missing.map(k => SUBJECTS.find(x => x[0] === k)[1]).join(tr('、'));
     throw new RuleError(tr('用例示例要用到示例資料裡的主體（{names}）：先載入示例資料', { names }), 409, 'seed_required');
   }
+  return S;
+}
+const findUsecase = (lib, title) => [...lib.docs.values()].find(d => { const m = lib.head(d).meta; return m.title === title && isUsecaseTemplate(lib.templates.get(m.template)); }) || null;
+const javaRef = (repo, file, symbol) => `\`code://${repo}/src/main/java/com/example/${file}#${symbol}\``;
+
+async function seedMainUsecase(ctx, principal) {
+  const store = ctx.store;
+  const lib = store.docs;
+  const existing = findUsecase(lib, USECASE_TITLE);
+  if (existing) return { id: existing.id, created: false, settled: [] };
+  const S = sampleSubjects(store);
   const objectByLocator = locator => [...store.objects.values()].find(o => o.locator === locator)?.id || null;
   const api = objectByLocator('/inventory/v1/availability');
   const ttl = objectByLocator('reserve.ttl');
@@ -465,4 +492,108 @@ export async function seedUsecaseSample(ctx, principal) {
   const settle = settleCandidates(lib, lib.get(result.id)).filter(c => c.checked).map(c => c.key);
   const { result: pub } = await store.tx(principal, docMessages.publish, t => lib.publish(t, result.id, { note: '第一版', settle }, principal));
   return { id: result.id, created: true, settled: pub.settled || [] };
+}
+
+async function seedNestingSample(ctx, principal) {
+  const store = ctx.store;
+  const lib = store.docs;
+  const S = sampleSubjects(store);
+  const tplId = lib.usecaseTemplate().id;
+  const objectByLocator = locator => [...store.objects.values()].find(o => o.locator === locator)?.id || null;
+  const api = objectByLocator('/inventory/v1/availability');
+  const ttl = objectByLocator('reserve.ttl');
+  const code = javaRef;
+
+  // 子用例：分倉和預佔，入口種類「子流程」；已經有同名的（例如之前抽出過）就直接包含它
+  let child = findUsecase(lib, CHILD_TITLE);
+  if (!child) {
+    const body = `## 概述
+
+訂單建立後，[[${S['order-center']}]] 請 [[${S['alloc-svc']}]] 選發貨倉、請 [[${S['inv-center']}]] 在選定的倉預佔庫存。顧客下單、客服代客下單都走這一段。
+
+## 前置條件
+
+- 訂單已建立，狀態「待預佔」
+
+## 主路徑
+
+1. [[${S['alloc-svc']}]]：為訂單選定發貨倉
+   - 經：http POST /alloc/v1/choose，從 [[${S['order-center']}]]
+   - 代碼：${code('alloc-service', 'alloc/AllocService.java', 'AllocService.chooseWarehouse')}
+   - 讀：[[${S.atp}]]${api ? `、[[${api}]]` : ''}
+   - 規則：[[${S['alloc-rule']}]]
+2. [[${S['inv-center']}]]：在選定的倉為訂單預佔庫存
+   - 經：http POST /inventory/v1/reservations，從 [[${S['order-center']}]]
+   - 代碼：${code('inventory-center', 'inv/reserve/ReserveService.java', 'ReserveService.reserve')}
+   - 寫：[[${S.reserved}]]
+   - 規則：[[${S['reserve-rule']}]]${ttl ? `
+   - 配置：[[${ttl}]]` : ''}
+
+## 分支
+
+### 1a 無倉可用（從第 1 步）
+
+1. [[${S['alloc-svc']}]]：沒有倉可以滿足時返回缺貨原因〈未追蹤：分倉服務的降級策略還沒讀〉
+
+## 已知未知
+
+- 預佔失敗時是否換倉重試：未收錄。
+
+## 變更說明
+
+- 第一版：從顧客下單的第 2、3 步整理出來，給代客下單共用。
+`;
+    const { result } = await store.tx(principal, docMessages.usecaseCreate, t => lib.create(t, {
+      template: tplId, title: CHILD_TITLE, folder: '訂單/用例', owner: '訂單域架構師',
+      summary: '訂單建立後，分倉服務選定發貨倉，庫存中心在選定的倉預佔庫存；無倉可用時返回缺貨原因。',
+      tags: [], fields: { actor: '上層用例（訂單中心）', entry: '子流程', trigger: '訂單已建立，狀態「待預佔」', goal: '為訂單選定發貨倉並鎖定庫存', result: '選定發貨倉；選定倉的已預佔庫存增加；無倉可用時返回缺貨原因', process: S.fulfil },
+      body
+    }, principal));
+    child = lib.get(result.id);
+  }
+  const childPublished = !!child.pub;
+
+  // 父用例：客服代客下單，第 2 步包含子用例；子用例還沒有發布時先標〈未追蹤〉，發布父用例時一併發布
+  const body = `## 概述
+
+客服在客服工作台替顧客下單：[[${S['order-center']}]] 建立代客訂單，走《${CHILD_TITLE}》選倉並預佔庫存，成功後給顧客發支付鏈接。
+
+## 前置條件
+
+- 顧客已在電話或在線客服裡確認商品、數量和收貨地址
+
+## 主路徑
+
+1. [[${S['order-center']}]]：客服提交代客訂單，校驗 SKU 在售和收貨地址後建立訂單，狀態「待預佔」
+   - 代碼：${code('order-center', 'order/agent/AgentOrderController.java', 'AgentOrderController.create')}
+   - 寫：[[${S['sales-order']}]]
+2. [[${child.id}]]：為代客訂單選倉並預佔庫存${childPublished ? '' : '〈未追蹤〉'}
+3. [[${S['order-center']}]]：預佔成功後把訂單置為「待支付」，給顧客發支付鏈接短信
+   - 代碼：${code('order-center', 'order/agent/AgentOrderService.java', 'AgentOrderService.sendPayLink')}
+   - 寫：[[${S['sales-order']}]]
+
+## 分支
+
+### 2a 預佔失敗（從第 2 步）
+
+1. [[${S['order-center']}]]：提示客服庫存不足，訂單保留為「待預佔」由客服改單〈推測〉
+   - 說明：來自客服組長的描述，還沒找到對應的代碼
+
+## 已知未知
+
+- 支付鏈接的有效期以哪個配置為準：未收錄。
+
+## 變更說明
+
+- 第一版：第 2 步包含《${CHILD_TITLE}》。
+`;
+  const { result } = await store.tx(principal, docMessages.usecaseCreate, t => lib.create(t, {
+    template: tplId, title: PARENT_TITLE, folder: '訂單/用例', owner: '訂單域架構師',
+    summary: '客服在客服工作台替顧客下單：訂單中心建立代客訂單，選倉並預佔庫存後給顧客發支付鏈接。',
+    tags: [], fields: { actor: '客服（經客服工作台）', entry: '頁面', trigger: '客服工作台 › 代客下單 › 提交', goal: '替顧客建立訂單並鎖定庫存，等顧客支付', result: '銷售訂單為「待支付」；顧客收到支付鏈接短信', process: S.fulfil },
+    body
+  }, principal));
+  const withUsecases = childPublished ? [] : [child.id];
+  const { result: pub } = await store.tx(principal, docMessages.publish, t => lib.publish(t, result.id, { note: '第一版', ...(withUsecases.length ? { withUsecases } : {}) }, principal));
+  return { child: child.id, parent: result.id, withUsecases: (pub.withUsecases || []).map(x => x.id) };
 }

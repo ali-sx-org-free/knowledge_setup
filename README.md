@@ -221,6 +221,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **沉澱**：發布時勾選：系統依賴（從「經」，mq 是消費方依賴生產方）、規則的代碼證據、規則與約束裡的新約束、產出關係（默認不勾）。已有的只補證據，新增的最高 L1，`sourceRef` 寫到步驟。
 - **用例示例**：載入示例資料後，在 **設定 › 知識倉庫** 點 **載入用例示例**（或 `POST /admin/api/seed/usecases`），不改示例資料本身的編號。`DOC-0004`《顧客提交訂單：預佔庫存並分倉》在 `訂單/用例`，4 步主路徑、一條〈未追蹤〉和一條〈推測〉的分支；登記 3 個佔位的代碼倉庫；發布時沉澱了訂單中心依賴分倉服務、庫存中心（`R-0022`、`R-0023`），把兩個代碼符號（`O-0011`、`O-0012`）升格為規則斷言的證據，新增約束 `A-0010`。
 - **試點領域**：默認領域多了 `PUR` 採購。`POST /api/v1/usecases` 給 `domain` 時放在那個領域文件夾下的 `用例`，領域還沒有文件夾就按領域名稱建立（`PUR` → `採購/用例`）。
+- **用例嵌套**（設計見 [docs/design/usecase-nesting.md](docs/design/usecase-nesting.md)，API 見 [docs/api/usecases.md §8](docs/api/usecases.md#8-用例嵌套)，驗收見 W 節）：一步可以寫成 `n. [[DOC-…]]：一句話`，走另一個用例的整條主路徑，引用而不複製，跟隨子用例的最新版本。頁面上子用例可以展開、收起，時序圖畫成 ref 框；子用例重大修訂或改了入口、結果時，包含它的用例標〈子用例已變更〉，人或智能體確認仍適用（`POST /usecases/{id}/includes/confirm`）或修訂。編輯器可以「+ 子用例」「抽出為子用例」，發布時可以一併發布抽出的子用例。體檢 U8–U12 檢查循環、子用例狀態、層數（超過 3 層提醒、5 層不能發布）。用例卡 `expand=0|1|all`，代碼反查多了間接經過的用例。示例在 **設定 › 知識倉庫 › 載入用例嵌套示例**（`POST /admin/api/seed/usecases/nesting`）。
 - **還不做**：代碼保鮮（代碼變了標到步驟）、入口掃描、覆蓋率、總覽卡片（見設計 §13、§21）。
 
 ## 設計文件到實作的對應
@@ -248,7 +249,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 文檔庫：模板、草稿與發布、修訂、文件夾、標籤、體檢、版本與差異、段級搜索 | `src/store/docs.js`、`src/store/doc-templates.js`、`src/services/doc-*.js`、`src/api/docs.js`、`web/assets/docs.js` |
 | 文檔庫第二期：導入、AI 起草與提取斷言、手冊、壓縮包導出、問答引用文檔、全局搜索 | `src/services/doc-convert.js`、`src/services/zip.js`、`src/services/doc-ai.js`、`src/services/doc-generate.js`、`src/services/doc-export.js`、`src/services/ask.js`、`src/api/docs.js` |
 | 主體管理：多值篩選與聯動計數、批量整理與撤銷、導入查重、批量關係、我的視圖；列表工作台、命令面板、快捷鍵 | `src/store/subject-query.js`、`src/services/batch-log.js`、`src/services/prefs.js`、`src/api/v1.js`、`web/assets/workspace.js`、`web/assets/subjects.js`、`web/assets/lists.js`、`web/assets/palette.js`、`web/assets/keys.js` |
-| 代碼知識：用例模板、路徑解析與體檢 U1–U7、代碼引用索引、用例卡、反查、發布時沉澱、追蹤教程 | `src/services/usecase.js`、`src/api/usecases.js`、`src/store/doc-templates.js`（TPL-0008）、`src/store/docs.js`（`settle`）、`src/services/prompt.js`（`tracer`）、`web/assets/usecases.js` |
+| 代碼知識：用例模板、路徑解析與體檢 U1–U12、代碼引用索引、用例卡、反查、發布時沉澱、追蹤教程、用例嵌套 | `src/services/usecase.js`、`src/api/usecases.js`、`src/store/doc-templates.js`（TPL-0008）、`src/store/docs.js`（`settle`）、`src/services/prompt.js`（`tracer`）、`web/assets/usecases.js` |
 
 ## API 概覽
 
