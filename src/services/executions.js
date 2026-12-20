@@ -181,6 +181,14 @@ export class ExecutionService {
     });
   }
 
+  /** 執行結束時調用 fn(exec)（沒有時限；已經結束就馬上調用）。 */
+  onFinish(id, fn) {
+    const exec = this.records.get(id);
+    if (!exec) return;
+    if (terminal(exec.state)) { queueMicrotask(() => fn(exec)); return; }
+    this.waiters.set(id, [...(this.waiters.get(id) || []), () => fn(this.records.get(id))]);
+  }
+
   client(pipeline) {
     return new RpaClient(pipeline, { env: this.env, fetchImpl: this.fetchImpl });
   }

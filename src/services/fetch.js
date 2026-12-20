@@ -55,6 +55,7 @@ export class FetchService {
   constructor({ store, runner, executions, logger = console, now = () => Date.now() }) {
     Object.assign(this, { store, runner, executions, logger, now });
     this.cache = new Map();
+    this.pendingCache = new Set();
     this.rate = new Map();
     this.files = new Map();
   }
@@ -280,6 +281,18 @@ export class FetchService {
     this.cache.set(key, { at: this.now(), view });
   }
 
+  /** RPA 在調用等待的時間內沒跑完：跑完後再放進快取（同一個執行只登記一次）。 */
+  cacheWhenDone(action, key, executionId) {
+    if (this.pendingCache.has(executionId)) return;
+    this.pendingCache.add(executionId);
+    this.executions.onFinish(executionId, exec => {
+      this.pendingCache.delete(executionId);
+      if (!exec) return;
+      const view = this.view(exec, action);
+      if (view.terminal && !view.error) this.cacheSet(action, key, view);
+    });
+  }
+
   /** 限流：每把金鑰對每個 Action 每分鐘最多 limits.perMinute 次（RPA 預設 20、HTTP 預設 120）；快取命中不計。 */
   checkRate(action, principal) {
     const limit = action.limits?.perMinute || (this.pipelineType(action) === 'rpa' ? DEFAULT_PER_MINUTE.rpa : DEFAULT_PER_MINUTE.http);
@@ -321,7 +334,10 @@ export class FetchService {
       const { execution, deduped } = this.executions.startFetch({ action, object, inputs, principal, dryRun, askId, adhoc });
       const e = wait > 0 ? await this.executions.waitFor(execution.id, wait * 1000) : execution;
       const view = this.view(e, action);
-      if (view.terminal && !view.error && !dryRun) this.cacheSet(action, key, view);
+      if (!dryRun) {
+        if (view.terminal) { if (!view.error) this.cacheSet(action, key, view); }
+        else this.cacheWhenDone(action, key, e.id);
+      }
       return { done: view.terminal, view, execution: e, deduped };
     }
     const spec = resultSpec(action);
