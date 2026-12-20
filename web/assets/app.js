@@ -17,6 +17,7 @@ import { registerSubjectPages, subjectDialog, subjectContext, subjectPageKeys, u
 import { registerListPages } from './lists.js';
 import { registerUsecasePages, subjectUsecasesPanel, codeReposPanel, parseCodeRepos } from './usecases.js';
 import { registerPowerPages } from './power.js';
+import { answerHtml, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
 import { openPalette, setupPalette } from './palette.js';
 
 await initI18n();
@@ -230,19 +231,8 @@ const OPS = {
       run: async () => { await patch(`/api/v1/objects/${id}`, { status: '下線', reason: formData($('#dialog-content')).reason }); toast(t('{id} 已下線，相關知識已級聯處理', { id })); render(); }
     });
   },
-  async invoke(id) {
-    const a = (await get('/api/v1/actions')).find(x => x.id === id);
-    const objects = await get('/api/v1/objects?category=物理');
-    const inputs = (a.inputs || []).map(d => field(`${tv(d.label || d.name)}${d.required ? '' : t('（選填）')}`, d.fromObjects ? select(d.name, [['', t('請選擇')], ...objects.map(o => [o.locator || o.name, o.name])]) : input(d.name, '', `placeholder="${esc(d.pattern || '')}"`))).join('');
-    modal(t('調用取值 Action {id}', { id }), `<p class="notice">${esc(t('{name}：實時讀取，不使用任何存儲值。', { name: a.name }))}</p>${inputs || `<p class="muted">${t('此 Action 沒有輸入參數。')}</p>`}<div id="invoke-result"></div>`, {
-      label: t('調用'),
-      run: async () => {
-        const r = await post(`/api/v1/actions/${id}/invoke`, { inputs: formData($('#dialog-content')) });
-        $('#invoke-result').innerHTML = `<pre class="mono-block">${esc(JSON.stringify(r.data, null, 2))}</pre>`;
-        return true;
-      }
-    });
-  },
+  invoke: id => invokeDialog(id),
+  trialFetch: id => invokeDialog(id, { trial: true }),
   async closeFeedback(id) {
     modal(t('關閉反饋 {id}', { id }), field(t('處理結果'), textarea('resolution', '', 'required')), { label: t('關閉'), run: async () => { await post(`/api/v1/feedback/${id}/close`, formData($('#dialog-content'))); render(); } });
   },
@@ -312,11 +302,12 @@ PAGES.dashboard = async () => {
     ? t('知識庫目前為空。可在 <a href="#repo">設定 › 知識倉庫</a> 配置 Git 倉庫並載入庫存域示例資料，或讓三方智能體按 <a href="#prompt">智能體教程</a> 提交知識。')
     : t('知識庫目前為空。可讓三方智能體按 <a href="#prompt">智能體教程</a> 提交知識。');
   content().innerHTML = `${empty ? `<div class="notice warn" style="margin-bottom:12px">${emptyHint}</div>` : ''}
-  <div class="four-col">
+  <div class="four-col${h.dynamicFetch ? ' has-five' : ''}">
     ${stat(t('L0 覆蓋率'), pct(h.l0Coverage.value), h.l0Coverage.total ? `${h.l0Coverage.covered}/${h.l0Coverage.total}` : '', esc(h.l0Coverage.basis), '#subjects?view=hot')}
     ${stat(t('待重驗數'), h.pendingRevalidation.value, t('條'), Object.entries(h.pendingRevalidation.byReason).map(([k, v]) => `${mapText(PENDING_SHORT, k)} ${v}`).join(' · ') || t('已到期降級、尚未重驗的條目'), '#subjects?view=all&state=pending')}
     ${stat(t('未收錄查詢數'), h.uncoveredQueries.value, t('近 {n} 天', { n: h.windowDays }), t('累計 {total} 次 · 未處理缺口 {gaps} 個', { total: h.uncoveredQueries.total, gaps: h.uncoveredQueries.openGaps }), '#gaps')}
     ${stat(t('L0 錯誤反饋數'), h.l0ErrorFeedback.value, t('近 {n} 天', { n: h.windowDays }), t('累計 {total} 次 · 應趨近於 0', { total: h.l0ErrorFeedback.total }), '#feedback')}
+    ${h.dynamicFetch ? stat(t('動態問題取值率'), pct(h.dynamicFetch.value), h.dynamicFetch.total ? `${h.dynamicFetch.fetched}/${h.dynamicFetch.total}` : '', t('近 {n} 天的動態問題裡，取到實時值的比例；取不到的看缺口「缺取值 Action」', { n: h.windowDays }), '#gaps?reason=missing_fetch') : ''}
   </div>
   <div class="two-col" style="margin-top:12px">
     <div class="stack">
@@ -361,7 +352,11 @@ PAGES.changes = async () => {
   };
 };
 
-const actionLibrary = actions => actions.map(a => `<div class="library-item"><div><strong>${esc(a.name)}</strong><span class="cell-sub">${esc(a.id)} · ${esc(tv(a.kind, 'act'))}</span></div>${a.kind === '取值' ? `<button class="button" data-op="invoke" data-id="${esc(a.id)}">${t('實時取值')}</button>` : pill(tv('校驗', 'act'), 'blue')}</div>`).join('');
+const realtimePanel = actions => {
+  const html = realtimeSectionHtml(actions, { owner: isOwner() });
+  return html ? panel(t('實時查詢'), `<div class="panel-body stack-sm">${html}<p class="muted small">${esc(t('動態值不存儲：問答時用這些取值 Action 實時讀數據。'))}</p></div>`) : '';
+};
+const actionLibrary = actions => actions.filter(a => a.kind !== '取值').map(a => `<div class="library-item"><div><strong>${esc(a.name)}</strong><span class="cell-sub">${esc(a.id)} · ${esc(tv(a.kind, 'act'))}</span></div>${a.kind === '取值' ? `<button class="button" data-op="invoke" data-id="${esc(a.id)}">${t('實時取值')}</button>` : pill(tv('校驗', 'act'), 'blue')}</div>`).join('');
 const statusPill = status => (status === '下線' ? vpill('下線', 'red') : vpill('在用', 'green'));
 
 // 主體頁（設計 §11）：列表上下文條、標題行、待處理條、區塊導航（1–6）、行內編輯、E1 收起、j/k 到上一個下一個。
@@ -425,7 +420,8 @@ PAGES.subject = async ({ param }) => {
         <div id="subject-assertions" class="sec-anchor">${panel(t('斷言（{n}）', { n: card.assertions.length }), `<div id="subject-assertion-table"></div><p class="e1-fold" id="e1-fold" hidden></p><div id="subject-assertion-pager"></div>`, `<label class="panel-filter">${t('層級')}${select('assertion-level', [['active', t('有效斷言')], ['all', t('全部斷言')], 'L0', 'L1', 'L2', 'E1'], 'active', 'id="assertion-level" aria-controls="subject-assertion-table"')}</label>`, 'subject-assertions')}</div>
       </div><div class="stack">
         ${panel(t('主體資訊'), `<div class="panel-body">${info}</div>`)}
-        ${panel(t('可用 Action'), `<div class="panel-body stack-sm">${actionLibrary(card.actions) || `<p class="muted">${t('綁定的客體沒有配置 Action。')}</p>`}${card.dynamicValueNote ? `<p class="notice">${esc(card.dynamicValueNote)}</p>` : ''}</div>`)}
+        ${realtimePanel(card.actions)}
+        ${panel(t('可用 Action'), `<div class="panel-body stack-sm">${actionLibrary(card.actions) || `<p class="muted">${t('綁定的客體沒有配置校驗 Action。')}</p>`}${card.dynamicValueNote ? `<p class="notice">${esc(card.dynamicValueNote)}</p>` : ''}</div>`)}
         <div id="sec-graph" class="sec-anchor">${panel(t('一跳鄰域'), `<div id="mini-graph"></div>`)}</div>
         <div id="sec-history" class="sec-anchor">${panel(t('版本歷史'), historyHtml(history))}</div>
       </div></div>`;
@@ -623,7 +619,7 @@ PAGES.object = async ({ param: id }) => {
   const od = objectDocsHtml(o);
   content().innerHTML = `${od.managed}<div class="two-col"><div class="stack">${panel(t('客體資訊'), `<div class="panel-body"><dl class="kv"><dt>ID</dt><dd>${tag(o.id)}</dd><dt>${t('類別 / 種類')}</dt><dd>${esc(tv(o.category))} · ${esc(tv(o.kind) || '—')}</dd><dt>${t('定位')}</dt><dd class="mono">${esc(o.locator || '—')}</dd><dt>${t('狀態')}</dt><dd>${o.status === '下線' ? `${statusPill('下線')} ${esc(td(o.offlineReason) || '')} ${fmtTime(o.offlineAt)}` : statusPill('在用')}</dd><dt>${t('說明')}</dt><dd>${esc(o.description || '—')}</dd><dt>${t('登記者')}</dt><dd>${esc(o.createdBy?.name || '—')} · ${fmtTime(o.createdAt)}</dd></dl></div>`)}
     ${panel(t('綁定的主體'), table([t('主體'), t('綁定'), t('層級')], o.boundSubjects.map(s => `<tr><td>${idLink(s.id)} ${esc(s.name)}</td><td>${idLink(s.bindingId)}</td><td>${level(s.bindingLevel)}</td></tr>`), t('尚未綁定')))}${od.docs}</div>
-    <div>${panel(t('可用 Action'), `<div class="panel-body stack-sm">${actionLibrary(o.actions) || `<p class="muted">${t('未配置')}</p>`}</div>`)}</div></div>`;
+    <div>${realtimePanel(o.actions)}${panel(t('可用 Action'), `<div class="panel-body stack-sm">${actionLibrary(o.actions) || `<p class="muted">${t('未配置')}</p>`}</div>`)}</div></div>`;
   $('#edit-actions').onclick = async () => {
     const actions = await get('/api/v1/actions');
     modal(t('可用 Action · {id}', { id: o.id }), field(t('Action（可多選）'), `<select name="actionIds" multiple size="8">${actions.map(a => `<option value="${esc(a.id)}" ${o.actionIds.includes(a.id) ? 'selected' : ''}>${esc(a.id)} ${esc(a.name)}（${esc(tv(a.kind, 'act'))}）</option>`).join('')}</select>`), { label: t('保存'), run: async () => { await patch(`/api/v1/objects/${o.id}`, formData($('#dialog-content'))); render(); } });
@@ -670,19 +666,27 @@ PAGES.feedback = async () => {
 };
 
 PAGES.gaps = async () => {
-  const list = await get('/api/v1/gaps');
-  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('「未收錄就說未收錄」：智能體不會用行業通用知識補全，而是把問題記為知識缺口。按次數決定下一批要建設的內容。')}</p>${panel(t('知識缺口（{n}）', { n: list.length }), table(['ID', t('問題'), '#' + t('次數'), t('相關主體'), t('最近'), t('狀態'), t('操作')], list.map(g => `<tr><td>${tag(g.id)}</td><td class="wrap">${esc(g.question)}<span class="cell-sub">${esc(td(g.reason) || '')}</span></td><td class="numeric">${g.count}</td><td>${(g.subjectIds || []).map(id => idLink(id)).join(' ') || '—'}</td><td>${ago(g.lastAt)}</td><td>${g.status === 'open' ? pill(t('待補充'), 'amber') : pill(t('已處理'), 'green')}</td><td>${g.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeGap" data-id="${esc(g.id)}">${t('標記已處理')}</button>` : ''}</td></tr>`), t('暫無知識缺口')))}`;
+  const all = await get('/api/v1/gaps');
+  const only = new URLSearchParams(location.hash.split('?')[1] || '').get('reason') === 'missing_fetch';
+  const list = only ? all.filter(g => g.reason === '缺取值 Action') : all;
+  const fetchGaps = all.filter(g => g.reason === '缺取值 Action' && g.status === 'open').length;
+  setActions(`<a class="button ${only ? 'primary' : ''}" href="${only ? '#gaps' : '#gaps?reason=missing_fetch'}">${esc(only ? t('看全部缺口') : t('只看缺取值 Action（{n}）', { n: fetchGaps }))}</a>`);
+  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('「未收錄就說未收錄」：智能體不會用行業通用知識補全，而是把問題記為知識缺口。按次數決定下一批要建設的內容。')}${only ? ` ${esc(t('「缺取值 Action」是問現在的數據、知識庫卻沒有能用的取值 Action：到場景目錄新建取值 Action，或把現有的校驗 Action 轉成取值。'))}` : ''}</p>${panel(only ? t('缺取值 Action（{n}）', { n: list.length }) : t('知識缺口（{n}）', { n: list.length }), table(['ID', t('問題'), '#' + t('次數'), t('相關主體'), t('最近'), t('狀態'), t('操作')], list.map(g => `<tr><td>${tag(g.id)}</td><td class="wrap">${esc(g.question)}<span class="cell-sub">${esc(td(g.reason) || '')}</span></td><td class="numeric">${g.count}</td><td>${(g.subjectIds || []).map(id => idLink(id)).join(' ') || '—'}</td><td>${ago(g.lastAt)}</td><td>${g.status === 'open' ? pill(t('待補充'), 'amber') : pill(t('已處理'), 'green')}</td><td>${g.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeGap" data-id="${esc(g.id)}">${t('標記已處理')}</button>` : ''}</td></tr>`), t('暫無知識缺口')))}`;
 };
 
 // ------------------------------------------------------------------ RPA：預覽、試運行與執行記錄（Action、管道、場景目錄與審閱在 power.js）
 const runLink = r => (r?.runId ? (r.portalUrl ? `<a href="${esc(r.portalUrl)}" target="_blank" rel="noopener" class="mono">${esc(r.runId)}</a>` : `<span class="mono">${esc(r.runId)}</span>`) : '—');
 const evidenceSummary = r => [...Object.entries(r.outputs || {}).map(([k, v]) => `${esc(k)} = ${esc(typeof v === 'string' ? v : JSON.stringify(v))}`), ...Object.entries(r.digests || {}).map(([k, d]) => esc(t('{name}：{n} 字元，sha256 {hash}…', { name: k, n: d.length, hash: String(d.sha256).slice(0, 12) })))].join(t('；'));
 const EXEC_STATE = { accepted: [tk('已受理'), 'blue'], submitted: [tk('排隊中'), 'blue'], running: [tk('執行中'), 'blue'], needs_login: [tk('需要登入'), 'amber'], rejected: [tk('已拒絕'), 'red'], expired: [tk('已逾時'), 'amber'], done: [tk('已完成'), 'green'] };
-const VERDICT = { pass: [tk('通過'), 'green'], inconclusive: [tk('無法判定'), 'amber'], mismatch: [tk('不符'), 'red'], absent: [tk('疑似不存在'), 'red'] };
+const VERDICT = { pass: [tk('通過'), 'green'], inconclusive: [tk('無法判定'), 'amber'], mismatch: [tk('不符'), 'red'], absent: [tk('疑似不存在'), 'red'], ok: [tk('已取到'), 'green'], empty: [tk('查無資料'), 'amber'], failed: [tk('取值失敗'), 'red'] };
 const EFFECT = { promoted_L0: tk('L1 → L0'), renewed_L0: tk('L0 續期'), stale: tk('目標已變，未寫回'), dry_run: tk('試運行，不寫回'), skipped_e1: tk('E1 不晉升'), none: tk('未寫回') };
 const statePill = (map, k) => (map[k] ? pill(t(map[k][0]), map[k][1]) : pill(k));
 const execState = e => `${statePill(EXEC_STATE, e.state)}${e.verdict ? ` ${statePill(VERDICT, e.verdict)}` : ''}`;
-const effectText = e => (e.effect ? mapText(EFFECT, e.effect) : '—');
+const effectText = e => (e.kind === 'fetch' ? (e.result ? t('{n} 行', { n: e.result.rowCount ?? 0 }) : '—') : e.effect ? mapText(EFFECT, e.effect) : '—');
+const callerParams = e => Object.entries(e.callerInputs || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(' ');
+const execTarget = e => (e.kind === 'fetch'
+  ? `${pill(t('取值'), 'green')}${e.dryRun ? ` ${pill(t('試取值'))}` : ''} ${tag(e.actionId)}<span class="cell-sub mono">${esc(callerParams(e) || e.target.locator || '')}${e.askId ? ` · ${esc(e.askId)}` : ''}</span>`
+  : `${e.target.itemId ? idLink(e.target.itemId) : pill(t('試運行'))} ${tag(e.actionId)}<span class="cell-sub mono">${esc(e.target.locator || '')}</span>`);
 // 執行說明：有原因碼時用介面語言的原因說明，細節（RPA 原文、實際值）保持原樣
 // detailText 是服務端按請求語言給出的說明（舊記錄只有繁體原文 detail）
 const detailOf = e => e.detailText ?? e.detail ?? null;
@@ -691,7 +695,7 @@ const execDetail = e => [e.reasonText, e.verdict === 'pass' || !e.reasonText ? d
 function executionTable(list, { item = true } = {}) {
   const short = s => (s && s.length > 90 ? `${s.slice(0, 90)}…` : s || '');
   if (!item) return table([t('執行'), t('狀態'), t('寫回')], list.map(e => `<tr><td><button class="text-btn mono" data-op="showExecution" data-id="${esc(e.id)}">${esc(e.id)}</button><span class="cell-sub">${ago(e.createdAt)} · ${esc(e.actionId)}</span></td><td>${execState(e)}</td><td>${esc(effectText(e))}</td></tr>`), t('沒有執行記錄'));
-  return table([t('執行'), t('條目 / Action'), t('狀態'), t('RPA 運行'), t('寫回'), t('操作')], list.map(e => `<tr><td><button class="text-btn mono" data-op="showExecution" data-id="${esc(e.id)}">${esc(e.id)}</button><span class="cell-sub">${ago(e.createdAt)} · ${esc(e.requestedBy?.name || e.requestedBy?.id || '')}</span></td><td>${e.target.itemId ? idLink(e.target.itemId) : pill(t('試運行'))} ${tag(e.actionId)}<span class="cell-sub mono">${esc(e.target.locator || '')}</span></td><td class="wrap">${execState(e)}<span class="cell-sub">${esc(short(execDetail(e)))}</span></td><td>${runLink(e.rpa)}${e.rpa?.revision ? `<span class="cell-sub">v${esc(e.rpa.revision)}</span>` : ''}</td><td>${esc(effectText(e))}</td><td><div class="cell-actions">${execOps(e)}</div></td></tr>`), t('沒有執行記錄'));
+  return table([t('執行'), t('條目 / Action'), t('狀態'), t('RPA 運行'), t('寫回'), t('操作')], list.map(e => `<tr><td><button class="text-btn mono" data-op="showExecution" data-id="${esc(e.id)}">${esc(e.id)}</button><span class="cell-sub">${ago(e.createdAt)} · ${esc(e.requestedBy?.name || e.requestedBy?.id || '')}</span></td><td>${execTarget(e)}</td><td class="wrap">${execState(e)}<span class="cell-sub">${esc(short(execDetail(e)))}</span></td><td>${runLink(e.rpa)}${e.rpa?.revision ? `<span class="cell-sub">v${esc(e.rpa.revision)}</span>` : ''}</td><td>${esc(effectText(e))}</td><td><div class="cell-actions">${execOps(e)}</div></td></tr>`), t('沒有執行記錄'));
 }
 
 function execOps(e) {
@@ -701,7 +705,26 @@ function execOps(e) {
   return ops.join('');
 }
 
+function fetchExecutionHtml(e) {
+  const rows = [
+    [t('狀態'), `${execState(e)}${e.terminal ? '' : ` <span class="muted">${t('（後台執行中，關閉此窗口不影響）')}</span>`}`],
+    [t('說明'), esc(execDetail(e) || (e.terminal ? '—' : t('等待 RPA…')))],
+    ['Action', `${tag(e.actionId)} ${esc(e.actionName || '')}${e.dryRun ? ` ${pill(t('試取值'))}` : ''}`],
+    [t('調用者'), `${esc(e.requestedBy?.name || e.requestedBy?.id || '—')}${e.askId ? ` · ${t('問答')} <span class="mono">${esc(e.askId)}</span>` : ''}`],
+    [t('參數'), `<span class="mono">${esc(callerParams(e) || '—')}</span>`]
+  ];
+  if (e.target?.objectId) rows.push([t('客體'), `${idLink(e.target.objectId)} <span class="mono muted">${esc(e.target.locator || '')}</span>`]);
+  if (e.rpa) rows.push([t('RPA 運行'), `${runLink(e.rpa)}${e.rpa.status ? ` · ${esc(e.rpa.status)}` : ''}${e.rpa.expectedRevision ? ` · ${esc(t('{scene} 審閱 v{expected}', { scene: e.rpa.sceneId, expected: e.rpa.expectedRevision }))}` : ''}`]);
+  if (e.sql) rows.push(['SQL', `<pre class="mono-block">${esc(e.sql)}</pre>`]);
+  else if (e.inputs && e.rpa) rows.push([t('入參'), `<pre class="mono-block">${esc(JSON.stringify(e.inputs, null, 2))}</pre>`]);
+  if (e.failures?.length) rows.push([t('守衛不符'), table([t('出參'), t('規則'), t('期望'), t('實際')], e.failures.map(f => `<tr><td class="mono">${esc(f.output)}</td><td>${esc(f.rule)}</td><td class="mono">${esc(JSON.stringify(f.expected))}</td><td class="mono">${esc(JSON.stringify(f.actual))}</td></tr>`))]);
+  if (e.realtime && e.terminal) rows.push([t('結果'), `${realtimeCard(e.realtime)}<p class="muted small">${esc(t('數值只保留 24 小時；什麼都不寫進 Git。'))}</p>`]);
+  rows.push([t('時間'), [`${t('受理')} ${fmtTime(e.createdAt)}`, e.finishedAt ? `${t('結束')} ${fmtTime(e.finishedAt)}` : ''].filter(Boolean).join(' · ')]);
+  return `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+}
+
 function executionHtml(e) {
+  if (e.kind === 'fetch') return fetchExecutionHtml(e);
   const rows = [
     [t('狀態'), `${execState(e)}${e.terminal ? '' : ` <span class="muted">${t('（後台執行中，關閉此窗口不影響）')}</span>`}`],
     [t('說明'), esc(execDetail(e) || (e.terminal ? '—' : t('等待 RPA…')))],
@@ -765,14 +788,15 @@ Object.assign(OPS, {
 
 PAGES.executions = async ({ param }) => {
   setActions('');
-  content().innerHTML = panel(t('執行記錄'), `<div class="toolbar"><label>${t('狀態')} ${select('state', [['', t('全部')], ['accepted,submitted,running', t('進行中')], ['done', t('已完成')], ['needs_login', t('需要登入')], ['rejected', t('已拒絕')], ['expired', t('已逾時')]], '', 'id="f-state"')}</label><label class="grow">${t('條目或 Action')} ${input('q', param || '', `id="f-q" placeholder="${esc(t('例如 {example}', { example: 'B-0001 / ACT-0007' }))}"`)}</label><small id="f-count" class="muted"></small></div><div id="e-table"></div>`);
+  content().innerHTML = panel(t('執行記錄'), `<div class="toolbar"><label>${t('種類')} ${select('kind', [['', t('全部')], ['validate', tv('校驗', 'act')], ['fetch', tv('取值', 'act')]], '', 'id="f-kind"')}</label><label>${t('狀態')} ${select('state', [['', t('全部')], ['accepted,submitted,running', t('進行中')], ['done', t('已完成')], ['needs_login', t('需要登入')], ['rejected', t('已拒絕')], ['expired', t('已逾時')]], '', 'id="f-state"')}</label><label class="grow">${t('條目或 Action')} ${input('q', param || '', `id="f-q" placeholder="${esc(t('例如 {example}', { example: 'B-0001 / ACT-0007' }))}"`)}</label><small id="f-count" class="muted"></small></div><div id="e-table"></div>`);
   const load = async () => {
     const q = $('#f-q').value.trim();
-    const list = await get('/api/v1/action-executions?' + qs({ state: $('#f-state').value, limit: 200, ...(q.startsWith('ACT-') ? { actionId: q } : q ? { itemId: q } : {}) }));
+    const list = await get('/api/v1/action-executions?' + qs({ state: $('#f-state').value, kind: $('#f-kind').value, limit: 200, ...(q.startsWith('ACT-') ? { actionId: q } : q.startsWith('ASK-') ? { askId: q } : q ? { itemId: q } : {}) }));
     $('#f-count').textContent = t('{n} 條', { n: list.length });
     $('#e-table').innerHTML = executionTable(list);
   };
   $('#f-state').onchange = load;
+  $('#f-kind').onchange = load;
   let timer;
   $('#f-q').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
   await load();
@@ -780,29 +804,59 @@ PAGES.executions = async ({ param }) => {
 
 PAGES.playground = async () => {
   // 示例問題針對庫存域示例資料（知識內容為繁體中文），各語言介面都保持原文。
-  const examples = ['可售庫存怎麼算？', '可售庫存以前是不是不扣安全庫存？', 'SKU-123 在上海一號倉還有多少可售？', '可售庫存會出現負數嗎？', '「可用庫存」指什麼？', '可售庫存多久同步到搜索系統？'];
-  const rules = [tk('解析術語：別名解析為規範主體；多義別名先消歧。'), tk('動態值調用取值 Action，不使用存儲值。'), tk('按層級作答：L0 直接依據；L1 標註未驗證；L2 只作思路；E1 不得作依據並給出替代者。'), tk('引用主體 ID、斷言 ID 和層級。'), tk('未收錄就說未收錄，記為知識缺口。'), tk('用戶指出有誤時提交反饋，觸發降級和重驗。')];
+  const examples = ['可售庫存怎麼算？', '可售庫存以前是不是不扣安全庫存？', 'SKU-123 在上海一號倉還有多少可售？', 'SKU-123 現在還有多少可售？', '可售庫存會出現負數嗎？', '「可用庫存」指什麼？', '可售庫存多久同步到搜索系統？'];
+  const rules = [tk('解析術語：別名解析為規範主體；多義別名先消歧。'), tk('動態值調用取值 Action，不使用存儲值。'), tk('按層級作答：L0 直接依據；L1 標註未驗證；L2 只作思路；E1 不得作依據並給出替代者。'), tk('引用主體 ID、斷言 ID 和層級；實時值照抄〔ACT·實時·時間〕。'), tk('未收錄就說未收錄，記為知識缺口。'), tk('用戶指出有誤時提交反饋，觸發降級和重驗。')];
   content().innerHTML = `<div class="two-col"><div class="stack">${panel(t('提問'), `<div class="panel-body"><form id="ask-form">${field(t('問題'), textarea('question', examples[0], 'required style="min-height:80px;font-family:inherit"'))}<div class="field-pair">${field(t('限定主體 ID（選填，用於消歧）'), input('subjectIds', '', 'placeholder="S-INV-0012"'))}${field(t('自然語言組織'), select('compose', [['auto', t('自動（已配置 OpenRouter 則使用）')], ['llm', t('強制 OpenRouter')], ['template', t('規則模板')]], 'auto'))}</div><div class="actions" style="margin-top:12px"><button class="button primary" type="submit">${t('提問')}</button><span class="muted" style="font-size:11px">${t('以目前登入身份調用 POST /api/v1/ask')}</span></div></form><div class="chip-row" style="margin-top:12px">${examples.map(q => `<button class="button example" type="button">${esc(q)}</button>`).join('')}</div></div>`)}<div id="ask-result" class="stack"></div></div>
-    <div>${panel(t('智能體使用規約'), `<div class="panel-body prose"><ol>${rules.map(r => `<li>${t(r)}</li>`).join('')}</ol></div>`)}</div></div>`;
-  $$('.example').forEach(b => (b.onclick = () => { $('#ask-form textarea').value = b.textContent; $('#ask-form').requestSubmit(); }));
-  $('#ask-form').onsubmit = async e => {
-    e.preventDefault();
-    const d = formData($('#ask-form'));
-    $('#ask-result').innerHTML = `<div class="panel panel-body muted">${t('查詢中…')}</div>`;
-    try {
-      const r = (await post('/api/v1/ask', { question: d.question, compose: d.compose, subjectIds: d.subjectIds ? d.subjectIds.split(/[,，\s]+/).filter(Boolean) : [] })).data;
-      const askStatus = { answered: pill(t('已回答'), 'green'), ambiguous: pill(t('需要消歧'), 'amber'), uncovered: pill(t('知識庫未收錄'), 'red'), need_inputs: pill(t('需要參數'), 'amber') }[r.status];
-      const composer = r.composer.type === 'openrouter' ? `OpenRouter · ${r.composer.model}` : r.composer.type === 'template' ? t('規則模板') : t('規則');
-      $('#ask-result').innerHTML = `${panel(`${t('答案')} ${askStatus}`, `<div class="panel-body"><div class="answer">${esc(r.answer)}</div><p class="muted" style="font-size:11px;margin-top:10px">${esc(t('組織方式：{composer}', { composer }))}${r.composer.fallbackReason ? esc(t('（OpenRouter 失敗，已回退：{reason}）', { reason: r.composer.fallbackReason })) : ''}${r.gap ? esc(t(' · 已記為知識缺口 {id}', { id: r.gap.id })) : ''}</p>${r.next?.candidates ? `<div class="chip-row" style="margin-top:8px">${r.next.candidates.map(c => `<button class="button disambig" data-id="${esc(c.id)}">${esc(t('指 {name}', { name: c.name }))}</button>`).join('')}</div>` : ''}</div>`)}
-        ${r.documents?.length ? panel(t('文檔原文（補充）'), `<div class="panel-body"><p class="muted small" style="margin-bottom:8px">${esc(t('與知識的引用分開標註：文檔原文沒有層級，只作補充，不能覆蓋 L0 知識。'))}</p>${r.documents.map(x => `<div class="search-doc"><div><a href="#doc/${esc(x.docId)}${x.anchor ? `/${encodeURIComponent(x.anchor)}` : ''}"><strong>${esc(x.title)}</strong>${x.heading ? ` <span class="muted">§${esc(x.heading)}</span>` : ''}</a> <span class="mono small">${esc(x.cite)}</span>${x.linked ? ` ${pill(t('關聯了命中的主體'), 'blue')}` : ''}${x.cited ? ` ${pill(t('答案引用了'), 'green')}` : ''}</div><p class="search-snippet">${esc(x.snippet)}</p></div>`).join('')}</div>`) : ''}
-        ${r.citations?.length ? panel(t('引用'), table(['ID', t('層級'), t('內容'), ''], r.citations.map(c => `<tr><td>${idLink(c.id)}</td><td>${level(c.level)}</td><td class="wrap">${esc(c.content || '')}</td><td>${c.kind !== 'action' ? `<button class="text-btn" data-op="feedback" data-id="${esc(c.id)}">${t('反饋有誤')}</button>` : ''}</td></tr>`))) : ''}
-        ${r.realtime?.length ? panel(t('實時取值'), `<pre class="mono-block">${esc(JSON.stringify(r.realtime, null, 2))}</pre>`) : ''}
-        ${panel(t('完整回應（結構化知識）'), `<details style="padding:0 12px"><summary>${t('展開 JSON')}</summary><pre class="mono-block">${esc(JSON.stringify(r, null, 2))}</pre></details>`)}`;
-      $$('.disambig').forEach(b => (b.onclick = () => { $('#ask-form [name=subjectIds]').value = b.dataset.id; $('#ask-form').requestSubmit(); }));
-    } catch (err) {
-      $('#ask-result').innerHTML = `<div class="notice warn">${esc(err.message)}</div>`;
+    <div class="stack"><div id="plan-box"></div>${panel(t('智能體使用規約'), `<div class="panel-body prose"><ol>${rules.map(r => `<li>${t(r)}</li>`).join('')}</ol></div>`)}</div></div>`;
+  const st = { inputs: {}, seq: 0, started: 0, question: '' };
+  const askStatus = s => ({ answered: pill(t('已回答'), 'green'), ambiguous: pill(t('需要消歧'), 'amber'), uncovered: pill(t('知識庫未收錄'), 'red'), need_inputs: pill(t('需要參數'), 'amber'), fetching: pill(t('取值中'), 'blue') }[s] || '');
+  const levelCell = c => (c.kind === 'action' ? `<span class="badge rt">${esc(t('實時'))}</span>` : level(c.level));
+  const show = r => {
+    const composer = r.composer.type === 'openrouter' ? `OpenRouter · ${r.composer.model}` : r.composer.type === 'template' ? t('規則模板') : t('規則');
+    const lead = r.status === 'fetching' ? fetchingHtml(r.realtime, st.started) : r.status === 'need_inputs' || r.needInputs?.length ? needInputsHtml(r.needInputs || []) : '';
+    const staticTag = r.status === 'fetching' || r.status === 'need_inputs' ? `<span class="static-tag">${esc(t('不需要實時數據的部分'))}</span>` : '';
+    $('#ask-result').innerHTML = `${panel(`${t('答案')} ${askStatus(r.status)}`, `<div class="panel-body">${lead}${staticTag}<div class="answer">${answerHtml(r.answer)}</div><p class="muted" style="font-size:11px;margin-top:10px">${esc(t('組織方式：{composer}', { composer }))}${r.composer.fallbackReason ? esc(t('（OpenRouter 失敗，已回退：{reason}）', { reason: r.composer.fallbackReason })) : ''}${r.composer.realtimeBlocked ? esc(t('（實時數據沒有交給模型，用規則模板組織）')) : ''}${r.gap ? esc(t(' · 已記為知識缺口 {id}', { id: r.gap.id })) : ''}${r.askId ? ` · <span class="mono">${esc(r.askId)}</span>` : ''}</p>${r.next?.candidates ? `<div class="chip-row" style="margin-top:8px">${r.next.candidates.map(c => `<button class="button disambig" data-id="${esc(c.id)}">${esc(t('指 {name}', { name: c.name }))}</button>`).join('')}</div>` : ''}</div>`)}
+      ${r.realtime?.length ? panel(t('實時取值'), `<div class="panel-body">${realtimeCards(r.realtime)}</div>`) : ''}
+      ${r.documents?.length ? panel(t('文檔原文（補充）'), `<div class="panel-body"><p class="muted small" style="margin-bottom:8px">${esc(t('與知識的引用分開標註：文檔原文沒有層級，只作補充，不能覆蓋 L0 知識；文檔裡的數字不是實時值。'))}</p>${r.documents.map(x => `<div class="search-doc"><div><a href="#doc/${esc(x.docId)}${x.anchor ? `/${encodeURIComponent(x.anchor)}` : ''}"><strong>${esc(x.title)}</strong>${x.heading ? ` <span class="muted">§${esc(x.heading)}</span>` : ''}</a> <span class="cite-doc">${esc(x.cite)}</span>${x.linked ? ` ${pill(t('關聯了命中的主體'), 'blue')}` : ''}${x.cited ? ` ${pill(t('答案引用了'), 'green')}` : ''}</div><p class="search-snippet">${esc(x.snippet)}</p></div>`).join('')}</div>`) : ''}
+      ${r.citations?.length ? panel(t('引用'), table(['ID', t('層級'), t('內容'), ''], r.citations.map(c => `<tr><td>${idLink(c.id)}</td><td>${levelCell(c)}</td><td class="wrap">${esc(c.content || '')}${c.cite ? ` <span class="cite-rt">${esc(c.cite)}</span>` : ''}</td><td>${c.kind !== 'action' ? `<button class="text-btn" data-op="feedback" data-id="${esc(c.id)}">${t('反饋有誤')}</button>` : ''}</td></tr>`))) : ''}
+      ${panel(t('完整回應（結構化知識）'), `<details style="padding:0 12px"><summary>${t('展開 JSON')}</summary><pre class="mono-block">${esc(JSON.stringify(r, null, 2))}</pre></details>`)}`;
+    $('#plan-box').innerHTML = r.plan ? panel(t('取值規劃'), `<div class="panel-body">${planHtml(r.plan)}</div>`) : '';
+    $$('.disambig').forEach(b => (b.onclick = () => { $('#ask-form [name=subjectIds]').value = b.dataset.id; $('#ask-form').requestSubmit(); }));
+    $('#need-ask')?.addEventListener('click', () => {
+      const values = {};
+      $$('#ask-result .need-box [name]').forEach(el => { values[el.name] = el.value; });
+      const more = needInputsPayload(values);
+      for (const [id, v] of Object.entries(more)) st.inputs[id] = { ...(st.inputs[id] || {}), ...v };
+      ask(true);
+    });
+  };
+  // 取值進行中：按 retryAfterMs 讀 GET /asks/{askId}，取到值後換成完整答案；換了問題就停
+  const poll = async (r, seq) => {
+    while (r.status === 'fetching' && seq === st.seq && document.body.contains($('#ask-result'))) {
+      await new Promise(res => setTimeout(res, r.retryAfterMs || 2000));
+      if (seq !== st.seq) return;
+      r = await get(`/api/v1/asks/${encodeURIComponent(r.askId)}`);
+      if (seq === st.seq && document.body.contains($('#ask-result'))) show(r);
     }
   };
+  const ask = async (keepInputs = false) => {
+    const d = formData($('#ask-form'));
+    if (!keepInputs || d.question !== st.question) st.inputs = keepInputs ? st.inputs : {};
+    st.question = d.question;
+    const seq = ++st.seq;
+    st.started = Date.now();
+    $('#ask-result').innerHTML = `<div class="panel panel-body muted">${t('查詢中…')}</div>`;
+    try {
+      const r = (await post('/api/v1/ask', { question: d.question, compose: d.compose, subjectIds: d.subjectIds ? d.subjectIds.split(/[,，\s]+/).filter(Boolean) : [], inputs: st.inputs, wait: 8 })).data;
+      if (seq !== st.seq) return;
+      show(r);
+      if (r.status === 'fetching') await poll(r, seq);
+    } catch (err) {
+      if (seq === st.seq) $('#ask-result').innerHTML = `<div class="notice warn">${esc(err.message)}</div>`;
+    }
+  };
+  $$('.example').forEach(b => (b.onclick = () => { $('#ask-form textarea').value = b.textContent; $('#ask-form').requestSubmit(); }));
+  $('#ask-form').onsubmit = e => { e.preventDefault(); ask(false); };
 };
 
 PAGES.prompt = async () => {
@@ -1041,8 +1095,8 @@ PAGES.repo = async () => {
 PAGES.llm = async () => {
   const s = await get('/admin/api/settings');
   const l = s.llm;
-  content().innerHTML = `<div class="two-col"><div>${panel('OpenRouter', `<div class="panel-body"><form id="llm-form">${field('API Key', input('apiKey', l.apiKey, 'type="password" autocomplete="off" placeholder="sk-or-…"'), l.apiKeySource ? t('由環境變數 {name} 提供', { name: l.apiKeySource.replace('env:', '') }) : t('只存本地 settings.json，不入知識倉庫'))}${field(t('模型'), input('model', l.model, 'placeholder="anthropic/claude-sonnet-4.5"'), t('OpenRouter 模型 ID，可隨時更換'))}${field(t('API 地址'), input('baseUrl', l.baseUrl))}<div class="field-pair">${field('Temperature', input('temperature', l.temperature, 'type="number" step="0.1" min="0" max="1"'))}${field(t('超時（毫秒）'), input('timeoutMs', l.timeoutMs, 'type="number" min="1000"'))}</div>${field(t('應用名稱（X-Title）'), input('appTitle', l.appTitle))}<div class="actions" style="margin-top:14px"><button class="button" type="button" id="llm-test">${t('測試')}</button><button class="button primary" type="submit">${t('保存')}</button></div></form></div>`)}</div>
-    <div>${panel(t('說明'), `<div class="panel-body prose"><p>${t('消費型 API 的 <code>/ask</code> 先按規約完成術語解析、動態取值和知識檢索，再把結構化知識交給模型組織成自然語言。')}</p><ul><li>${t('模型只能依據提供的知識作答，每個結論標註〔ID·層級〕。')}</li><li>${t('模型返回的引用會被校驗，不在知識範圍內的 ID 會被丟棄。')}</li><li>${t('未配置或調用失敗時，自動回退為規則模板組織的答案。')}</li><li>${t('答案使用與問題相同的語言；無法判斷時使用提問者的介面語言。')}</li></ul></div>`)}</div></div>`;
+  content().innerHTML = `<div class="two-col"><div>${panel('OpenRouter', `<div class="panel-body"><form id="llm-form">${field('API Key', input('apiKey', l.apiKey, 'type="password" autocomplete="off" placeholder="sk-or-…"'), l.apiKeySource ? t('由環境變數 {name} 提供', { name: l.apiKeySource.replace('env:', '') }) : t('只存本地 settings.json，不入知識倉庫'))}${field(t('模型'), input('model', l.model, 'placeholder="anthropic/claude-sonnet-4.5"'), t('OpenRouter 模型 ID，可隨時更換'))}${field(t('API 地址'), input('baseUrl', l.baseUrl))}<div class="field-pair">${field('Temperature', input('temperature', l.temperature, 'type="number" step="0.1" min="0" max="1"'))}${field(t('超時（毫秒）'), input('timeoutMs', l.timeoutMs, 'type="number" min="1000"'))}</div>${field(t('應用名稱（X-Title）'), input('appTitle', l.appTitle))}${field(t('實時數據交給模型組織答案'), select('shareRealtime', [['true', t('交給模型（不含標成「不交給模型」的欄位）')], ['false', t('不交：有實時值的問答用規則模板組織')]], String(l.shareRealtime !== false)), t('取值 Action 返回的業務數據會發送到 OpenRouter；不允許時關掉'))}<div class="actions" style="margin-top:14px"><button class="button" type="button" id="llm-test">${t('測試')}</button><button class="button primary" type="submit">${t('保存')}</button></div></form></div>`)}</div>
+    <div>${panel(t('說明'), `<div class="panel-body prose"><p>${t('消費型 API 的 <code>/ask</code> 先按規約完成術語解析、動態取值和知識檢索，再把結構化知識交給模型組織成自然語言。')}</p><ul><li>${t('模型只能依據提供的知識作答，每個結論標註〔ID·層級〕。')}</li><li>${t('模型返回的引用會被校驗，不在知識範圍內的 ID 會被丟棄。')}</li><li>${t('未配置或調用失敗時，自動回退為規則模板組織的答案。')}</li><li>${t('答案使用與問題相同的語言；無法判斷時使用提問者的介面語言。')}</li><li>${t('動態問題先調用取值 Action：實時值照抄〔ACT·實時·時間〕，取值失敗時不給數字。')}</li></ul></div>`)}</div></div>`;
   $('#llm-form').onsubmit = async e => { e.preventDefault(); try { await put('/admin/api/settings/llm', formData($('#llm-form'))); toast(t('已保存')); render(); } catch (err) { showError(err); } };
   $('#llm-test').onclick = async () => { try { const r = await post('/admin/api/settings/llm/test'); toast(t('可用：{model}', { model: r.data.model })); } catch (e) { showError(e); } };
 };

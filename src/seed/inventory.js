@@ -65,8 +65,11 @@ export async function seedInventory(ctx, principal) {
     const fAtp = store.upsertAction(t, {
       name: '查詢可售庫存（SKU，倉庫）', kind: '取值', pipelineId: gw.id, objectKinds: ['API'],
       request: { method: 'GET', path: '/inventory/v1/availability', query: { sku: '{input.sku}', warehouse: '{input.warehouse}' } },
-      inputs: [{ name: 'sku', label: 'SKU', required: true, pattern: 'SKU-\\d+' }, { name: 'warehouse', label: '倉庫', required: true, fromObjects: '物理' }],
-      output: { path: 'available_qty', unit: '件', label: '可售庫存' }, permission: 'consumer', description: '經 API 網關實時查詢某 SKU 在某倉的可售庫存'
+      inputs: [{ name: 'sku', label: 'SKU', required: true, pattern: 'SKU-\\d+', example: 'SKU-123' }, { name: 'warehouse', label: '倉庫', required: true, from: { objects: '物理' } }],
+      output: { path: 'available_qty', unit: '件', label: '可售庫存' },
+      result: { shape: 'value', fields: [{ name: 'available_qty', label: '可售庫存', type: 'integer', unit: '件' }] },
+      answers: { questions: ['SKU-123 在上海一號倉還有多少可售？', '某個 SKU 現在還有多少可售庫存？'], keywords: ['可售', '還有多少', '庫存數量'] },
+      permission: 'consumer', description: '經 API 網關實時查詢某 SKU 在某倉的可售庫存'
     }, principal);
     return { vField: vField.id, vApi: vApi.id, vCfg: vCfg.id, fAtp: fAtp.id };
   });
@@ -140,6 +143,14 @@ export async function seedInventory(ctx, principal) {
 
   // 5. 文檔庫：初始文件夾與標籤；DOC-0001 接管 O-0001（從 v3 起算，v4 小修）；SOP 草稿 DOC-0002；《知識庫寫作指南》DOC-0003
   const docs = await seedDocuments(store, principal, ids, made);
+  // 取值 Action 的倉庫參數：已登記的物理客體只有兩個倉，附件《倉庫代碼對照表》裡有六個，兩邊合併（設計 fetch-actions.md §6.2）。
+  // 只在新載入時加；補齊舊版示例時不改已有的 Action。
+  const codes = store.docs.files.findByName('庫存', '倉庫代碼對照表.csv');
+  const atp = store.actions.get(dyn.fAtp);
+  if (codes && atp) {
+    const inputs = atp.inputs.map(d => (d.name === 'warehouse' ? { ...d, from: { objects: '物理', file: codes.id, match: ['倉庫名稱', '倉庫代碼'], value: '倉庫代碼' } } : d));
+    await store.tx(principal, `[示例] 取值 Action ${atp.id}：倉庫參數的可選值加上附件 ${codes.id}《倉庫代碼對照表》`, t => store.upsertAction(t, { ...atp, inputs }, principal));
+  }
 
   return { subjects: Object.keys(ids).length, focus: ids.atp, ids, docs, docsAdded: Object.keys(docs).length };
 }

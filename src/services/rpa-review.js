@@ -89,6 +89,14 @@ export function actionDrift(action, contract, number) {
   for (const e of action.check?.expect || []) {
     if (!(root(e.output) in contract.outputs)) add('error', 'guard_output_removed', e.output, tr('v{n} 沒有出參 {name}：這項判定規則會永遠不通過，要改掉或刪掉', { n: number, name: e.output }));
   }
+  if (action.kind === '取值') {
+    // 取值：返回欄位引用的出參（SQL 場景的列名在 rows 裡，不在契約裡，不檢查；SQL 入參被刪時上面的 input_removed 已報）
+    if (!action.result?.table) {
+      for (const f of action.result?.fields || []) {
+        if (!(root(f.name) in contract.outputs)) add('error', 'field_output_removed', f.name, tr('v{n} 沒有出參 {name}：返回欄位要改掉或刪掉', { n: number, name: f.name }));
+      }
+    }
+  }
   const ev = action.evidence || {};
   for (const name of new Set([...(ev.keep || []), ...(ev.digest || [])])) {
     if (!(root(name) in contract.outputs) && !out.some(p => p.name === name)) add('warn', 'evidence_output_removed', name, tr('v{n} 沒有出參 {name}：證據裡不會再有這一項', { n: number, name }));
@@ -171,6 +179,7 @@ export function adoptedAction(action, group) {
     ...action,
     rpa: { ...action.rpa, revision: group.to, contentHash: group.contentHash, loginRole: group.contract.loginRole },
     review: { readOnly: true },
-    enabled: action.review?.readOnly === true ? action.enabled !== false : true
+    // 還沒列出返回欄位的取值草稿不能啟用（buildRpaAction 會拒絕），採用後仍是草稿
+    enabled: action.review?.readOnly === true ? action.enabled !== false : !(action.kind === '取值' && !action.result?.fields?.length)
   };
 }

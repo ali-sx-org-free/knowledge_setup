@@ -50,7 +50,9 @@ export const DEFAULT_SETTINGS = {
     baseUrl: 'https://openrouter.ai/api/v1',
     temperature: 0.1,
     timeoutMs: 45000,
-    appTitle: 'Supply Chain Knowledge MVP'
+    appTitle: 'Supply Chain Knowledge MVP',
+    // 實時取值的數據交給模型組織答案（設計 fetch-actions.md §12）；關掉時有實時值的問答一律用模板組織
+    shareRealtime: true
   },
   admin: { passwordHash: '', salt: '' },
   apiKeys: []

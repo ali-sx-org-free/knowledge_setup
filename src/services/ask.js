@@ -275,6 +275,29 @@ export class AskService {
     return { picks: limited, candidates: summary, method, gate: strong, available };
   }
 
+  /**
+   * 試問（編輯器，§8.2）：一個示例問題會不會選中這個 Action、抽出什麼參數。只規劃，不調用。
+   * 只看這一個 Action（不和其他候選比較）；gate 是問題像不像動態問題。
+   */
+  async trialPlan(action, question, principal) {
+    const q = String(question || '').trim();
+    if (!q) throw new RuleError(tr('{field} 必填', { field: 'question' }), 400, 'invalid_input');
+    const prep = await this.fetcher.prepare(action, { question: q, principal, dryRun: true });
+    const format = callerDefs(action).find(d => d.required && d.pattern && prep.sources[d.name]?.source === 'question');
+    const c = { action, prep, format: format ? { input: format.name } : null };
+    const { score, reasons } = this.scoreCandidate(c, q);
+    const dynamic = DYNAMIC_RE.test(q);
+    const weak = WEAK_DYNAMIC_RE.test(q);
+    const gate = dynamic || !!format || (weak && score > 0);
+    return {
+      picked: gate && (score > 0 || dynamic || !!format),
+      gate, dynamic, score, reasons,
+      inputs: prep.inputs, sources: prep.sources,
+      missing: prep.missing.map(m => ({ name: m.name, label: m.label || m.name })),
+      object: prep.object ? { id: prep.object.id, name: prep.object.name } : null
+    };
+  }
+
   /** 取值失敗或參數錯誤時的一條實時結果（不帶任何數值）。 */
   failedRealtime(c, err) {
     return { actionId: c.action.id, name: c.action.name, inputs: c.prep?.inputs || {}, state: 'failed', stateName: tr('取值失敗'), terminal: true, error: err.message, reason: err.code || null };
@@ -608,7 +631,8 @@ export class AskService {
     let composer = { type: 'template' };
     const useLlm = compose === 'llm' || (compose === 'auto' && this.llm?.enabled);
     const blocked = okRealtime.length && !this.shareRealtime();
-    if (useLlm && blocked && compose === 'auto') composer = { type: 'template', fallbackReason: tr('設定不允許把實時數據交給模型，改用規則模板') };
+    // 設定不允許把實時數據交給模型：自動模式改用規則模板（強制模型時只交知識，不交實時值）
+    if (useLlm && blocked && compose === 'auto') composer = { type: 'template', realtimeBlocked: true };
     if (useLlm && !(blocked && compose === 'auto')) {
       try {
         const r = await this.llmAnswer({ question, cards, realtime: blocked ? [] : realtime, resolution: base.resolution, model, documents });

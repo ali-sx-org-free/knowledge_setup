@@ -45,8 +45,8 @@ const canDelegateConfirm = p => p?.kind === 'agent' && p.role === 'contributor' 
 const ITEM_KIND_LABEL = { assertion: tk('斷言'), relation: tk('關係'), binding: tk('綁定') };
 /** Action 審閱版本裡算的部分：寫入後生效的設定（不含時間、審計欄位；只讀確認只看是否確認；新建時不含預計的 ID）。 */
 const actionSpec = (a, creating) => {
-  const { updatedAt, change, review, id, ...rest } = a;
-  return { ...rest, ...(creating ? {} : { id }), ...(review ? { review: { readOnly: review.readOnly === true } } : {}) };
+  const { updatedAt, change, review, id, convertedFrom, ...rest } = a;
+  return { ...rest, ...(creating ? {} : { id }), ...(review ? { review: { readOnly: review.readOnly === true } } : {}), ...(convertedFrom ? { convertedFrom: { kind: convertedFrom.kind } } : {}) };
 };
 const notFound = (what, id) => new RuleError(tr('找不到{what} {id}', { what: tr(what), id }), 404, 'not_found');
 
