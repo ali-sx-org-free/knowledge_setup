@@ -272,7 +272,7 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
     <div class="ed-section"><h4 class="dialog-h">${esc(t('1. 基本'))}</h4>
       <div class="field-pair">${field(t('名稱'), input('name', base.name || '', `placeholder="${esc(t('例如：按補貨單號查明細'))}"`))}${field(t('適用的客體種類'), select('objectKind', kinds.map(k => [k, tv(k)]), kind))}</div>
       <div class="field-pair">${field(t('說明（選填）'), input('description', base.description || ''))}${field(t('誰可以調用'), select('permission', ['consumer', 'contributor', 'owner'].map(r => [r, ctx.mapText(ctx.ROLE_TEXT, r)]), base.kind === '取值' ? base.permission || 'consumer' : 'consumer'))}</div>
-      <div class="field-pair">${field(t('能回答的問題（一行一個，2～5 個）'), textarea('questions', (base.answers?.questions || []).join('\n'), `rows="3" placeholder="${esc(t('例如：補貨單 RO2026121800012 到哪一步了？'))}"`))}${field(t('關鍵詞（逗號分隔）'), input('keywords', (base.answers?.keywords || []).join('，'), `placeholder="${esc(t('例如：補貨單，狀態，進度'))}"`))}</div></div>
+      <div class="field-pair fe-top">${field(t('能回答的問題（一行一個，2～5 個）'), textarea('questions', (base.answers?.questions || []).join('\n'), `rows="3" placeholder="${esc(t('例如：補貨單 RO2026121800012 到哪一步了？'))}"`))}${field(t('關鍵詞（逗號分隔）'), input('keywords', (base.answers?.keywords || []).join('，'), `placeholder="${esc(t('例如：補貨單，狀態，進度'))}"`))}</div></div>
     <div class="ed-section"><h4 class="dialog-h">${esc(t('2. 客體定位怎麼拆'))}</h4>
       <div class="field-pair">${field(t('定位格式（正則）'), input('pattern', base.locator?.pattern || '', 'class="mono" spellcheck="false"'))}${field(t('定位示例'), input('example', base.locator?.example || '', 'spellcheck="false"'))}</div>
       <div class="ed-groups" id="ed-groups"></div></div>

@@ -1156,6 +1156,7 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .need-action+.need-action{margin-top:8px;padding-top:8px;border-top:1px solid #f0e4c6}
 /* 取值 Action 編輯器 */
 .fe-hint{font-size:11px;color:var(--muted);margin:0 0 8px}
+.fe-top>label.field{align-content:start}
 .fe-sql{min-height:120px;font-size:12px}
 .sql-checks{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;margin-top:6px}
 .sql-checks .ok{color:var(--success)}

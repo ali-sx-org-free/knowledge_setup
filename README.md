@@ -144,7 +144,7 @@ knowledge/
 
 ## 接入瀏覽器 RPA
 
-RPA 中審閱過的只讀場景可以註冊成「RPA 管道 + 校驗 Action」，用來確認數據表等客體真實存在，通過後把綁定從 L1 升為 L0。完整設計見 [docs/design/rpa-integration.md](docs/design/rpa-integration.md)。第一期只支持「校驗 · 客體存在」、手動發起；取值、斷言內容比對和定期複驗在第二期。
+RPA 中審閱過的只讀場景可以註冊成「RPA 管道 + 校驗 Action」，用來確認數據表等客體真實存在，通過後把綁定從 L1 升為 L0。完整設計見 [docs/design/rpa-integration.md](docs/design/rpa-integration.md)。校驗支持「客體存在」、手動發起；RPA 場景也可以做成取值 Action，讓問答實時讀數據（見下一節）。斷言內容比對和定期複驗在第二期。
 
 **RPA 那邊的準備（只需設定，不需要升級 RPA）：**
 
@@ -168,9 +168,21 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 **智能體經 API 註冊（授權註冊）：** 管理員在「智能體 + 貢獻者」金鑰上疊加附加權限 `actions:register`（**接入 › API 金鑰** 的 **Action 權限**），這把金鑰就可以在用戶審閱並同意後經 API 讀場景目錄和契約、註冊 Action（綁到管道、鎖定場景目前的發布版本並確認只讀）、修改 Action、採用新發布版本。規則與授權確認 L0 相同：先 `dryRun` 拿到 `reviewVersion` 交給用戶審閱，寫入時必須附上（不附 400，審閱後變了 409）；啟用時向 RPA 核對版本、內容雜湊和映射；審計記為這把金鑰並標「授權註冊」。管道本身和試運行仍只限負責人；把 Action 掛到客體只要貢獻者。見 [docs/api/action-register.md](docs/api/action-register.md)。
 
-想不接真實 RPA 先看一遍：`npm run demo:rpa` 會啟動示意 RPA 和一個預填了 22 個 Action（16 個待審閱）的知識庫，打開 http://127.0.0.1:8090，密碼 `demo-pass`。
+想不接真實 RPA 先看一遍：`npm run demo:rpa` 會啟動示意 RPA（能真的「運行」，用極簡 SQL 引擎算結果）和一個預填了 24 個 Action（22 個校驗，其中 16 個待審閱；2 個取值）的知識庫，打開 http://127.0.0.1:8090，密碼 `demo-pass`。在 **接入 › 問答測試** 問「補貨單 RO2026121800012 到哪一步了？」，約 6 秒後拿到實時答案（`DEMO_RUN_MS` 可以調運行時長）。
 
 執行記錄存在 `DATA_DIR/executions/<倉庫>/`，不進知識倉庫；服務重啟後未結束的執行會用原冪等鍵繼續，不會重複派發。
+
+## 取值 Action：問答讀實時數據
+
+知識和文檔是靜態的；庫存、單據狀態、進度這類動態值由取值 Action 在問答時實時讀取，和知識、文檔一起組成答案。完整設計見 [docs/design/fetch-actions.md](docs/design/fetch-actions.md)。
+
+- **兩種管道。** HTTP（同步，例如示例資料的 `ACT-0004` 查詢可售庫存）和 RPA（異步，例如 DMS 的 SQL 查詢場景）。RPA 取值沿用校驗 Action 的場景版本鎖定和只讀確認。
+- **參數只能填進宣告過的位置。** 每個調用者入參要有格式（正則）、可選值，或者來自客體、CSV 附件（例如《倉庫代碼對照表》把「上海二號倉」換成 `SH02`）。SQL 場景存的是一段模板：`WHERE order_no = {input.orderNo} LIMIT 1`，知識庫把參數轉成字面量；保存時檢查單條、只讀、要有 LIMIT、參數不放在引號裡。
+- **結果有結構。** 單值、一條記錄或表格；只返回宣告的欄位，有行數上限；狀態碼和倉庫代碼按 Action 裡的對照或附件翻譯成名稱；`private` 欄位不交給模型。數值只在執行記錄裡保留 24 小時，什麼都不寫進 Git。
+- **問答先規劃再取值。** 候選是命中主體掛著的取值 Action，以及問題裡出現了它的參數格式的 Action；配置了模型時由模型挑選，否則按規則打分。一次最多 3 個取值，其中 RPA 最多 2 個。`/ask` 預設最多等 20 秒（`wait` 可調）：沒等到時先答不需要實時數據的部分，`status` 是 `fetching`，按 `retryAfterMs` 讀 `GET /api/v1/asks/{askId}`；缺參數時 `status` 是 `need_inputs`，列出可選值，帶上 `inputs` 重問。實時值的引用寫成〔ACT-0028·實時·12-20 10:32〕，沒有層級；取不到就說取不到。動態問題沒有能用的取值 Action 時記缺口「缺取值 Action」。
+- **智能體直接調用。** `GET /api/v1/actions/catalog` 查能用的取值 Action（能回答的問題、入參和可選值、返回欄位）；`POST /api/v1/actions/{id}/invoke` 調用，RPA 沒等到時返回 202 和輪詢地址。同一組參數 60 秒內走快取；每把金鑰每分鐘有次數上限（RPA 預設 20，HTTP 120）。
+- **在後台建。** **動力層 › 場景目錄** 裡場景的 **詳情** › **新建取值 Action** 打開取值編輯器：查詢（SQL 即時檢查和代入示例）、調用者入參、返回欄位（試取值後從返回的列生成）、守衛、試取值與試問。主體頁、客體頁有「實時查詢」一節。**設定 › 自然語言** 可以關掉「實時數據交給模型組織答案」，關掉後有實時值的問答改用規則模板。
+- **現有的校驗 Action 直接轉成取值。** 在 **動力層 › Action** 勾選後點 **轉成取值**：ID、場景、定位和「等於」守衛不變，證據、排程和數據欄位上的「非空」守衛去掉，只讀確認要重做。表結構這類沒有調用者入參的可以整組 **轉成取值並確認只讀**（一次 Git 提交）；SQL 取樣這類要逐個打開編輯器寫查詢條件、挑返回欄位；預發環境的不預設勾選；還有沒結束的執行時拒絕。API 是 `POST /api/v1/actions/convert-plan` 和 `POST /api/v1/actions/convert`（授權金鑰要逐個附計劃的 `reviewVersion`）。
 
 ## 文檔庫
 
@@ -241,6 +253,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 別名三條規則（只經別名關係、可一詞多義、檢索先解析） | `createSubject`、`resolveTerms` |
 | 有效期初值 30 / 90 / 180 天，負責人可按主體調整 | `config.yaml`、主體 `expiryDays` |
 | 動態值不存儲，經取值 Action 實時獲取；MVP 只讀 | `src/services/actions.js` |
+| 取值 Action：調用者入參、SQL 模板、結構化結果、RPA 取值、問答規劃與輪詢、校驗 → 取值轉換（[設計](docs/design/fetch-actions.md)） | `src/store/fetch-spec.js`、`src/services/fetch.js`、`src/services/ask.js`、`src/services/fetch-convert.js`、`web/assets/fetch.js` |
 | RPA 管道與校驗 Action：場景契約、草稿、版本鎖定、異步執行與判定、寫回前的過期檢查 | `src/store/rpa.js`、`src/services/rpa.js`、`src/services/executions.js`、`KnowledgeStore.applyExecutionResult` |
 | 註冊和修改 Action 只限負責人，除非管理員在「智能體 + 貢獻者」金鑰上疊加 `actions:register`（dryRun 後必須附審閱版本，啟用時向 RPA 核對版本與映射；管道本身仍只限負責人，見 [授權註冊](docs/api/action-register.md)） | `actionMode`、`planAction`、`upsertAction`、`requireActionRegister` |
 | 智能體使用規約 6 步（解析、動態值、按層級、引用、未收錄、反饋） | `src/services/ask.js` |
