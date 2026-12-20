@@ -1,7 +1,7 @@
 // 後台取值介面的純函數（web/assets/fetch.js）：引用顏色、缺參數表單、SQL 即時檢查、代入示例、實時取值卡片。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { citeClass, answerHtml, cellText, needInputsPayload, sqlChecks, inputRefsOf, sqlExample, realtimeCard, needInputsHtml, planHtml } from '../web/assets/fetch.js';
+import { fieldOn, citeClass, answerHtml, cellText, needInputsPayload, sqlChecks, inputRefsOf, sqlExample, realtimeCard, needInputsHtml, planHtml } from '../web/assets/fetch.js';
 
 test('引用：實時值、文檔原文、知識各用一種顏色；答案先轉義', () => {
   assert.equal(citeClass('〔ACT-0031·實時·12-20 10:32〕'), 'cite-rt');
@@ -55,4 +55,14 @@ test('實時取值卡片：記錄、表格、查無資料、失敗；缺參數�
   assert.match(plan, /ACT-0004/);
   assert.match(plan, /已選/);
   assert.match(plan, /未選/);
+});
+
+test('返回欄位的預設勾選：已宣告的欄位才勾上；還沒宣告欄位的非 SQL 場景全部勾上', () => {
+  const declared = [{ name: 'ddl', type: 'text' }];
+  assert.equal(fieldOn('ddl', declared, null), true);
+  assert.equal(fieldOn('instanceId', declared, null), false, '修改已有的取值 Action：契約裡多出來的出參不預設返回');
+  assert.equal(fieldOn('environment', declared, null), false);
+  assert.equal(fieldOn('instanceId', [], null), true, '新建：非 SQL 場景的出參預設全部返回');
+  assert.equal(fieldOn('order_no', [], 'sql'), false, 'SQL 場景等試取值後再選');
+  assert.equal(fieldOn('order_no', [{ name: 'order_no' }], 'sql'), true);
 });

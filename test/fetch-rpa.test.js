@@ -132,6 +132,35 @@ test('問答沒等到：先答不需要實時數據的部分，之後讀 GET /as
   assert.equal((await consumer('GET', '/api/v1/asks/ASK-nope')).status, 404);
 });
 
+test('沒等到的 RPA 取值跑完後也進快取：快取時間內再調用或再問，不重新派發', async () => {
+  rpa.state.hold = true;
+  const first = await consumer('POST', `/api/v1/actions/${ids.head}/invoke`, { inputs: { orderNo: 'RO2026121800014' }, wait: 0 });
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const { executionId, statusUrl } = first.body.data;
+  rpa.state.hold = false;
+  await until(async () => (await consumer('GET', statusUrl)).body.data.terminal);
+  await wait(5);
+  const runs = rpa.state.runs.size;
+  const again = await consumer('POST', `/api/v1/actions/${ids.head}/invoke`, { inputs: { orderNo: 'RO2026121800014' }, wait: 0 });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.data.cached, true);
+  assert.equal(again.body.data.executionId, executionId, '用的是跑完的那次執行');
+  assert.equal(rpa.state.runs.size, runs, '不重新派發');
+
+  rpa.state.hold = true;
+  const q = '補貨單 RO2026121800015 到哪一步了？';
+  const asked = (await consumer('POST', '/api/v1/ask', { question: q, compose: 'template', wait: 0 })).body.data;
+  assert.equal(asked.status, 'fetching', JSON.stringify(asked));
+  rpa.state.hold = false;
+  await until(async () => (await consumer('GET', asked.statusUrl)).body.data.status !== 'fetching');
+  await wait(5);
+  const before = rpa.state.runs.size;
+  const second = (await consumer('POST', '/api/v1/ask', { question: q, compose: 'template', wait: 0 })).body.data;
+  assert.equal(second.status, 'answered', JSON.stringify(second));
+  assert.equal(second.realtime[0].cached, true);
+  assert.equal(rpa.state.runs.size, before, '再問不重新派發');
+});
+
 test('每次問答最多 2 個 RPA 取值（KNOWLEDGE_ASK_MAX_RPA）', async () => {
   const q = '補貨單 RO2026121800012 的狀態和明細？哪些 SKU 揀了多少';
   const both = (await consumer('POST', '/api/v1/ask', { question: q, compose: 'template', wait: 10 })).body.data;

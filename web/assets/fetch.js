@@ -234,6 +234,8 @@ const isSqlName = (name, value) => /^sql(text)?$/i.test(name) || /^\s*(SELECT|WI
 const codesText = codes => Object.entries(codes || {}).map(([k, v]) => `${k}=${v}`).join('; ');
 const parseCodes = s => Object.fromEntries(String(s || '').split(/[;；\n]+/).map(x => x.split(/[=＝]/)).filter(p => p.length >= 2 && p[0].trim() && p.slice(1).join('=').trim()).map(p => [p[0].trim(), p.slice(1).join('=').trim()]));
 const splitList = s => String(s || '').split(/[\n,，、]+/).map(x => x.trim()).filter(Boolean);
+/** 返回欄位的預設勾選：已宣告的欄位勾上；Action 還沒宣告欄位時，非 SQL 場景的出參全部勾上（SQL 場景等試取值後再選）。 */
+export const fieldOn = (name, declared = [], sqlName = null) => declared.some(f => f.name === name) || (!sqlName && !declared.length);
 
 /**
  * 新建、修改 RPA 取值 Action，也用於把校驗 Action 轉成取值（mode = convert，同一個 ID）。
@@ -336,7 +338,7 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
     const names = st.fieldNames;
     $('#fe-fields').innerHTML = names.length ? `<div class="table-scroll"><table class="fe-table"><thead><tr><th class="cb">${esc(t('返回'))}</th><th>${esc(t('欄位'))}</th><th>${esc(t('標籤'))}</th><th>${esc(t('類型'))}</th><th>${esc(t('單位'))}</th><th>${esc(t('代碼翻譯（代碼=名稱; …）'))}</th><th class="cb">${esc(t('主值'))}</th><th class="cb">${esc(t('不交給模型'))}</th></tr></thead><tbody>${names.map(n => {
       const f = prev.get(n) || fieldBy.get(n) || { name: n, type: /sql|ddl|create|text/i.test(n) ? 'text' : 'string' };
-      const on = prev.has(n) ? prev.get(n).on : fieldBy.has(n) || !sqlName;
+      const on = prev.has(n) ? prev.get(n).on : fieldOn(n, res.fields || [], sqlName);
       return `<tr class="${on ? '' : 'off'}"><td class="cb"><input type="checkbox" name="f.on:${esc(n)}" ${on ? 'checked' : ''}></td><td class="mono">${esc(n)}</td><td>${input(`f.label:${n}`, f.label || outputs[n]?.description?.slice(0, 40) || '')}</td><td>${select(`f.type:${n}`, FIELD_TYPE_OPTIONS.map(([v, l]) => [v, t(l)]), f.type || 'string')}</td><td>${input(`f.unit:${n}`, f.unit || '')}</td><td>${input(`f.codes:${n}`, codesText(f.codes), 'spellcheck="false"')}</td><td class="cb"><input type="radio" name="f.primary" value="${esc(n)}" ${(res.primary || names[0]) === n ? 'checked' : ''}></td><td class="cb"><input type="checkbox" name="f.private:${esc(n)}" ${f.private ? 'checked' : ''}></td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="muted small">${esc(t('還沒有欄位：先存為草稿並試取值，再用返回的列名生成；或者手動加一個。'))}</p>`;
     $('#fe-from-trial').hidden = !st.trialColumns.length;
@@ -467,7 +469,12 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
     try {
       if (b.id === 'fe-add-field') {
         const name = (window.prompt(t('欄位名（出參或列名）')) || '').trim();
-        if (name && !st.fieldNames.includes(name)) { st.fieldNames.push(name); drawFields(); }
+        if (name && !st.fieldNames.includes(name)) {
+          st.fieldNames.push(name);
+          drawFields();
+          const box = root().querySelector(`[name="${CSS.escape(`f.on:${name}`)}"]`);
+          if (box) { box.checked = true; box.closest('tr')?.classList.remove('off'); }
+        }
       }
       if (b.id === 'fe-from-trial') {
         for (const c of st.trialColumns) if (!st.fieldNames.includes(c)) st.fieldNames.push(c);
