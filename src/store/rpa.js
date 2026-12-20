@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import { RuleError } from './validity.js';
 import { tr, tk } from '../i18n/index.js';
+import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, checkSqlTemplate, renderSql } from './fetch-spec.js';
 
 const clean = v => (typeof v === 'string' ? v.trim() : v);
 const TARGETS = ['local', 'remote', 'any'];
@@ -79,13 +80,16 @@ export const STALE_REASONS = {
 const isScalar = v => ['string', 'number', 'boolean'].includes(typeof v);
 
 /**
- * 校驗並規範化 RPA Action 的專屬欄位。第一期只支持「校驗 · exists」：
- * 參數全部來自客體定位與固定值，調用者不能傳入參；成功要滿足全部守衛（expect）。
+ * 校驗並規範化 RPA Action 的專屬欄位。
+ *  - 校驗 · exists：參數全部來自客體定位與固定值，調用者不能傳入參；成功要滿足全部守衛（expect）。
+ *  - 取值（docs/design/fetch-actions.md §6）：另外接受調用者入參 {input.x}（inputs[] 宣告格式或可選值）、
+ *    SQL 模板（rpa.sqlInput 指出哪個場景入參是 SQL）和返回結果（result）；守衛可以為空，對不上就不返回數據。
  */
 export function normalizeRpaAction(input) {
-  if (input.kind !== '校驗') throw new RuleError(tr('RPA 管道第一期只支持「校驗」Action；取值在第二期支持'), 400, 'not_supported');
+  if (input.kind !== '校驗' && input.kind !== '取值') throw new RuleError(tr('RPA Action 的種類必須為 校驗 / 取值'), 400, 'invalid_input');
+  const fetch = input.kind === '取值';
   const mode = input.check?.mode || 'exists';
-  if (mode !== 'exists') throw new RuleError(tr('RPA 校驗 Action 第一期只支持 exists（存在性校驗）；斷言內容比對在第二期支持'), 400, 'not_supported');
+  if (!fetch && mode !== 'exists') throw new RuleError(tr('RPA 校驗 Action 第一期只支持 exists（存在性校驗）；斷言內容比對在第二期支持'), 400, 'not_supported');
   const r = input.rpa || {};
   const sceneId = clean(r.sceneId);
   if (!sceneId) throw new RuleError(tr('rpa.sceneId 必填：RPA 場景 ID'), 400, 'invalid_input');
@@ -107,7 +111,7 @@ export function normalizeRpaAction(input) {
   }
 
   const expect = Array.isArray(input.check?.expect) ? input.check.expect : [];
-  if (!expect.length) throw new RuleError(tr('check.expect 至少要有一項守衛：出參要回顯定位用的欄位，逐項精確比對，確認場景查的就是這個客體'), 400, 'invalid_input');
+  if (!expect.length && !fetch) throw new RuleError(tr('check.expect 至少要有一項守衛：出參要回顯定位用的欄位，逐項精確比對，確認場景查的就是這個客體'), 400, 'invalid_input');
   const cleanExpect = expect.map((e, i) => {
     const output = clean(e?.output);
     if (!output) throw new RuleError(tr('check.expect[{i}].output 必填', { i }), 400, 'invalid_input');
@@ -117,10 +121,33 @@ export function normalizeRpaAction(input) {
     return hasEquals ? { output, equals: e.equals } : { output, nonEmpty: true };
   });
 
+  // 取值：調用者入參與 SQL 模板
+  let callerInputs = [];
+  let sqlInput = null;
+  if (fetch) {
+    const caller = normalizeCallerInputs(input.inputs);
+    if (caller.problems.length) throw new RuleError(caller.problems.map(p => p.message).join(tr('；')), 400, 'input_unchecked');
+    callerInputs = caller.inputs;
+    sqlInput = clean(r.sqlInput) || null;
+    if (sqlInput && typeof inputs[sqlInput] !== 'string') throw new RuleError(tr('rpa.sqlInput「{name}」必須是 rpa.inputs 裡的一個文字入參', { name: sqlInput }), 400, 'invalid_input');
+  }
+  const result = fetch ? normalizeResult(input.result, { sql: !!sqlInput }) : null;
+  if (sqlInput) {
+    const problems = checkSqlTemplate(inputs[sqlInput], { maxRows: result.maxRows });
+    if (problems.length) throw Object.assign(new RuleError(tr('SQL 模板不符合要求：{list}', { list: problems.join(tr('；')) }), 400, 'sql_invalid'), { problems });
+  }
+
   const refs = templateRefs([inputs, cleanExpect]);
   for (const ref of refs) {
     const [root, name] = ref.split('.');
-    if (root === 'input') throw new RuleError(tr('校驗 Action 不接受調用者入參（{input.x}）：參數只能來自客體定位與固定值，避免被引導去查別的對象'), 400, 'invalid_input');
+    if (root === 'input') {
+      if (!fetch) throw new RuleError(tr('校驗 Action 不接受調用者入參（{input.x}）：參數只能來自客體定位與固定值，避免被引導去查別的對象'), 400, 'invalid_input');
+      const def = callerInputs.find(d => d.name === name);
+      if (!def) throw new RuleError(tr('引用了 {ref}，但 inputs 裡沒有宣告調用者入參「{name}」', { ref: `{${ref}}`, name }), 400, 'invalid_input');
+      // 模板引用的入參都要有值：沒有預設值的一律必填
+      if (def.default === undefined) def.required = true;
+      continue;
+    }
     if (root === 'locator') {
       if (!pattern) throw new RuleError(tr('引用了 {ref}，但沒有設定 locator.pattern', { ref: `{${ref}}` }), 400, 'invalid_input');
       if (!groups.includes(name)) throw new RuleError(tr('引用了 {ref}，但 locator.pattern 沒有分組「{name}」（現有：{groups}）', { ref: `{${ref}}`, name, groups: groups.join(tr('、')) }), 400, 'invalid_input');
@@ -130,6 +157,18 @@ export function normalizeRpaAction(input) {
   }
 
   const list = v => (Array.isArray(v) ? [...new Set(v.map(x => clean(String(x))).filter(Boolean))] : []);
+  if (fetch) {
+    const unused = callerInputs.filter(d => !refs.includes(`input.${d.name}`));
+    if (unused.length) throw new RuleError(tr('調用者入參 {list} 沒有在場景入參裡用到', { list: unused.map(d => d.name).join(tr('、')) }), 400, 'invalid_input');
+    return {
+      rpa: { sceneId, revision, contentHash, loginRole: clean(r.loginRole) || null, inputs, ...(sqlInput ? { sqlInput } : {}) },
+      locator: pattern ? { pattern, example } : null,
+      check: { mode: 'exists', expect: cleanExpect },
+      inputs: callerInputs,
+      result,
+      ...normalizeFetchExtras(input)
+    };
+  }
   const schedule = input.schedule || 'manual';
   if (schedule !== 'manual') throw new RuleError(tr('RPA Action 第一期只支持手動發起（schedule: manual）；定期複驗在第二期支持'), 400, 'not_supported');
   return {
@@ -141,11 +180,12 @@ export function normalizeRpaAction(input) {
   };
 }
 
-/** Action 的配置雜湊：只算會影響判定的欄位，用於寫回前確認配置沒有改過。 */
+/** Action 的配置雜湊：只算會影響判定的欄位，用於寫回前確認配置沒有改過。取值另外算上調用者入參與返回結果。 */
 export function actionHash(action) {
-  const { pipelineId, kind, objectKinds, rpa, locator, check, evidence } = action;
+  const { pipelineId, kind, objectKinds, rpa, locator, check, evidence, request } = action;
   const canon = v => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : v);
-  return crypto.createHash('sha256').update(JSON.stringify(canon({ pipelineId, kind, objectKinds: objectKinds || [], rpa, locator, check, evidence }))).digest('hex').slice(0, 16);
+  const extra = kind === '取值' ? { inputs: action.inputs || [], result: action.result || null, output: action.output || null, request: request || null } : {};
+  return crypto.createHash('sha256').update(JSON.stringify(canon({ pipelineId, kind, objectKinds: objectKinds || [], rpa, locator, check, evidence, ...extra }))).digest('hex').slice(0, 16);
 }
 
 /** 解析客體定位；格式不符時 400 locator_invalid（提交前提示更正）。 */
@@ -187,14 +227,23 @@ function coerce(value, spec) {
   return value;
 }
 
-/** 由 Action 的映射算出提交給 RPA 的入參；contract 有時按場景入參宣告轉型並做本地檢查。 */
-export function renderSceneInputs(action, { object, groups }, contract = null) {
-  const ctx = { locator: groups, object: object || {} };
+/**
+ * 由 Action 的映射算出提交給 RPA 的入參；contract 有時按場景入參宣告轉型並做本地檢查。
+ * 取值的 SQL 入參（rpa.sqlInput）按 SQL 模板渲染：{input.x} 轉成字面量，{locator.x} 只能是標識符（fetch-spec.renderSql）。
+ */
+export function renderSceneInputs(action, { object, groups, input = {} }, contract = null) {
+  const ctx = { locator: groups, object: object || {}, input };
   const out = {};
   const problems = [];
   for (const [name, tpl] of Object.entries(action.rpa?.inputs || {})) {
     const spec = contract?.inputs?.[name];
-    const v = coerce(renderValue(tpl, ctx), spec);
+    let v;
+    if (name === action.rpa?.sqlInput) {
+      try { v = renderSql(tpl, { input, locator: groups || {}, object: object || {} }, action.inputs || []); } catch (err) {
+        problems.push({ name, message: err.message });
+        continue;
+      }
+    } else v = coerce(renderValue(tpl, ctx), spec);
     if (v === undefined || v === '') {
       problems.push({ name, message: tr('映射結果為空') });
       continue;
@@ -215,8 +264,8 @@ export function renderSceneInputs(action, { object, groups }, contract = null) {
 const sameValue = (a, b) => (typeof a === 'number' || typeof b === 'number' ? Number(a) === Number(b) && String(a).trim() !== '' : String(a) === String(b));
 
 /** 守衛：每一項都要精確滿足。返回失敗項的實際值與期望值。 */
-export function evaluateExpect(action, output, { object, groups }) {
-  const ctx = { locator: groups, object: object || {} };
+export function evaluateExpect(action, output, { object, groups, input = {} }) {
+  const ctx = { locator: groups, object: object || {}, input };
   const failures = [];
   for (const e of action.check?.expect || []) {
     const actual = output ? lookup(output, e.output) : undefined;

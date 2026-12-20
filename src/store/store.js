@@ -15,6 +15,7 @@ import {
 } from './validity.js';
 import { tr, tk } from '../i18n/index.js';
 import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash } from './rpa.js';
+import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, inputRefs } from './fetch-spec.js';
 import { DocLibrary, DOCS_README } from './docs.js';
 import { BUILTIN_TEMPLATES, upgradeTemplate } from './doc-templates.js';
 import { normalizeCodeRepos } from '../services/usecase.js';
@@ -452,6 +453,48 @@ export class KnowledgeStore {
     return [...ids].map(id => this.actions.get(id)).filter(Boolean);
   }
 
+  /** 掛了這個 Action、在用的客體（取值時用來確定 {locator.x} 從哪個客體取）。 */
+  attachedObjects(actionId) {
+    return [...this.objects.values()].filter(o => o.status !== '下線' && (o.actionIds || []).includes(actionId));
+  }
+
+  /** 主體經有效綁定能用的取值 Action：[{ action, objectId }]（同一個 Action 掛在多個客體上時各一項）。 */
+  fetchCandidatesFor(subject) {
+    const out = [];
+    for (const b of subject.bindings || []) {
+      if (b.validity.level === 'E1') continue;
+      const obj = this.objects.get(b.objectId);
+      if (!obj || obj.status === '下線') continue;
+      for (const aid of obj.actionIds || []) {
+        const a = this.actions.get(aid);
+        if (a?.kind === '取值' && a.enabled !== false && !out.some(x => x.action.id === aid && x.objectId === obj.id)) out.push({ action: a, objectId: obj.id, subjectId: subject.id });
+      }
+    }
+    return out;
+  }
+
+  /** 客體綁定的規範主體（格式命中時用來帶出口徑和規則）。 */
+  subjectsOfObject(objectId) {
+    const out = [];
+    for (const s of this.subjects.values()) if (s.type !== '別名' && (s.bindings || []).some(b => b.objectId === objectId && b.validity.level !== 'E1')) out.push(s.id);
+    return out;
+  }
+
+  /**
+   * 轉換種類前的影響（設計 §9.1）：references 是校驗記錄裡記著這個 Action 的條目（evidence.actionId、lastCheck.actionId，記錄不改）；
+   * validatedBy 是目前靠它校驗的條目（轉成取值後要另配校驗 Action，或由負責人確認續期）。
+   */
+  actionImpact(actionId) {
+    const references = [];
+    const validatedBy = [];
+    for (const ref of this.allValidityItems()) {
+      const v = ref.item.validity;
+      if (v.evidence?.actionId === actionId || v.lastCheck?.actionId === actionId) references.push(ref.item.id);
+      if (v.level !== 'E1' && this.findValidateAction(ref)?.action.id === actionId) validatedBy.push(ref.item.id);
+    }
+    return { references, validatedBy };
+  }
+
   /** 舊接口：按單值條件列出主體（只返回當前頁的行）。新的多值篩選、聯動計數見 querySubjects / subjectFacets。 */
   listSubjects({ q, type, domain, level, limit = 500 } = {}) {
     return querySubjects(this, { q, type, domain, level, limit }).rows;
@@ -531,7 +574,7 @@ export class KnowledgeStore {
     const bindings = s.bindings.map(b => ({ id: b.id, level: b.validity.level, usage: levelUsage(b.validity.level), object: this.objects.get(b.objectId) || { id: b.objectId, missing: true }, note: b.note, validity: strip(b.validity) }));
     const assertions = s.assertions.map(a => ({ id: a.id, type: a.type, content: a.content, structured: a.structured || null, level: a.validity.level, usage: levelUsage(a.validity.level), replacedBy: a.validity.replacedBy || null, invalidReason: a.validity.invalidReason || null, validity: strip(a.validity) }));
     const rel = r => ({ id: r.id, type: r.type, note: r.note ?? null, level: r.validity.level, usage: levelUsage(r.validity.level), from: this.subjectSummary(this.subjects.get(r.from)), to: this.subjectSummary(this.subjects.get(r.to)), validity: strip(r.validity) });
-    const actions = this.actionsForSubject(s).map(a => ({ id: a.id, name: a.name, kind: a.kind, inputs: a.inputs || [], output: a.output || null, description: a.description || null }));
+    const actions = this.actionsForSubject(s).map(a => ({ id: a.id, name: a.name, kind: a.kind, inputs: a.inputs || [], output: a.output || null, description: a.description || null, ...(a.kind === '取值' ? { enabled: a.enabled !== false, rpa: !!a.rpa, answers: a.answers || null, result: a.result ? { shape: a.result.shape, fields: (a.result.fields || []).map(f => ({ name: f.name, label: f.label, unit: f.unit })) } : null } : {}) }));
     return {
       subject: { id: s.id, name: s.name, type: s.type, domain: s.domain, definition: s.definition, owner: s.owner, ownerIds: s.ownerIds || [], level: this.subjectLevel(s), levelNote: tr('綜合層級 = 所有有效客體綁定中的最高層級；沒有有效綁定時為 L2'), errorCost: s.errorCost ?? 3, expiryDays: s.expiryDays ?? null, tags: s.tags || [], updatedAt: s.updatedAt },
       aliases: this.aliasesOf(s.id),
@@ -1308,6 +1351,13 @@ export class KnowledgeStore {
     this.lazyDirty.add('usage');
   }
 
+  /** 動態問題有沒有取到實時值（總覽的「動態問題取值率」）；延遲寫入 stats/usage.yaml。 */
+  recordDynamicAsk(fetched) {
+    const d = (this.usage.dynamic ||= { recent: [] });
+    d.recent = [...(d.recent || []), { at: nowIso(), ok: fetched ? 1 : 0 }].slice(-1000);
+    this.lazyDirty.add('usage');
+  }
+
   // ---------------------------------------------------------------- Action 與管道
   upsertPipeline(t, input, principal) {
     this.assertOwner(principal);
@@ -1369,18 +1419,37 @@ export class KnowledgeStore {
       ({ action: a, newReview } = this.buildRpaAction(input, id, previous, by, warnings));
     } else {
       if (input.request?.method && !['GET', 'HEAD', 'POST'].includes(String(input.request.method).toUpperCase())) throw new RuleError(tr('MVP 只讀：請求方法限 GET / HEAD / POST（查詢類）'), 400);
+      const request = { method: (input.request?.method || 'GET').toUpperCase(), path: input.request?.path || '/', query: input.request?.query || {}, body: input.request?.body ?? null };
       a = {
         id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
         objectKinds: Array.isArray(input.objectKinds) ? input.objectKinds : [],
         pipelineId: input.pipelineId,
-        request: { method: (input.request?.method || 'GET').toUpperCase(), path: input.request?.path || '/', query: input.request?.query || {}, body: input.request?.body ?? null },
+        request,
         inputs: Array.isArray(input.inputs) ? input.inputs : [],
         output: input.output || null,
         check: input.kind === '校驗' ? { mode: input.check?.mode || 'exists' } : null,
         permission: ['consumer', 'contributor', 'owner'].includes(input.permission) ? input.permission : 'consumer',
         updatedAt: nowIso()
       };
+      if (input.kind === '取值') {
+        // 取值（設計 fetch-actions.md §6）：入參沿用舊欄位再擴充；舊的 output 照常讀取，等於只有一個欄位的 result
+        const caller = normalizeCallerInputs(input.inputs);
+        caller.problems.forEach(p => warnings.push(p.message));
+        const used = inputRefs(request);
+        const unused = caller.inputs.filter(d => !used.includes(d.name));
+        if (unused.length) warnings.push(tr('調用者入參 {list} 沒有在請求模板裡用到', { list: unused.map(d => d.name).join(tr('、')) }));
+        for (const name of used) if (!caller.inputs.some(d => d.name === name)) throw new RuleError(tr('引用了 {ref}，但 inputs 裡沒有宣告調用者入參「{name}」', { ref: `{input.${name}}`, name }), 400, 'invalid_input');
+        a.inputs = caller.inputs;
+        if (input.result) a.result = normalizeResult(input.result);
+        Object.assign(a, normalizeFetchExtras(input));
+        if (input.enabled === false) a.enabled = false;
+        if (!a.answers.questions.length && !a.answers.keywords.length) warnings.push(tr('沒有寫能回答的問題（answers）：問答只能靠格式命中或客體選中它'));
+      }
     }
+    if (previous && previous.kind !== a.kind) {
+      // 直接改種類（設計 §9.1）：同一個 ID，記下從哪個種類轉來；只讀確認要重新做（buildRpaAction 按種類判斷）
+      a.convertedFrom = { kind: previous.kind, at: nowIso(), by: by.id };
+    } else if (previous?.convertedFrom) a.convertedFrom = previous.convertedFrom;
     const version = reviewVersion({ before: previous || null, after: actionSpec(a, !previous) });
     if (mode === 'delegated') {
       // 審計：這次寫入用的權限和用戶審閱過的版本；新記的只讀確認同樣標出授權金鑰
@@ -1417,24 +1486,29 @@ export class KnowledgeStore {
   /** RPA Action：鎖定審閱過的場景版本；啟用前負責人（或授權金鑰）必須確認只讀（沒有業務副作用）。 */
   buildRpaAction(input, id, previous, by, warnings) {
     const spec = normalizeRpaAction(input);
+    const fetch = input.kind === '取值';
     const enabled = input.enabled !== false;
     const readOnly = input.review?.readOnly === true;
     if (enabled && !readOnly) throw new RuleError(tr('啟用 RPA Action 前，負責人需要審閱場景並確認只讀（review.readOnly: true）：場景不能有下單、審批、修改數據等業務副作用'), 400, 'review_required');
+    // 取值只返回宣告的欄位（白名單）：啟用前要列出返回欄位；SELECT * 時先試取值，再從返回的列名挑
+    if (fetch && enabled && !spec.result.fields.length) throw new RuleError(tr('啟用取值 Action 前要列出返回欄位（result.fields）：只返回宣告的欄位；可以先存為草稿，試取值後再挑欄位'), 400, 'fields_required');
     const objectKinds = Array.isArray(input.objectKinds) ? input.objectKinds.map(String).filter(Boolean) : [];
     if (!objectKinds.length) warnings.push(tr('沒有限定適用的客體種類（objectKinds）：任何客體都能掛這個 Action'));
-    const sameReview = previous?.review?.readOnly && previous.rpa?.revision === spec.rpa.revision && previous.rpa?.contentHash === spec.rpa.contentHash && previous.rpa?.sceneId === spec.rpa.sceneId;
+    // 種類變了（校驗 ↔ 取值）也要重新確認：風險不一樣（取值接受調用者入參，結果給更多人看）
+    const sameReview = previous?.review?.readOnly && previous.kind === input.kind && previous.rpa?.revision === spec.rpa.revision && previous.rpa?.contentHash === spec.rpa.contentHash && previous.rpa?.sceneId === spec.rpa.sceneId;
     const review = readOnly ? (sameReview ? previous.review : { readOnly: true, by: by.id, at: nowIso() }) : { readOnly: false };
     const action = {
       id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
       objectKinds, pipelineId: input.pipelineId,
+      inputs: [],
       ...spec,
       review,
       enabled,
-      inputs: [],
-      permission: ['consumer', 'contributor', 'owner'].includes(input.permission) ? input.permission : 'contributor',
+      permission: ['consumer', 'contributor', 'owner'].includes(input.permission) ? input.permission : fetch ? 'consumer' : 'contributor',
       updatedAt: nowIso()
     };
-    if (action.permission === 'consumer') warnings.push(tr('RPA 校驗會真實派發運行，建議調用權限至少為 contributor'));
+    if (!fetch && action.permission === 'consumer') warnings.push(tr('RPA 校驗會真實派發運行，建議調用權限至少為 contributor'));
+    if (fetch && !action.answers.questions.length && !action.answers.keywords.length) warnings.push(tr('沒有寫能回答的問題（answers）：問答只能靠格式命中或客體選中它'));
     return { action, newReview: readOnly && !sameReview };
   }
 
@@ -1559,6 +1633,11 @@ export class KnowledgeStore {
       pendingRevalidation: { value: queue.length, byReason: queue.reduce((m, q) => ({ ...m, [q.pending.reason]: (m[q.pending.reason] || 0) + 1 }), {}) },
       uncoveredQueries: { value: gaps.reduce((n, g) => n + (g.occurrences || []).filter(o => Date.parse(o.at) >= since).length, 0), total: gaps.reduce((n, g) => n + (g.count || 0), 0), openGaps: gaps.filter(g => g.status === 'open').length },
       l0ErrorFeedback: { value: fb.filter(f => f.wasLevel === 'L0' && Date.parse(f.createdAt) >= since).length, total: fb.filter(f => f.wasLevel === 'L0').length },
+      dynamicFetch: (() => {
+        const recent = (this.usage.dynamic?.recent || []).filter(x => Date.parse(x.at) >= since);
+        const fetched = recent.filter(x => x.ok).length;
+        return { value: recent.length ? fetched / recent.length : null, fetched, total: recent.length };
+      })(),
       windowDays,
       totals: { subjects: canonical.length, aliases: this.subjects.size - canonical.length, objects: this.objects.size, relations: this.relations.size, assertions: canonical.reduce((n, s) => n + s.assertions.length, 0), actions: this.actions.size, pipelines: this.pipelines.size, openConflicts: [...this.conflicts.values()].filter(c => c.status === 'open').length, openFeedback: fb.filter(f => f.status === 'open').length },
       levels: this.levelDistribution(),

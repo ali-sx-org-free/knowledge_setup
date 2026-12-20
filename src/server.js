@@ -13,6 +13,8 @@ import { ActionRunner } from './services/actions.js';
 import { ExecutionService } from './services/executions.js';
 import { DocAi } from './services/doc-ai.js';
 import { AskService } from './services/ask.js';
+import { FetchService } from './services/fetch.js';
+import { AskRecords } from './services/asks.js';
 import { LlmClient } from './services/llm.js';
 import { BatchLog } from './services/batch-log.js';
 import { Prefs } from './services/prefs.js';
@@ -51,9 +53,15 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     if (ctx.executions) await ctx.executions.stop();
     ctx.executions = await new ExecutionService({ store, dir: path.join(dataDir, 'executions', slug), env, fetchImpl, logger, ...executions }).init();
     ctx.actions = new ActionRunner({ store, env, fetchImpl, executions: ctx.executions });
+    // 取值（fetch-actions.md）：入參解析、快取、限流；RPA 取值經執行服務異步執行
+    ctx.fetcher = new FetchService({ store, runner: ctx.actions, executions: ctx.executions, logger });
+    ctx.actions.fetcher = ctx.fetcher;
+    ctx.executions.lookups = result => ctx.fetcher.lookupsFor(result);
+    // 取值進行中的問答記錄（DATA_DIR/asks/<倉庫>/，24 小時後刪除）
+    ctx.asks = await new AskRecords({ dir: path.join(dataDir, 'asks', slug), logger }).init();
     // 批量整理的撤銷記錄按倉庫分目錄
     ctx.batches = new BatchLog(path.join(dataDir, 'batches', slug));
-    ctx.ask = new AskService({ store, actions: ctx.actions, llm: ctx.llm, logger });
+    ctx.ask = new AskService({ store, actions: ctx.actions, llm: ctx.llm, logger, fetcher: ctx.fetcher, executions: ctx.executions, asks: ctx.asks, settings });
     ctx.docAi = new DocAi({ store, llm: ctx.llm, logger });
     return store;
   };
@@ -96,7 +104,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     if (err.missing) body.error.missing = err.missing;
     if (err.problems) body.error.problems = err.problems;
     if (err.current) body.error.current = err.current;
-    for (const k of ['line', 'lines', 'existing', 'blocked', 'usecase']) if (err[k] !== undefined) body.error[k] = err[k];
+    for (const k of ['line', 'lines', 'existing', 'blocked', 'usecase', 'errors', 'realtime']) if (err[k] !== undefined) body.error[k] = err[k];
     res.status(status).json(body);
   });
 
