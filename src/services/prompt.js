@@ -176,6 +176,8 @@ ${tr('管理員可以在你的「智能體 + 貢獻者」金鑰上疊加註冊�
 6. ${tr('400 `version_required`：沒有附 version；409 `stale_action`：Action 或請求在審閱後變了，重新 dryRun（或重新讀審閱計劃）並請用戶再審；409 `revision_not_published` / `content_hash_mismatch`：要鎖定的不是場景目前的發布版本，或內容雜湊對不上，重新讀取場景；403 `forbidden`：這把金鑰沒有註冊權限。')}
 7. ${tr('Action 的 `change` 和這次新記的只讀確認 `review` 記下你的金鑰、`method: delegated`、所用權限和審閱版本；Git 提交說明寫「授權金鑰 名稱（金鑰 ID，actions:register）」，提交作者是你的金鑰，不會記成負責人。')}
 
+${tr('取值 Action（`kind: 取值`）另外宣告調用者入參 `inputs`（每個都要有 `pattern`、`enum` 或來源 `from`）、返回欄位 `result.fields`（只返回宣告的欄位）和能回答的問題 `answers`；SQL 場景用 `rpa.sqlInput` 指出 SQL 入參，`{input.x}` 由知識庫轉成字面量，SQL 必須是單條 SELECT 並帶 LIMIT。把已有的校驗 Action 轉成取值：`POST {api}/actions/convert-plan` 讀計劃，沒有調用者入參的用 `POST {api}/actions/convert` 帶 `readOnly: true` 和每個的 `reviewVersion` 一次轉換，其餘用 `PUT {api}/actions/{id}`（`kind: 取值`）逐個保存。', { api })}
+
 \`\`\`json
 POST ${api}/actions
 { "name": "DMS 查詢建表語句", "kind": "校驗", "pipelineId": "P-0002", "objectKinds": ["數據表"],
@@ -195,15 +197,26 @@ ${tr('所有請求帶 `Authorization: Bearer <API 金鑰>`（consumer、contribu
 
 ${table([tr('方法'), tr('路徑'), tr('用途')], [
   ['POST', '/ask', tr('問答：{question, subjectIds?, inputs?, compose?: auto|llm|template}。返回自然語言答案 + 引用 + 結構化知識卡')],
+  ['GET', '/asks/{askId}', tr('讀取值進行中的問答（status 為 fetching 時）')],
+  ['GET', '/actions/catalog', tr('你能用的取值 Action：能回答的問題、入參（含可選值和格式）、返回欄位')],
   ['GET', '/resolve?text=', tr('術語解析')],
   ['GET', '/subjects/{id}', tr('結構化知識卡')],
   ['GET', '/subjects/{id}/context', tr('知識卡 + 一跳鄰居主體摘要（供 RAG 使用）')],
   ['GET', '/graph?focus=&depth=', tr('圖譜子圖')],
   ['POST', '/actions/{id}/invoke', tr('調用取值 Action 獲取實時動態值 {inputs}')],
+  ['GET', '/action-executions/{id}', tr('讀自己發起的取值執行（invoke 返回 202 時）')],
   ['POST', '/feedback', tr('用戶指出回答有誤時提交反饋 {targetId, comment, question?}')]
 ])}
 
 ${tr('`/ask` 的 `status`：`answered`（已回答，見 citations 中每條依據的層級）、`ambiguous`（別名多義，必須先向用戶確認，再帶 subjectIds 重問）、`need_inputs`（動態值缺少參數）、`uncovered`（知識庫未收錄，已記為知識缺口）。')}
+${tr('取值進行中時 `status` 為 `fetching`：先把 `answer` 裡的靜態部分告訴用戶，按 `retryAfterMs` 讀 `GET /asks/{askId}`，直到 `status` 不是 `fetching`。')}
+
+### ${tr('實時取值')}
+1. ${tr('什麼時候用：問題問的是「現在」的數據（庫存、單據狀態、進度、有沒有）時。`POST /ask` 會自己選取值 Action；要自己調用時，先查 `GET /actions/catalog` 找能回答這個問題的 Action 和它要的入參。')}
+2. ${tr('等待：`/ask` 和 `invoke` 都接受 `wait`（0～60 秒，預設 20）。RPA 取值一般要 30～120 秒；沒等到時 `/ask` 返回 `fetching`，`invoke` 返回 202 和 `statusUrl`。')}
+3. ${tr('缺參數：`need_inputs` 時 `needInputs` 按 Action 列出缺的參數和可選值。向用戶確認後帶上 `inputs` 重問；同時用到幾個 Action 時可以按 Action 分：`{"inputs": {"ACT-0031": {"orderNo": "RO2026121800012"}}}`。')}
+4. ${tr('引用：`realtime[]` 每項帶 `cite`（例如 `〔ACT-0031·實時·12-20 10:32〕`），回答裡的實時值照抄它，不要寫成 L0 / L1，也不要和知識的層級混在一起。')}
+5. ${tr('取值失敗（`error`、502 `action_failed`）或查無資料時照實告訴用戶，不能自己補數字；文檔原文裡的數字只是示意，不是實時值。')}
 
 ### ${tr('智能體使用規約（回答時必須遵守）')}
 1. ${tr('解析術語：把問題中的詞通過別名解析為規範主體；遇到多義別名先消歧或向用戶確認。')}

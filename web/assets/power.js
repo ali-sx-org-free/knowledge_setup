@@ -6,6 +6,7 @@
 //  - 新建 Action 用表單填入參與判定規則，JSON 收在「進階」裡。
 import { $, $$, esc, toast, modal, showError, get, post, put, api, pill, vpill, tag, panel, table, field, input, select, textarea, setHeading, fmtTime } from './core.js';
 import { t, tk, tv } from './i18n.js';
+import { fetchEditor, editFetchAction, openConvert } from './fetch.js';
 
 // ------------------------------------------------------------------ 純函數（test/power.test.js）
 /** RPA Action 的版本狀態（與服務端 src/services/rpa-review.js 的 reviewState 對應）。checking：還在讀 RPA。 */
@@ -51,13 +52,17 @@ export function countBuckets(rows) {
   return n;
 }
 
-export function filterRows(rows, { bucket = 'all', q = '', pipeline = '', scene = '' } = {}) {
+export function filterRows(rows, { bucket = 'all', q = '', pipeline = '', scene = '', kind = '' } = {}) {
   const needle = q.trim().toLowerCase();
   return rows.filter(r => (bucket === 'all' || bucketOf(r) === bucket)
+    && (!kind || r.kind === kind)
     && (!pipeline || r.pipelineId === pipeline)
     && (!scene || r.rpa?.sceneId === scene)
     && (!needle || [r.id, r.name, r.description, r.rpa?.sceneId, r.sceneName].some(v => String(v || '').toLowerCase().includes(needle))));
 }
+
+/** 能直接改種類成取值的：RPA 校驗 Action（設計 fetch-actions.md §9）。 */
+export const canConvert = r => !!r.rpa && r.kind === '校驗' && !r.builtin;
 
 const secText = ms => (ms ? t('{n} 秒', { n: Math.round(ms / 1000) }) : t('未宣告'));
 const valText = v => (v === null || v === undefined ? '—' : Array.isArray(v) ? v.join(' / ') : String(v));
@@ -221,7 +226,8 @@ export async function openReview(ids, ctx, { title = t('審閱 Action') } = {}) 
     try {
       const action = (await get('/api/v1/actions')).find(a => a.id === b.dataset.adopt);
       const entry = g.actions.find(a => a.id === action.id);
-      await actionEditor(ctx, { mode: 'adopt', base: action, pipelineId: g.pipelineId, sceneId: g.sceneId, sceneName: g.sceneName, revision: { number: g.to, contentHash: g.contentHash }, contract: g.contract, problems: entry.problems });
+      const opts = { mode: 'adopt', base: action, pipelineId: g.pipelineId, sceneId: g.sceneId, sceneName: g.sceneName, revision: { number: g.to, contentHash: g.contentHash }, contract: g.contract, problems: entry.problems };
+      await (action.kind === '取值' ? fetchEditor(ctx, opts) : actionEditor(ctx, opts));
     } catch (err) { showError(err, $('#dialog-content')); }
   });
   sync();
@@ -385,6 +391,7 @@ export async function actionEditor(ctx, { mode, base, pipelineId, sceneId, scene
 
 /** 編輯已登記的 RPA Action：讀它鎖定版本的契約。 */
 async function editRpaAction(ctx, a) {
+  if (a.kind === '取值') return editFetchAction(ctx, a);
   const sc = await get(`/api/v1/pipelines/${encodeURIComponent(a.pipelineId)}/scenes/${encodeURIComponent(a.rpa.sceneId)}?revision=${a.rpa.revision}`);
   if (!sc.contract) throw new Error(t('讀不到場景 {id} v{n} 的契約', { id: a.rpa.sceneId, n: a.rpa.revision }));
   return actionEditor(ctx, { mode: 'edit', base: a, pipelineId: a.pipelineId, sceneId: a.rpa.sceneId, sceneName: sc.scene?.name, revision: { number: a.rpa.revision, contentHash: a.rpa.contentHash }, contract: sc.contract });
@@ -408,17 +415,28 @@ function rpaDetailHtml(a, row, ctx, pipeName) {
     [t('客體種類'), esc((a.objectKinds || []).map(k => tv(k)).join(t('、')) || t('不限'))],
     [t('誰可以發起'), esc(ctx.mapText(ctx.ROLE_TEXT, a.permission) || '—')]
   ])}
-  <dl class="kv detail-kv"><dt>${esc(t('只讀確認'))}</dt><dd>${esc(reviewed)}</dd>${changeRow(a)}${a.locator ? `<dt>${esc(t('定位格式'))}</dt><dd><code class="wrap-code">${esc(a.locator.pattern)}</code>${a.locator.example ? `<span class="cell-sub">${esc(t('例如 {example}', { example: a.locator.example }))}</span>` : ''}</dd>` : ''}${a.description ? `<dt>${esc(t('說明'))}</dt><dd>${esc(a.description)}</dd>` : ''}</dl>
-  <div class="contract-cols"><div><h4 class="dialog-h">${esc(t('入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}</div><div><h4 class="dialog-h">${esc(t('怎樣算通過'))}</h4>${table([t('出參'), t('規則')], guards, '—')}<p class="muted ed-hint">${esc(t('證據保留原值：{keep}；只存雜湊：{digest}', { keep: (ev.keep || []).join(t('、')) || '—', digest: (ev.digest || []).join(t('、')) || '—' }))}</p></div></div>`;
+  <dl class="kv detail-kv"><dt>${esc(t('種類'))}</dt><dd>${vpill(a.kind, a.kind === '校驗' ? 'blue' : 'green', 'act')}${a.convertedFrom ? ` <span class="muted">${esc(t('由{kind}轉來（{at}）', { kind: tv(a.convertedFrom.kind, 'act'), at: a.convertedFrom.at ? fmtTime(a.convertedFrom.at) : '—' }))}</span>` : ''}</dd><dt>${esc(t('只讀確認'))}</dt><dd>${esc(reviewed)}</dd>${changeRow(a)}${a.locator ? `<dt>${esc(t('定位格式'))}</dt><dd><code class="wrap-code">${esc(a.locator.pattern)}</code>${a.locator.example ? `<span class="cell-sub">${esc(t('例如 {example}', { example: a.locator.example }))}</span>` : ''}</dd>` : ''}${a.description ? `<dt>${esc(t('說明'))}</dt><dd>${esc(a.description)}</dd>` : ''}</dl>
+  ${a.kind === '取值' ? fetchDetailHtml(a, ins, guards) : `<div class="contract-cols"><div><h4 class="dialog-h">${esc(t('入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}</div><div><h4 class="dialog-h">${esc(t('怎樣算通過'))}</h4>${table([t('出參'), t('規則')], guards, '—')}<p class="muted ed-hint">${esc(t('證據保留原值：{keep}；只存雜湊：{digest}', { keep: (ev.keep || []).join(t('、')) || '—', digest: (ev.digest || []).join(t('、')) || '—' }))}</p></div></div>`}`;
+}
+
+/** 取值 Action 的詳情：場景入參、調用者入參、返回欄位、守衛、能回答的問題。 */
+function fetchDetailHtml(a, ins, guards) {
+  const defs = (a.inputs || []).map(d => `<tr><td class="mono">${esc(d.name)}</td><td>${esc(d.label || '')}</td><td>${esc(d.type || 'string')}</td><td class="wrap">${esc([d.pattern ? t('格式 {pattern}', { pattern: d.pattern }) : '', d.enum ? t('可選 {values}', { values: d.enum.join(' / ') }) : '', d.from?.objects ? t('來自{category}客體', { category: tv(d.from.objects) }) : '', d.from?.file ? t('來自附件 {id}', { id: d.from.file }) : ''].filter(Boolean).join(t('；')))}</td></tr>`);
+  const fields = (a.result?.fields || []).map(f => `<tr><td class="mono">${esc(f.name)}${a.result.primary === f.name ? ` ${pill(t('主值'), 'blue')}` : ''}</td><td>${esc(f.label || '')}</td><td>${esc(f.type)}${f.unit ? ` · ${esc(f.unit)}` : ''}</td><td class="wrap">${esc([f.codes ? t('代碼翻譯 {n} 個', { n: Object.keys(f.codes).length }) : '', f.private ? t('不交給模型') : ''].filter(Boolean).join(t('；')))}</td></tr>`);
+  const q = a.answers?.questions || [];
+  return `<div class="contract-cols"><div><h4 class="dialog-h">${esc(t('場景入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}</div><div><h4 class="dialog-h">${esc(t('調用者入參'))}</h4>${table([t('名稱'), t('標籤'), t('類型'), t('約束')], defs, t('沒有調用者入參'))}</div></div>
+  <div class="contract-cols"><div><h4 class="dialog-h">${esc(t('返回欄位（{shape}，最多 {n} 行）', { shape: a.result?.shape || '—', n: a.result?.maxRows ?? '—' }))}</h4>${table([t('欄位'), t('標籤'), t('類型'), t('說明')], fields, t('還沒有列出返回欄位'))}</div><div><h4 class="dialog-h">${esc(t('守衛'))}</h4>${table([t('出參'), t('規則')], guards, '—')}<h4 class="dialog-h">${esc(t('能回答的問題'))}</h4>${q.length ? `<ul class="plain-list">${q.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : `<p class="muted">${esc(t('還沒有寫'))}</p>`}${(a.answers?.keywords || []).length ? `<p class="muted ed-hint">${esc(t('關鍵詞：{list}', { list: a.answers.keywords.join(t('、')) }))}</p>` : ''}</div></div>`;
 }
 
 function actionDetail(a, row, ctx, pipeName) {
   const owner = ctx.isOwner();
   const ops = [
     a.rpa && owner && REVIEWABLE.has(row.state) ? `<button class="button primary" type="button" data-detail-review="${esc(a.id)}">${esc(t('審閱'))}</button>` : '',
-    a.rpa && owner ? `<button class="button" type="button" data-op="previewAction" data-id="${esc(a.id)}">${esc(t('預覽 / 試運行'))}</button>` : '',
-    a.rpa ? `<a class="button" href="#executions/${esc(a.id)}">${esc(t('執行記錄'))}</a>` : '',
-    a.kind === '取值' && !a.rpa ? `<button class="button" type="button" data-op="invoke" data-id="${esc(a.id)}">${esc(t('調用'))}</button>` : '',
+    a.rpa && owner && a.kind === '校驗' ? `<button class="button" type="button" data-op="previewAction" data-id="${esc(a.id)}">${esc(t('預覽 / 試運行'))}</button>` : '',
+    a.kind === '取值' && owner ? `<button class="button" type="button" data-op="trialFetch" data-id="${esc(a.id)}">${esc(t('試取值'))}</button>` : '',
+    a.rpa || a.kind === '取值' ? `<a class="button" href="#executions/${esc(a.id)}">${esc(t('執行記錄'))}</a>` : '',
+    a.kind === '取值' && a.enabled !== false ? `<button class="button" type="button" data-op="invoke" data-id="${esc(a.id)}">${esc(t('調用'))}</button>` : '',
+    owner && canConvert(a) ? `<button class="button" type="button" data-detail-convert="${esc(a.id)}">${esc(t('轉成取值'))}</button>` : '',
     owner && !a.builtin ? `<button class="button" type="button" data-detail-edit="${esc(a.id)}">${esc(a.rpa ? t('修改') : t('編輯 JSON'))}</button>` : ''
   ].join('');
   const body = a.rpa ? rpaDetailHtml(a, row, ctx, pipeName) : `<dl class="kv">${[
@@ -434,7 +452,7 @@ function actionDetail(a, row, ctx, pipeName) {
 }
 
 // ------------------------------------------------------------------ JSON 對話框（HTTP / mock 管道與 Action）
-const actionTemplate = () => ({ name: t('查詢可售庫存（SKU，倉庫）'), kind: '取值', pipelineId: 'P-0001', objectKinds: ['API'], request: { method: 'GET', path: '/inventory/v1/availability', query: { sku: '{input.sku}', warehouse: '{input.warehouse}' } }, inputs: [{ name: 'sku', label: 'SKU', required: true, pattern: 'SKU-\\d+' }, { name: 'warehouse', label: t('倉庫'), required: true, fromObjects: '物理' }], output: { path: 'available_qty', unit: t('件'), label: t('可售庫存') }, permission: 'consumer', description: '' });
+const actionTemplate = () => ({ name: t('查詢可售庫存（SKU，倉庫）'), kind: '取值', pipelineId: 'P-0001', objectKinds: ['API'], request: { method: 'GET', path: '/inventory/v1/availability', query: { sku: '{input.sku}', warehouse: '{input.warehouse}' } }, inputs: [{ name: 'sku', label: 'SKU', required: true, pattern: 'SKU-\\d+', example: 'SKU-123' }, { name: 'warehouse', label: t('倉庫'), required: true, from: { objects: '物理' } }], result: { shape: 'value', fields: [{ name: 'available_qty', label: t('可售庫存'), type: 'integer', unit: t('件') }] }, answers: { questions: [t('SKU-123 在上海一號倉還有多少可售？')], keywords: [t('可售'), t('庫存')] }, permission: 'consumer', description: '' });
 const pipelineTemplate = () => ({ name: t('API 網關'), type: 'http', baseUrl: 'https://gateway.internal.example', headers: { Authorization: 'Bearer ${env:GATEWAY_TOKEN}' }, timeoutMs: 8000, description: '' });
 const rpaPipelineTemplate = () => ({ name: t('RPA（生產）'), type: 'rpa', baseUrl: 'http://rpa.internal:8081/agent-api/v1', headers: { Authorization: 'Bearer ${env:RPA_KB_TOKEN}' }, timeoutMs: 10000, rpa: { portalUrl: 'http://rpa.internal:8080', target: null, workerId: null, pollIntervalMs: 3000, maxPollIntervalMs: 15000, queueTimeoutSec: 300, deadlineSec: null, maxConcurrent: 2 }, description: t('知識庫專用的 API 用戶端：scenes:read、runs:execute、runs:read') });
 
@@ -461,10 +479,10 @@ async function actionsPage(ctx) {
   const owner = ctx.isOwner();
   const pipeName = id => pipelines.find(p => p.id === id)?.name || id || '—';
   const rpaPipes = pipelines.filter(p => p.type === 'rpa');
-  const st = { bucket: params.get('state') || 'all', q: params.get('q') || '', pipeline: params.get('pipeline') || '', scene: params.get('scene') || '', picked: new Set(), status: null, statusPipes: [] };
+  const st = { bucket: params.get('state') || 'all', q: params.get('q') || '', pipeline: params.get('pipeline') || '', scene: params.get('scene') || '', kind: params.get('kind') || '', picked: new Set(), status: null, statusPipes: [] };
   let rows = mergeStatus(list, null);
   ctx.setActions(owner ? `${rpaPipes.length ? `<a class="button" href="#${rpaPipes.length === 1 ? `scenes/${esc(rpaPipes[0].id)}` : 'pipelines'}">${t('從 RPA 場景新建')}</a>` : ''}<button class="button primary" id="add-action">${t('新增 Action（JSON）')}</button>` : '');
-  ctx.content().innerHTML = `<div id="act-banner"></div><section class="panel act-panel"><div class="panel-header"><h2 id="act-title"></h2><div class="actions act-tools"><input type="search" id="act-q" placeholder="${esc(t('搜索名稱、ID、場景'))}" value="${esc(st.q)}" aria-label="${esc(t('搜索 Action'))}">${pipelines.length > 1 ? select('pipeline', [['', t('全部管道')], ...pipelines.map(p => [p.id, `${p.id} ${p.name}`])], st.pipeline, `id="act-pipe" aria-label="${esc(t('nav|管道'))}"`) : ''}</div></div><div class="act-filters" id="act-filters" role="group" aria-label="${esc(t('按狀態篩選'))}"></div><div id="act-scene-chip"></div><div id="act-table"></div><div class="act-selbar" id="act-selbar" hidden></div></section>`;
+  ctx.content().innerHTML = `<div id="act-banner"></div><section class="panel act-panel"><div class="panel-header"><h2 id="act-title"></h2><div class="actions act-tools"><input type="search" id="act-q" placeholder="${esc(t('搜索名稱、ID、場景'))}" value="${esc(st.q)}" aria-label="${esc(t('搜索 Action'))}">${select('kind', [['', t('全部種類')], ['校驗', tv('校驗', 'act')], ['取值', tv('取值', 'act')]], st.kind, `id="act-kind" aria-label="${esc(t('種類'))}"`)}${pipelines.length > 1 ? select('pipeline', [['', t('全部管道')], ...pipelines.map(p => [p.id, `${p.id} ${p.name}`])], st.pipeline, `id="act-pipe" aria-label="${esc(t('nav|管道'))}"`) : ''}</div></div><div class="act-filters" id="act-filters" role="group" aria-label="${esc(t('按狀態篩選'))}"></div><div id="act-scene-chip"></div><div id="act-table"></div><div class="act-selbar" id="act-selbar" hidden></div></section>`;
 
   const draw = () => {
     const n = countBuckets(rows);
@@ -475,19 +493,20 @@ async function actionsPage(ctx) {
     $('#act-filters').innerHTML = chips.map(([k, label]) => `<button type="button" class="filter-chip ${k === st.bucket ? 'active' : ''} ${k === 'review' && n.review ? 'warn' : ''}" data-bucket="${k}" aria-pressed="${k === st.bucket}">${esc(t(label))}<b>${n[k]}</b></button>`).join('') + (n.checking ? `<span class="muted act-checking">${esc(t('正在讀取 RPA 場景的最新版本…'))}</span>` : '');
     $('#act-scene-chip').innerHTML = st.scene ? `<div class="act-scene-chip">${esc(t('只看場景 {id}', { id: st.scene }))} <button type="button" class="text-btn" id="act-clear-scene">${esc(t('清除'))}</button></div>` : '';
     const visible = filterRows(rows, st);
-    const canPick = r => owner && REVIEWABLE.has(r.state);
+    const canPick = r => owner && (REVIEWABLE.has(r.state) || canConvert(r));
     const pickable = visible.filter(canPick);
-    const head = `<thead><tr><th class="sel">${owner && pickable.length ? `<input type="checkbox" id="act-pick-all" ${pickable.every(r => st.picked.has(r.id)) ? 'checked' : ''} aria-label="${esc(t('選擇這一頁全部待審閱的 Action'))}">` : ''}</th><th>Action</th><th>${esc(t('場景 / 請求'))}</th><th>${esc(t('版本'))}</th><th>${esc(t('狀態'))}</th><th>${esc(t('操作'))}</th></tr></thead>`;
+    const head = `<thead><tr><th class="sel">${owner && pickable.length ? `<input type="checkbox" id="act-pick-all" ${pickable.every(r => st.picked.has(r.id)) ? 'checked' : ''} aria-label="${esc(t('選擇這一頁全部能審閱或轉換的 Action'))}">` : ''}</th><th>Action</th><th>${esc(t('場景 / 請求'))}</th><th>${esc(t('版本'))}</th><th>${esc(t('狀態'))}</th><th>${esc(t('操作'))}</th></tr></thead>`;
     const body = visible.map(r => {
       const src = r.rpa ? `${esc(r.sceneName || r.rpa.sceneId)}<span class="cell-sub mono">${esc(r.rpa.sceneId)}${pipelines.length > 1 ? ` · ${esc(pipeName(r.pipelineId))}` : ''}</span>` : `<span class="mono">${esc(r.request?.method || '')} ${esc(r.request?.path || '')}</span><span class="cell-sub">${esc(pipeName(r.pipelineId))}</span>`;
       const ver = r.rpa ? verHtml(r.rpa.revision, r.state === 'outdated' ? r.publishedRevision : null) : '<span class="muted">—</span>';
       const status = r.rpa ? `${statePill(r.state)}${r.enabled === false && r.state !== 'draft' ? ` ${pill(t('已停用'))}` : ''}` : `<span class="muted">${esc(t('不需審閱'))}</span>`;
       const ops = [
-        canPick(r) ? `<button type="button" class="text-btn strong" data-review="${esc(r.id)}">${esc(t('審閱'))}</button>` : '',
+        owner && REVIEWABLE.has(r.state) ? `<button type="button" class="text-btn strong" data-review="${esc(r.id)}">${esc(t('審閱'))}</button>` : '',
         `<button type="button" class="text-btn" data-detail="${esc(r.id)}">${esc(t('詳情'))}</button>`,
-        r.kind === '取值' && !r.rpa ? `<button type="button" class="text-btn" data-op="invoke" data-id="${esc(r.id)}">${esc(t('調用'))}</button>` : ''
+        r.kind === '取值' && r.enabled !== false ? `<button type="button" class="text-btn" data-op="invoke" data-id="${esc(r.id)}">${esc(t('調用'))}</button>` : '',
+        owner && canConvert(r) && !REVIEWABLE.has(r.state) ? `<button type="button" class="text-btn" data-convert="${esc(r.id)}">${esc(t('轉成取值'))}</button>` : ''
       ].join('');
-      return `<tr class="${st.picked.has(r.id) ? 'picked' : ''}"><td class="sel">${canPick(r) ? `<input type="checkbox" class="act-pick" data-id="${esc(r.id)}" ${st.picked.has(r.id) ? 'checked' : ''} aria-label="${esc(t('選擇 {id}', { id: r.id }))}">` : ''}</td><td class="act-main"><button type="button" class="link-btn" data-detail="${esc(r.id)}" title="${esc(r.description || '')}">${esc(r.name)}</button><span class="cell-sub mono">${esc(r.id)} · ${esc(tv(r.kind, 'act'))}</span></td><td class="act-src">${src}</td><td class="act-ver">${ver}</td><td class="act-state">${status}</td><td><div class="cell-actions">${ops}</div></td></tr>`;
+      return `<tr class="${st.picked.has(r.id) ? 'picked' : ''}"><td class="sel">${canPick(r) ? `<input type="checkbox" class="act-pick" data-id="${esc(r.id)}" ${st.picked.has(r.id) ? 'checked' : ''} aria-label="${esc(t('選擇 {id}', { id: r.id }))}">` : ''}</td><td class="act-main"><button type="button" class="link-btn" data-detail="${esc(r.id)}" title="${esc(r.description || '')}">${esc(r.name)}</button><span class="cell-sub mono">${esc(r.id)} · ${esc(tv(r.kind, 'act'))}${r.convertedFrom ? ` · ${esc(r.convertedFrom.kind === '校驗' ? t('由校驗轉來') : t('由取值轉來'))}` : ''}</span></td><td class="act-src">${src}</td><td class="act-ver">${ver}</td><td class="act-state">${status}</td><td><div class="cell-actions">${ops}</div></td></tr>`;
     }).join('');
     $('#act-table').innerHTML = `<div class="table-scroll"><table class="act-table">${head}<tbody>${body || `<tr><td colspan="6" class="empty-cell">${esc(st.bucket === 'review' ? t('沒有待審閱的 Action，全部都是最新版本') : t('沒有相符的 Action'))}</td></tr>`}</tbody></table></div>`;
     // 頂部提示：有待審閱的就說清楚影響和怎麼做
@@ -495,8 +514,11 @@ async function actionsPage(ctx) {
     $('#act-banner').innerHTML = `${pipeErr.map(p => `<p class="notice warn act-note">${esc(t('讀不到 {name} 的場景清單，版本狀態暫時未知：{error}', { name: p.name, error: p.error || '' }))}</p>`).join('')}${owner && n.review ? `<div class="review-banner"><div><strong>${esc(t('{n} 個 Action 等你審閱', { n: n.review }))}</strong><span>${esc([n.outdated ? t('{n} 個落後於場景的最新版本，現在發起的校驗會被拒絕', { n: n.outdated }) : '', n.draft ? t('{n} 個是還沒確認只讀的草稿', { n: n.draft }) : ''].filter(Boolean).join(t('；')))}</span><span class="banner-hint">${esc(t('審閱按場景分組：同一個場景只看一次版本變化，整組一起採用。'))}</span></div><button type="button" class="button primary" id="review-all">${esc(t('審閱全部 {n} 個', { n: n.review }))}</button></div>` : ''}`;
     const selbar = $('#act-selbar');
     selbar.hidden = !st.picked.size;
-    const allReview = rows.filter(canPick);
-    if (st.picked.size) selbar.innerHTML = `<span>${esc(t('已選 {n} 個', { n: st.picked.size }))}</span>${st.picked.size < allReview.length ? `<button type="button" class="text-btn" id="act-pick-every">${esc(t('選擇全部 {n} 個待審閱', { n: allReview.length }))}</button>` : ''}<span class="grow"></span><button type="button" class="button" id="act-unpick">${esc(t('清除選擇'))}</button><button type="button" class="button primary" id="act-review-picked">${esc(t('審閱所選（{n}）', { n: st.picked.size }))}</button>`;
+    const allReview = rows.filter(r => owner && REVIEWABLE.has(r.state));
+    const pickedRows = rows.filter(r => st.picked.has(r.id));
+    const toReview = pickedRows.filter(r => REVIEWABLE.has(r.state));
+    const toConvert = pickedRows.filter(canConvert);
+    if (st.picked.size) selbar.innerHTML = `<span>${esc(t('已選 {n} 個', { n: st.picked.size }))}</span>${toReview.length < allReview.length ? `<button type="button" class="text-btn" id="act-pick-every">${esc(t('選擇全部 {n} 個待審閱', { n: allReview.length }))}</button>` : ''}<span class="grow"></span><button type="button" class="button" id="act-unpick">${esc(t('清除選擇'))}</button>${toConvert.length ? `<button type="button" class="button" id="act-convert-picked">${esc(t('轉成取值（{n}）', { n: toConvert.length }))}</button>` : ''}${toReview.length ? `<button type="button" class="button primary" id="act-review-picked">${esc(t('審閱所選（{n}）', { n: toReview.length }))}</button>` : ''}`;
   };
 
   const root = ctx.content();
@@ -508,15 +530,18 @@ async function actionsPage(ctx) {
     if (el.dataset.detail) { const r = rows.find(x => x.id === el.dataset.detail); actionDetail(list.find(x => x.id === r.id), r, ctx, pipeName); return; }
     if (el.dataset.review) { openReview([el.dataset.review], ctx); return; }
     if (el.id === 'review-all') { openReview(rows.filter(r => REVIEWABLE.has(r.state)).map(r => r.id), ctx, { title: t('審閱全部待審閱的 Action') }); return; }
-    if (el.id === 'act-review-picked') { openReview([...st.picked], ctx); return; }
+    if (el.id === 'act-review-picked') { openReview(rows.filter(r => st.picked.has(r.id) && REVIEWABLE.has(r.state)).map(r => r.id), ctx); return; }
+    if (el.id === 'act-convert-picked') { openConvert(rows.filter(r => st.picked.has(r.id) && canConvert(r)).map(r => r.id), ctx); return; }
+    if (el.dataset.convert) { openConvert([el.dataset.convert], ctx); return; }
     if (el.id === 'act-unpick') { st.picked.clear(); draw(); return; }
     if (el.id === 'act-pick-every') { rows.filter(r => owner && REVIEWABLE.has(r.state)).forEach(r => st.picked.add(r.id)); draw(); return; }
     if (el.id === 'act-clear-scene') { st.scene = ''; draw(); }
   });
   root.addEventListener('change', e => {
     if (e.target.classList.contains('act-pick')) { e.target.checked ? st.picked.add(e.target.dataset.id) : st.picked.delete(e.target.dataset.id); draw(); }
-    if (e.target.id === 'act-pick-all') { filterRows(rows, st).filter(r => owner && REVIEWABLE.has(r.state)).forEach(r => (e.target.checked ? st.picked.add(r.id) : st.picked.delete(r.id))); draw(); }
+    if (e.target.id === 'act-pick-all') { filterRows(rows, st).filter(r => owner && (REVIEWABLE.has(r.state) || canConvert(r))).forEach(r => (e.target.checked ? st.picked.add(r.id) : st.picked.delete(r.id))); draw(); }
     if (e.target.id === 'act-pipe') { st.pipeline = e.target.value; draw(); }
+    if (e.target.id === 'act-kind') { st.kind = e.target.value; draw(); }
   });
   $('#act-q').addEventListener('input', e => { st.q = e.target.value; draw(); });
   $('#add-action')?.addEventListener('click', () => jsonDialog(ctx, t('新增 Action'), { ...actionTemplate(), pipelineId: pipelines.find(p => p.type !== 'docs' && p.type !== 'rpa')?.id || 'P-0001' }, body => post('/api/v1/actions', body)));
@@ -618,6 +643,12 @@ async function scenesPage(ctx, { param }) {
   });
 }
 
+/** 場景草稿（校驗）→ 取值草稿：保留「等於」守衛，去掉證據和數據欄位上的「非空」守衛。 */
+export const fetchDraft = draft => {
+  const { evidence, schedule, ...rest } = draft;
+  return { ...rest, kind: '取值', permission: 'consumer', check: { mode: 'exists', expect: (draft.check?.expect || []).filter(e => !e.nonEmpty) }, inputs: [], answers: { questions: [], keywords: [] } };
+};
+
 const sceneUrl = (pipelineId, sceneId, kind) => `/api/v1/pipelines/${encodeURIComponent(pipelineId)}/scenes/${encodeURIComponent(sceneId)}${kind ? `?objectKind=${encodeURIComponent(kind)}` : ''}`;
 const defaultKind = ctx => { const kinds = ctx.schema()?.objectCategories?.數字?.kinds || ['數據表']; return kinds.includes('數據表') ? '數據表' : kinds[0]; };
 
@@ -653,10 +684,15 @@ async function sceneDialog(ctx, pipelineId, sceneId, loaded = null) {
   ${actionsTable}
   <details class="rg-contract" ${sc.actions.length ? '' : 'open'}><summary>${esc(t('入參（{a}）和出參（{b}）', { a: Object.keys(c.inputs || {}).length, b: Object.keys(c.outputs || {}).length }))}</summary>${contractTables(c)}</details>
   <details class="rg-contract"><summary>${esc(t('規範檢查明細（{n} 項）', { n: sc.conformance.length }))}</summary>${checkList(sc.conformance)}</details>`;
+  const editorOpts = { mode: 'create', pipelineId, sceneId, sceneName: name, revision: { number: sc.revision.number, contentHash: sc.revision.contentHash }, contract: c };
   modal(`${name} · v${sc.revision.number}`, html, bad.length || !sc.draft ? null : {
-    label: t('新建 Action'),
-    run: async () => { await actionEditor(ctx, { mode: 'create', base: sc.draft, pipelineId, sceneId, sceneName: name, revision: { number: sc.revision.number, contentHash: sc.revision.contentHash }, contract: c }); return true; }
-  }, { wide: true, note: bad.length ? t('有不符合規範的地方，不能從這個場景新建 Action') : '' });
+    label: t('新建校驗 Action'),
+    run: async () => { await actionEditor(ctx, { ...editorOpts, base: sc.draft }); return true; }
+  }, {
+    wide: true,
+    note: bad.length ? t('有不符合規範的地方，不能從這個場景新建 Action') : t('校驗：確認知識對應的客體存在；取值：問答時實時讀數據'),
+    secondary: bad.length || !sc.draft ? null : { label: t('新建取值 Action'), run: async () => { await fetchEditor(ctx, { ...editorOpts, base: fetchDraft(sc.draft) }); return true; } }
+  });
   $('#scene-review')?.addEventListener('click', () => openReview(pending.map(a => a.id), ctx));
 }
 
@@ -666,9 +702,11 @@ export function registerPowerPages(PAGES, ctx) {
   document.addEventListener('click', async e => {
     const rv = e.target.closest('#dialog-content [data-detail-review]');
     const ed = e.target.closest('#dialog-content [data-detail-edit]');
-    if (!rv && !ed) return;
+    const cv = e.target.closest('#dialog-content [data-detail-convert]');
+    if (!rv && !ed && !cv) return;
     try {
       if (rv) await openReview([rv.dataset.detailReview], ctx);
+      if (cv) await openConvert([cv.dataset.detailConvert], ctx);
       if (ed) {
         const a = (await get('/api/v1/actions')).find(x => x.id === ed.dataset.detailEdit);
         if (a.rpa) await editRpaAction(ctx, a);
@@ -680,4 +718,5 @@ export function registerPowerPages(PAGES, ctx) {
   PAGES.pipelines = () => pipelinesPage(ctx);
   PAGES.scenes = r => scenesPage(ctx, r);
   ctx.OPS.reviewAction = id => openReview([id], ctx);
+  ctx.OPS.convertAction = id => openConvert([id], ctx);
 }

@@ -98,8 +98,20 @@ export class ActionRunner {
     return { missing, inputs: clean };
   }
 
-  /** 取值 Action：實時讀取動態值。動態值不作為知識存儲。 */
-  async fetchValue(actionId, inputs, principal) {
+  /**
+   * 取值 Action：實時讀取動態值。動態值不作為知識存儲。設了取值服務（services/fetch.js）時交給它：
+   * 入參解析、快取、限流、記錄；RPA 取值也走這裡。失敗時 502 action_failed（與舊行為一致）。
+   */
+  async fetchValue(actionId, inputs, principal, opts = {}) {
+    if (this.fetcher) {
+      const out = await this.fetcher.invoke(actionId, { inputs, ...opts }, principal);
+      if (out.done && out.view.error) throw Object.assign(new RuleError(out.view.error, 502, 'action_failed'), { realtime: out.view });
+      return { ...out.view, note: tr('實時取值，未使用任何存儲值') };
+    }
+    return this.fetchValueLegacy(actionId, inputs, principal);
+  }
+
+  async fetchValueLegacy(actionId, inputs, principal) {
     const action = this.store.actions.get(actionId);
     if (!action) throw new RuleError(tr('Action {id} 不存在', { id: actionId }), 404, 'not_found');
     if (action.kind !== '取值') throw new RuleError(tr('{id} 不是取值 Action', { id: actionId }), 400);

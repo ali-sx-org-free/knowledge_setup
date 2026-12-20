@@ -1080,3 +1080,108 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .gn-row:focus .gc-row-hit{fill:#eef4fb;stroke:#87c1fa}
 @media(max-width:1100px){.gp{grid-template-columns:1fr;height:auto}.gp-rail{border-right:0;border-bottom:1px solid var(--line);max-height:280px}.gp-canvas{height:calc(100vh - 160px);min-height:480px}.gp-crumbs{right:12px;top:52px}.gp-card{top:96px}}
 @media(max-width:700px){.gp-card{left:12px;right:12px;width:auto;top:auto;bottom:12px;max-height:55%}}
+
+/* 總覽：第五個指標（動態問題取值率） */
+.four-col.has-five{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:1100px){.four-col.has-five{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:700px){.four-col.has-five{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ------------------------------------------------------------------ 取值 Action（docs/design/fetch-actions.md §11） */
+/* 引用：實時值、知識、文檔原文各一種顏色 */
+.cite-rt,.cite-kn,.cite-doc{display:inline-block;font-family:ui-monospace,monospace;font-size:11px;border-radius:4px;padding:0 5px;margin:0 2px;white-space:nowrap;line-height:1.6}
+.cite-rt{background:#effaf7;color:#16725c;border:1px solid #c9eadf}
+.cite-kn{background:#eef4fc;color:#315b89;border:1px solid #dce7f6}
+.cite-doc{background:#f6f2fd;color:#6a4aa5;border:1px solid #e4dbf6}
+.badge.rt{background:#effaf7;color:#16725c}
+/* 實時取值卡片 */
+.rt-card{border:1px solid #d7ece5;border-radius:8px;overflow:hidden;background:#fff}
+.rt-card+.rt-card{margin-top:10px}
+.rt-head{display:flex;gap:8px;align-items:center;padding:9px 12px;background:#f6fbf9;border-bottom:1px solid #e3f1ec;font-size:12px;flex-wrap:wrap}
+.rt-head .grow{flex:1}
+.rt-head strong{font-size:13px}
+.rt-body{padding:10px 12px;display:grid;grid-template-columns:200px 1fr;gap:14px;align-items:start}
+.rt-body.single{grid-template-columns:1fr}
+.rt-primary{border-right:1px solid var(--line);padding-right:14px}
+.rt-body.single .rt-primary{border-right:0}
+.rt-primary small{display:block;font-size:11px}
+.rt-primary .v{font-size:26px;font-weight:650;line-height:1.35;color:#173a2f;overflow-wrap:anywhere}
+.rt-primary .v .unit{display:inline;font-size:13px;font-weight:400;color:var(--muted)}
+.rt-primary .code{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted)}
+.rt-fields{display:grid;grid-template-columns:110px 1fr;font-size:12px;margin:0}
+.rt-fields dt,.rt-fields dd{margin:0;padding:5px 0;border-bottom:1px solid #f0f3f7;overflow-wrap:anywhere}
+.rt-fields dt{color:var(--muted)}
+.rt-text{max-height:220px;overflow:auto;margin:0}
+.rt-msg{padding:10px 12px;font-size:12px}
+.rt-more{padding:6px 12px}
+.rt-foot{display:flex;flex-wrap:wrap;gap:4px 14px;padding:7px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);background:#fbfcfd}
+.rt-foot code{background:#f4f7fb;border:1px solid #e6ecf3;border-radius:4px;padding:0 5px}
+.rt-foot .text-btn{font-size:11px;min-height:auto;padding:0}
+.rt-sql{margin-top:8px}
+.rt-section .library-item:last-child{border-bottom:0}
+@media(max-width:700px){.rt-body{grid-template-columns:1fr}.rt-primary{border-right:0;padding-right:0}}
+/* 取值規劃 */
+.plan-row{display:grid;grid-template-columns:1fr auto;gap:4px 10px;padding:8px 0;border-bottom:1px solid #f0f3f7;font-size:12px}
+.plan-row:last-child{border-bottom:0}
+.plan-row .why{grid-column:1/-1;font-size:11px;color:var(--muted)}
+.plan-row .why b{color:var(--ink);font-weight:600}
+.plan-row.off{opacity:.62}
+.score{font-family:ui-monospace,monospace;font-size:11px;background:#f1f4f8;border-radius:4px;padding:1px 6px}
+.score.hi{background:#e7f6ef;color:var(--success)}
+/* 取值進行中 */
+.steps-line{display:flex;align-items:center;flex-wrap:wrap;gap:4px 0;margin:8px 0 6px}
+.steps-line .st{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.steps-line .st i{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:11px;background:#eef2f7;color:#8193a8}
+.steps-line .st.done i{background:#e7f6ef;color:var(--success)}
+.steps-line .st.now{color:var(--blue-strong);font-weight:600}
+.steps-line .st.now i{background:var(--blue);color:#fff;box-shadow:0 0 0 4px #dcecfd}
+.steps-line .bar{width:40px;height:2px;background:#e3e9f0;margin:0 8px}
+.steps-line .bar.done{background:#9fd5bf}
+.fetch-box{border:1px dashed #b9d6f3;background:#f7fbff;border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.fetch-box .t{display:flex;align-items:center;gap:8px;font-size:12px;flex-wrap:wrap}
+.fetch-box .t strong{font-size:13px}
+.fetch-box .hint{font-size:11px;color:var(--muted);margin-top:4px}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #b8d6f6;border-top-color:var(--blue);border-radius:50%;animation:rt-spin .9s linear infinite;vertical-align:-2px}
+@keyframes rt-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spin{animation:none}}
+.static-tag{display:inline-block;font-size:11px;color:#596b83;background:#f1f4f8;border-radius:4px;padding:1px 6px;margin-bottom:6px}
+/* 缺參數 */
+.need-box{border:1px solid #f0dfb9;background:#fffcf4;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px}
+.need-box .row{display:grid;grid-template-columns:96px 1fr;gap:10px;align-items:start;padding:6px 0}
+.need-box .row+.row{border-top:1px dashed #f0e4c6}
+.need-box .row select,.need-box .row input{min-width:220px}
+.need-box .lbl{color:#8a611d;padding-top:5px}
+.need-box .lbl.ok{color:var(--success)}
+.need-box .src{display:block;font-size:11px;color:var(--muted);margin-top:3px}
+.need-box .actions{margin-top:8px}
+.need-action+.need-action{margin-top:8px;padding-top:8px;border-top:1px solid #f0e4c6}
+/* 取值 Action 編輯器 */
+.fe-hint{font-size:11px;color:var(--muted);margin:0 0 8px}
+.fe-top>label.field{align-content:start}
+.fe-sql{min-height:120px;font-size:12px}
+.sql-checks{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;margin-top:6px}
+.sql-checks .ok{color:var(--success)}
+.sql-checks .bad{color:var(--danger)}
+.sql-render{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.fe-table{width:100%;font-size:12px}
+.fe-table td,.fe-table th{padding:6px 8px;vertical-align:top}
+.fe-table input,.fe-table select{min-height:28px;padding:3px 7px;font-size:12px;width:100%;min-width:72px}
+.fe-table td input+input{margin-top:4px}
+.fe-table .cb{width:28px;text-align:center}
+.fe-table .cb input{width:auto;min-width:0;min-height:auto}
+.fe-table tr.off td{color:#9aa8b8}
+.fe-table tr.off input{color:#9aa8b8;background:#fafbfc}
+.trial{border:1px solid #d7ece5;border-radius:8px;overflow:hidden}
+.trial-top{display:flex;gap:8px;align-items:center;padding:8px 10px;background:#f6fbf9;border-bottom:1px solid #e3f1ec;font-size:12px;flex-wrap:wrap}
+.trial-top input,.trial-top select{min-height:28px;padding:3px 7px;font-size:12px;width:170px}
+.trial-ask{display:flex;gap:8px;align-items:center;padding:8px 10px;border-top:1px solid var(--line);font-size:12px;flex-wrap:wrap;background:#fbfcfd}
+.trial-ask input{min-height:28px;padding:3px 7px;font-size:12px;flex:1;min-width:220px}
+.plain-list{margin:0 0 8px;padding-left:18px;font-size:12px;line-height:1.8}
+/* 轉成取值對話框 */
+.dg{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:12px}
+.dg-head{display:flex;gap:8px;align-items:center;padding:9px 12px;background:#f9fafc;border-bottom:1px solid var(--line);font-size:12px;flex-wrap:wrap}
+.dg-head strong{font-size:13px}
+.dg-head .grow{flex:1}
+.dg-note{padding:7px 12px;font-size:11px;border-bottom:1px solid #f0f3f7}
+.dg table td{vertical-align:top;white-space:normal}
+.dg table td.cb,.dg table th.cb{width:30px}
+.dg table tr.off td{color:#7d8ea3}

@@ -1,7 +1,7 @@
 // /api/v1：生產型 API（三方智能體生產與管理知識）+ 消費型 API（獲取結構化知識與自然語言答案）。
 import path from 'node:path';
 import express from 'express';
-import { requireRole, requireAdmin, requireConfirm, requireActionRegister, HttpError } from './auth.js';
+import { requireRole, requireAdmin, requireConfirm, requireActionRegister, HttpError, ROLE_ORDER } from './auth.js';
 import { buildPrompt, buildSchema } from '../services/prompt.js';
 import { buildOpenApi } from './openapi.js';
 import { VERSION } from '../version.js';
@@ -11,6 +11,7 @@ import { tr } from '../i18n/index.js';
 import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
 import { reviewState, reviewPlan, adoptedAction, actionDrift, REVIEWABLE } from '../services/rpa-review.js';
 import { executionView } from '../services/executions.js';
+import { convertPlan } from '../services/fetch-convert.js';
 import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
 import { fileRoutes } from './files.js';
@@ -85,6 +86,8 @@ export function v1Router(ctx) {
   };
   const clientOf = p => new RpaClient(p, { env: ctx.env, fetchImpl: ctx.fetch });
   const listOf = (data, key) => (Array.isArray(data) ? data : Array.isArray(data?.[key]) ? data[key] : []);
+  /** 取值最多等幾秒（0–60，預設 20）：RPA 沒在這段時間內結束時返回 202。 */
+  const waitOf = v => (v === undefined || v === null || v === '' ? 20 : Math.max(0, Math.min(60, Number(v) || 0)));
 
   // ------------------------------------------------------------ 公開：教程、Schema、OpenAPI
   r.get('/prompt', (req, res) => {
@@ -209,7 +212,18 @@ export function v1Router(ctx) {
     const out = await ctx.ask.ask(req.body || {}, req.principal);
     ok(res, out);
   });
-  r.post('/actions/:id/invoke', consumer, async (req, res) => ok(res, await ctx.actions.fetchValue(req.params.id, req.body?.inputs || {}, req.principal)));
+  // 讀取值進行中的問答（只限提問的金鑰；管理員看全部）
+  r.get('/asks/:id', consumer, async (req, res) => ok(res, await ctx.ask.poll(req.params.id, req.principal)));
+  // 調用者能用的取值 Action（不含 SQL 和場景細節）
+  r.get('/actions/catalog', consumer, async (req, res) => ok(res, await ctx.fetcher.catalog(req.principal)));
+  // 取值：完成時 200 + 結果；RPA 在 wait 秒內沒結束時 202 + 執行記錄地址；取值失敗 502 action_failed（不給數字）
+  r.post('/actions/:id/invoke', consumer, async (req, res) => {
+    const body = req.body || {};
+    const out = await ctx.fetcher.invoke(req.params.id, { inputs: body.inputs && typeof body.inputs === 'object' ? body.inputs : {}, objectId: body.objectId || null, wait: waitOf(body.wait) }, req.principal);
+    if (!out.done) return ok(res, { executionId: out.view.executionId, state: out.view.state, stateName: out.view.stateName, deduped: !!out.deduped, statusUrl: `/api/v1/action-executions/${out.view.executionId}`, realtime: out.view }, {}, 202);
+    if (out.view.error) throw new HttpError(502, out.view.error, 'action_failed', { realtime: out.view });
+    ok(res, { ...out.view, note: tr('實時取值，未使用任何存儲值') });
+  });
   r.post('/feedback', consumer, async (req, res) => {
     const out = await S().tx(req.principal, o => `[反饋] ${o.id} → ${o.targetId}`, t => S().submitFeedback(t, req.body || {}, req.principal));
     txOut(res, out, 201);
@@ -328,8 +342,26 @@ export function v1Router(ctx) {
     const e = out.execution;
     ok(res, { executionId: e.id, state: e.state, deduped: out.deduped, statusUrl: `/api/v1/action-executions/${e.id}`, execution: executionView(e) }, {}, 202);
   });
-  r.get('/action-executions', contributor, (req, res) => ok(res, ctx.executions.list({ itemId: req.query.itemId, actionId: req.query.actionId, state: req.query.state, runId: req.query.runId, pipelineId: req.query.pipelineId, limit: req.query.limit }).map(executionView)));
-  r.get('/action-executions/:id', contributor, (req, res) => ok(res, executionView(ctx.executions.get(req.params.id))));
+  // 執行記錄：貢獻者以上看全部；消費者只看自己發起的取值記錄，且不含場景入參和 SQL
+  const seesAll = p => p.isAdmin || ROLE_ORDER[p.role] >= ROLE_ORDER.contributor;
+  const execOut = (e, p) => {
+    const v = executionView(e);
+    if (e.kind === 'fetch') v.realtime = ctx.fetcher.view(e);
+    if (seesAll(p)) return v;
+    const { inputs, sql, spec, rpa, groups, request, ...rest } = v;
+    return { ...rest, rpa: rpa ? { runId: rpa.runId || null, portalUrl: rpa.portalUrl || null } : null };
+  };
+  r.get('/action-executions', consumer, (req, res) => {
+    const p = req.principal;
+    const q = { itemId: req.query.itemId, actionId: req.query.actionId, state: req.query.state, runId: req.query.runId, pipelineId: req.query.pipelineId, kind: req.query.kind, askId: req.query.askId, requestedBy: req.query.requestedBy, limit: req.query.limit };
+    if (!seesAll(p)) Object.assign(q, { kind: 'fetch', requestedBy: p.id });
+    ok(res, ctx.executions.list(q).map(e => execOut(e, p)));
+  });
+  r.get('/action-executions/:id', consumer, (req, res) => {
+    const e = ctx.executions.get(req.params.id);
+    if (!seesAll(req.principal) && (e.kind !== 'fetch' || e.requestedBy?.id !== req.principal.id)) throw new HttpError(404, tr('找不到執行記錄 {id}', { id: req.params.id }), 'not_found');
+    ok(res, execOut(e, req.principal));
+  });
   r.post('/action-executions/:id/refresh', contributor, (req, res) => {
     const e = ctx.executions.get(req.params.id);
     const action = S().actions.get(e.actionId);
@@ -483,8 +515,18 @@ export function v1Router(ctx) {
       return ok(res, out);
     }
     const contract = await ctx.executions.contractFor(pipeline, action).then(x => x.contract).catch(err => { out.warnings.push(tr('讀不到場景契約，未按場景宣告檢查：{message}', { message: err.message })); return null; });
-    const rendered = renderSceneInputs(action, { object, groups: out.groups }, contract);
+    // 取值：調用者入參按宣告檢查、轉換後代入（SQL 入參轉成字面量），預覽渲染後的 SQL
+    let input = {};
+    if (action.kind === '取值') {
+      const resolved = await ctx.fetcher.resolveInputs(action, { given: req.body?.inputs && typeof req.body.inputs === 'object' ? req.body.inputs : {} });
+      input = resolved.inputs;
+      out.callerInputs = resolved.inputs;
+      out.missing = resolved.missing.map(d => ({ name: d.name, label: d.label || d.name }));
+      out.problems.push(...resolved.errors.map(e => ({ name: e.name, code: e.code || 'invalid_input', message: e.message })));
+    }
+    const rendered = renderSceneInputs(action, { object, groups: out.groups, input }, contract);
     out.inputs = rendered.inputs;
+    if (action.rpa?.sqlInput) out.sql = rendered.inputs?.[action.rpa.sqlInput] ?? null;
     out.problems.push(...rendered.problems);
     out.expect = (action.check?.expect || []).map(e => (e.nonEmpty ? { output: e.output, nonEmpty: true } : { output: e.output, equals: renderValue(e.equals, { locator: out.groups, object }) }));
     ok(res, out);
@@ -602,6 +644,94 @@ export function v1Router(ctx) {
     const { execution } = ctx.executions.start({ ref: null, action, object, principal: req.principal, dryRun: true });
     ok(res, { executionId: execution.id, state: execution.state, statusUrl: `/api/v1/action-executions/${execution.id}`, execution: executionView(execution) }, {}, 202);
   });
+  // 試取值（負責人）：用示例參數走一遍完整流程，記錄標 dryRun，不進快取、不計限流。
+  //   body.action 是編輯器裡還沒保存的配置（按保存時的規則檢查，存為草稿的形狀）；沒給時用已保存的 Action。
+  r.post('/actions/:id/trial-fetch', owner, async (req, res) => {
+    const body = req.body || {};
+    let adhoc = null;
+    if (body.action && typeof body.action === 'object') {
+      const saved = S().actions.has(req.params.id) ? req.params.id : undefined;
+      const plan = S().planAction({ ...body.action, id: saved, kind: '取值', enabled: false, review: { readOnly: false } }, req.principal);
+      adhoc = { ...plan.action, id: saved || plan.id };
+    } else if (!S().actions.has(req.params.id)) throw new HttpError(404, tr('找不到 Action {id}', { id: req.params.id }), 'not_found');
+    const out = await ctx.fetcher.invoke(req.params.id, { inputs: body.inputs && typeof body.inputs === 'object' ? body.inputs : {}, objectId: body.objectId || null, wait: waitOf(body.wait), dryRun: true, adhoc }, req.principal);
+    const exec = out.execution ? ctx.executions.get(out.execution.id) : null;
+    const extra = exec ? { sql: exec.sql ?? null, sceneInputs: exec.inputs ?? null, durationMs: exec.finishedAt && exec.createdAt ? Date.parse(exec.finishedAt) - Date.parse(exec.createdAt) : null } : {};
+    if (!out.done) return ok(res, { executionId: out.view.executionId, state: out.view.state, statusUrl: `/api/v1/action-executions/${out.view.executionId}`, realtime: out.view, ...extra }, {}, 202);
+    ok(res, { ...out.view, ...extra });
+  });
+
+  // 試問（負責人）：示例問題會不會選中這個 Action、抽出什麼參數；只規劃，不派發運行
+  r.post('/actions/:id/trial-ask', owner, async (req, res) => {
+    const body = req.body || {};
+    let action = S().actions.get(req.params.id) || null;
+    if (body.action && typeof body.action === 'object') {
+      const saved = action ? action.id : undefined;
+      const plan = S().planAction({ ...body.action, id: saved, kind: '取值', enabled: false, review: { readOnly: false } }, req.principal);
+      action = { ...plan.action, id: saved || plan.id };
+    }
+    if (!action) throw new HttpError(404, tr('找不到 Action {id}', { id: req.params.id }), 'not_found');
+    ok(res, await ctx.ask.trialPlan(action, body.question, req.principal));
+  });
+
+  // 現有校驗 Action 直接改種類成取值（設計 fetch-actions.md §9）：計劃只讀；批量轉換一次 Git 提交
+  const convertIds = body => {
+    const raw = Array.isArray(body?.items) ? body.items.map(x => x?.id) : Array.isArray(body?.ids) ? body.ids : [];
+    const ids = [...new Set(raw.map(x => String(x ?? '').trim()).filter(Boolean))];
+    if (!ids.length) throw new HttpError(400, tr('ids 必填：要轉成取值的 Action ID 列表'), 'invalid_input');
+    if (ids.length > 200) throw new HttpError(400, tr('一次最多轉換 {n} 個 Action', { n: 200 }), 'invalid_input');
+    return ids;
+  };
+  const convertPlanFor = async (ids, principal) => {
+    const found = ids.map(id => S().actions.get(id)).filter(Boolean);
+    const review = await reviewPlan({ actions: found, pipelines: S().pipelines, clientOf });
+    review.skipped.unshift(...ids.filter(id => !S().actions.has(id)).map(id => ({ id, code: 'not_found', reason: tr('找不到 Action {id}', { id }) })));
+    return convertPlan({
+      review,
+      actionOf: id => S().actions.get(id),
+      impactOf: id => S().actionImpact(id),
+      activeOf: id => ctx.executions.activeOf(id),
+      versionOf: write => {
+        try { return S().planAction(write, principal).reviewVersion; } catch (err) { return { error: err.message, code: err.code }; }
+      }
+    });
+  };
+  r.post('/actions/convert-plan', registrar, async (req, res) => ok(res, await convertPlanFor(convertIds(req.body), req.principal)));
+  // 批量轉換：只限沒有調用者入參、能直接列出返回欄位的（mode = batch），要確認只讀（readOnly: true）；
+  //   授權金鑰逐個附計劃返回的 reviewVersion，任何一個變了整批拒絕（409 stale_action）。其餘用 PUT /actions/{id} 逐個保存。
+  r.post('/actions/convert', registrar, async (req, res) => {
+    if (req.body?.readOnly !== true) throw new HttpError(400, tr('轉成取值需要重新確認場景只讀、返回的欄位可以給能調用的人看（readOnly: true）'), 'review_required');
+    const ids = convertIds(req.body);
+    const versions = new Map((Array.isArray(req.body?.items) ? req.body.items : []).map(x => [String(x?.id ?? '').trim(), x?.version]));
+    const plan = await convertPlanFor(ids, req.principal);
+    const entries = plan.groups.flatMap(g => g.actions.map(e => ({ ...e, sceneId: g.sceneId })));
+    const delegated = canDelegateRegister(req.principal);
+    const convert = [];
+    const skipped = [...plan.skipped];
+    for (const e of entries) {
+      const v = versions.get(e.id);
+      if (delegated && (typeof v !== 'string' || !v)) throw new HttpError(400, tr('授權轉換必須逐個附審閱版本：先用 POST /actions/convert-plan 讀取每個 Action 的 reviewVersion，把計劃交給用戶審閱，同意後在 items 中附上'), 'version_required');
+      if (typeof v === 'string' && v && e.reviewVersion && v !== e.reviewVersion) throw new HttpError(409, tr('{id} 或場景的發布版本在審閱後變了：請重新讀取轉換計劃並請用戶再審', { id: e.id }), 'stale_action', { current: { id: e.id, reviewVersion: e.reviewVersion } });
+      if (e.mode === 'batch') convert.push(e);
+      else if (e.mode === 'editor') skipped.push({ id: e.id, code: 'needs_editor', reason: tr('{id} 要補查詢條件或返回欄位：請打開編輯器逐個保存', { id: e.id }) });
+      else {
+        const err = e.problems.find(p => p.level === 'error');
+        skipped.push({ id: e.id, code: err?.code || 'convert_blocked', reason: e.problems.filter(p => p.level === 'error').map(p => p.text).join(tr('；')), problems: e.problems });
+      }
+    }
+    if (!convert.length) return ok(res, { converted: [], skipped }, { commit: null, warnings: [] });
+    const message = convert.length === 1 ? `[動力層] ${convert[0].id} 校驗 → 取值` : `[動力層] ${convert.length} 個 Action 校驗 → 取值：${convert.map(e => e.id).join('、')}`;
+    const out = await S().tx(req.principal, `${message}${registeredBy(req.principal)}`, t => {
+      for (const e of convert) {
+        if (ctx.executions.activeOf(e.id).length) throw new HttpError(409, tr('{id} 還有沒結束的執行：等它們結束再轉', { id: e.id }), 'executions_active');
+        e.problems.filter(p => p.level === 'warn').forEach(p => t.warn(`${e.id}：${p.text}`));
+        S().upsertAction(t, e.action, req.principal, { verified: delegated ? e.reviewVersion : null });
+      }
+      return convert.map(e => ({ id: e.id, from: e.from, to: e.to, sceneId: e.sceneId, enabled: e.action.enabled }));
+    });
+    res.json({ data: { converted: out.result, skipped }, commit: out.commit, warnings: out.warnings });
+  });
+
   /**
    * 授權註冊時向 RPA 核對要鎖定的場景版本：必須是場景目前的發布版本，內容雜湊與讀到的一致（用戶審閱的就是它）；
    * 映射按這個版本的契約檢查（與審閱計劃相同），對不上的不能啟用（422 review_blocked），提醒返回給調用者。
@@ -628,6 +758,11 @@ export function v1Router(ctx) {
   const saveAction = async (req, res, input, { status = 200, message }) => {
     const p = req.principal;
     const plan = S().planAction(input, p);
+    // 直接改種類（校驗 ↔ 取值）：還有沒結束的執行時不能改，結果會作廢（設計 fetch-actions.md §9.1）
+    if (plan.previous && plan.previous.kind !== plan.action.kind) {
+      const active = ctx.executions.activeOf(plan.previous.id);
+      if (active.length) throw new HttpError(409, tr('{id} 還有 {n} 個沒結束的執行：等它們結束再轉', { id: plan.previous.id, n: active.length }), 'executions_active', { current: { executions: active.map(e => e.id) } });
+    }
     const drift = await assertSceneReviewed(plan);
     if (req.body?.dryRun === true) {
       const { mode, id, action, previous, reviewVersion: version, warnings } = plan;
@@ -643,7 +778,8 @@ export function v1Router(ctx) {
   r.post('/actions', registrar, (req, res) => saveAction(req, res, req.body || {}, { status: 201, message: a => `[動力層] Action ${a.id} ${a.name}（${a.kind}）` }));
   r.put('/actions/:id', registrar, (req, res) => {
     if (!S().actions.has(req.params.id)) throw new HttpError(404, tr('找不到 Action {id}', { id: req.params.id }), 'not_found');
-    return saveAction(req, res, { ...req.body, id: req.params.id }, { message: () => `[動力層] 更新 Action ${req.params.id}` });
+    const before = S().actions.get(req.params.id);
+    return saveAction(req, res, { ...req.body, id: req.params.id }, { message: a => (before.kind !== a.kind ? `[動力層] ${a.id} ${before.kind} → ${a.kind}` : `[動力層] 更新 Action ${req.params.id}`) });
   });
 
   // ------------------------------------------------------------ 規則參數（管理員）

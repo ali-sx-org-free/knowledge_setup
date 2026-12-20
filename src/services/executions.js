@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { RuleError } from '../store/validity.js';
 import { parseLocator, renderSceneInputs, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
+import { shapeResult } from '../store/fetch-spec.js';
 import { RpaClient, RpaError } from './rpa.js';
 import { tr, tk, SOURCE_LOCALE } from '../i18n/index.js';
 
@@ -46,10 +47,15 @@ export const EXECUTION_REASONS = {
   rpa_failed: tk('RPA 運行失敗'),
   rpa_timed_out: tk('RPA 運行逾時'),
   rpa_cancelled: tk('RPA 運行已取消'),
-  internal_error: tk('知識庫內部錯誤')
+  internal_error: tk('知識庫內部錯誤'),
+  http_failed: tk('管道返回錯誤'),
+  result_invalid: tk('返回結果無法整理成宣告的形狀')
 };
 
-const terminal = state => EXECUTION_STATES[state]?.terminal === true;
+/** 取值的判定（kind: fetch）：ok 取到數據；empty 查無資料（有效的答案）；failed 沒有給出數據。 */
+export const FETCH_VERDICTS = { ok: tk('已取到'), empty: tk('查無資料'), failed: tk('取值失敗') };
+
+export const terminal = state => EXECUTION_STATES[state]?.terminal === true;
 const nowIso = ms => new Date(ms).toISOString();
 const DAY = 24 * 3600 * 1000;
 
@@ -60,8 +66,11 @@ function newId(ms) {
 }
 
 export class ExecutionService {
-  constructor({ store, dir, env = process.env, fetchImpl = globalThis.fetch, logger = console, tickMs = 1000, minPollMs = 500, backoffMs = 2000, retentionDays = 180, maxRecords = 5000, now = () => Date.now() }) {
-    Object.assign(this, { store, dir, env, fetchImpl, logger, tickMs, minPollMs, backoffMs, retentionDays, maxRecords, now });
+  constructor({ store, dir, env = process.env, fetchImpl = globalThis.fetch, logger = console, tickMs = 1000, minPollMs = 500, backoffMs = 2000, retentionDays = 180, maxRecords = 5000, fetchKeepHours = Number(env.KNOWLEDGE_FETCH_KEEP_HOURS) || 24, now = () => Date.now(), lookups = null }) {
+    Object.assign(this, { store, dir, env, fetchImpl, logger, tickMs, minPollMs, backoffMs, retentionDays, maxRecords, fetchKeepHours, now });
+    // 取值結果的代碼翻譯（附件查表）：result → { 欄位名: Map }；由取值服務提供（services/fetch.js）
+    this.lookups = lookups;
+    this.waiters = new Map();
     this.records = new Map();
     this.busy = new Set();
     this.writes = new Map();
@@ -99,8 +108,15 @@ export class ExecutionService {
     await Promise.allSettled([...this.writes.values()]);
   }
 
-  /** 保留期：終態記錄超過保留天數刪除；超過上限刪最舊的。 */
+  /** 保留期：終態記錄超過保留天數刪除；超過上限刪最舊的。取值記錄的數值只保留 fetchKeepHours 小時，之後只留行數和欄位名。 */
   async prune() {
+    const keep = this.now() - this.fetchKeepHours * 3600 * 1000;
+    for (const e of this.records.values()) {
+      if (e.kind !== 'fetch' || !terminal(e.state) || !e.result || e.result.purged || Date.parse(e.finishedAt || e.createdAt) >= keep) continue;
+      const { shape, fields, rowCount, truncated, empty } = e.result;
+      e.result = { shape, fields, rowCount, truncated, empty, purged: true };
+      this.save(e);
+    }
     const cutoff = this.now() - this.retentionDays * DAY;
     const done = [...this.records.values()].filter(e => terminal(e.state)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const drop = done.filter(e => Date.parse(e.createdAt) < cutoff);
@@ -134,17 +150,35 @@ export class ExecutionService {
     return exec;
   }
 
-  list({ itemId, actionId, state, runId, pipelineId, limit = 50 } = {}) {
+  list({ itemId, actionId, state, runId, pipelineId, kind, askId, requestedBy, limit = 50 } = {}) {
     const states = state ? String(state).split(',') : null;
     return [...this.records.values()]
-      .filter(e => (!itemId || e.target.itemId === itemId) && (!actionId || e.actionId === actionId) && (!pipelineId || e.pipelineId === pipelineId) && (!states || states.includes(e.state)) && (!runId || e.rpa?.runId === runId))
+      .filter(e => (!itemId || e.target.itemId === itemId) && (!actionId || e.actionId === actionId) && (!pipelineId || e.pipelineId === pipelineId) && (!states || states.includes(e.state)) && (!runId || e.rpa?.runId === runId)
+        && (!kind || (e.kind || 'validate') === kind) && (!askId || e.askId === askId) && (!requestedBy || e.requestedBy?.id === requestedBy))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
       .slice(0, Math.min(500, Math.max(1, Number(limit) || 50)));
   }
 
   activeFor(itemId, actionId) {
-    for (const e of this.records.values()) if (!terminal(e.state) && e.target.itemId === itemId && e.actionId === actionId && !e.dryRun) return e;
+    for (const e of this.records.values()) if (!terminal(e.state) && e.kind !== 'fetch' && e.target.itemId === itemId && e.actionId === actionId && !e.dryRun) return e;
     return null;
+  }
+
+  /** 這個 Action 還沒結束的執行（轉換種類前檢查）。 */
+  activeOf(actionId) {
+    return [...this.records.values()].filter(e => !terminal(e.state) && e.actionId === actionId);
+  }
+
+  /** 等一個執行到終態，最多 ms 毫秒；返回執行（可能還沒結束）。 */
+  waitFor(id, ms) {
+    const exec = this.records.get(id);
+    if (!exec || terminal(exec.state) || ms <= 0) return Promise.resolve(exec || null);
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(timer); const list = this.waiters.get(id) || []; this.waiters.set(id, list.filter(f => f !== done)); resolve(this.records.get(id)); };
+      const timer = setTimeout(done, ms);
+      timer.unref?.();
+      this.waiters.set(id, [...(this.waiters.get(id) || []), done]);
+    });
   }
 
   client(pipeline) {
@@ -221,6 +255,97 @@ export class ExecutionService {
     this.save(exec);
     queueMicrotask(() => this.tick());
     return { execution: exec, deduped: false };
+  }
+
+  /**
+   * 受理一次 RPA 取值（設計 fetch-actions.md §6.5）。權限、入參檢查、限流和快取都在調用者（services/fetch.js）完成。
+   * 同一個（Action, 配置雜湊, 客體, 入參）已有未結束的執行時共用那個（deduped: true）。SQL 入參在這裡渲染並記下。
+   */
+  startFetch({ action, object = null, inputs = {}, principal, dryRun = false, askId = null, adhoc = false }) {
+    const pipeline = this.store.pipelines.get(action.pipelineId);
+    if (pipeline?.type !== 'rpa') throw new RuleError(tr('Action {id} 的管道不是 RPA 管道', { id: action.id }), 422, 'pipeline_missing');
+    const hash = actionHash(action);
+    const fetchKey = `${action.id}|${hash}|${object?.id || ''}|${JSON.stringify(Object.keys(inputs).sort().map(k => [k, inputs[k]]))}`;
+    if (!dryRun) {
+      for (const e of this.records.values()) if (e.kind === 'fetch' && !e.dryRun && !terminal(e.state) && e.fetchKey === fetchKey) return { execution: e, deduped: true };
+    }
+    const groups = parseLocator(action, object?.locator);
+    const rendered = renderSceneInputs(action, { object, groups, input: inputs }, this.cachedContract(pipeline, action));
+    if (rendered.problems.length) throw Object.assign(new RuleError(tr('入參不符合場景宣告：{list}', { list: rendered.problems.map(p => `${p.name} ${p.message}`).join(tr('；')) }), 400, 'inputs_invalid'), { problems: rendered.problems });
+    const now = this.now();
+    const id = newId(now);
+    const rp = pipeline.rpa || {};
+    const exec = {
+      id,
+      kind: 'fetch',
+      dryRun: !!dryRun,
+      askId: askId || null,
+      fetchKey,
+      actionId: action.id,
+      actionName: action.name,
+      actionHash: hash,
+      pipelineId: pipeline.id,
+      target: { itemId: null, itemKind: null, subjectId: null, objectId: object?.id || null, objectName: object?.name || null, locator: object?.locator || null },
+      requestedBy: { kind: principal?.kind || 'system', id: principal?.id || 'system', name: principal?.name || null },
+      groups,
+      callerInputs: inputs,
+      inputs: rendered.inputs,
+      sql: action.rpa.sqlInput ? rendered.inputs[action.rpa.sqlInput] ?? null : null,
+      spec: { rpa: action.rpa, check: action.check, result: action.result, inputs: action.inputs || [] },
+      ...(dryRun && adhoc ? { adhoc: action } : {}),
+      rpa: { sceneId: action.rpa.sceneId, expectedRevision: action.rpa.revision, contentHash: action.rpa.contentHash, idempotencyKey: `kb:${id}`, runId: null, revision: null, scenarioHash: null, status: null, stage: null, workerId: null, error: null, role: null, portalUrl: null, finishedAt: null },
+      state: 'accepted',
+      verdict: null,
+      reason: null,
+      detail: null,
+      problems: null,
+      failures: null,
+      result: null,
+      attempts: 0,
+      lastError: null,
+      createdAt: nowIso(now),
+      updatedAt: nowIso(now),
+      submittedAt: null,
+      finishedAt: null,
+      deadlineAt: nowIso(now + (rp.deadlineSec || 900) * 1000),
+      nextAt: now,
+      pollMs: Math.max(this.minPollMs, rp.pollIntervalMs || 3000)
+    };
+    this.records.set(id, exec);
+    this.save(exec);
+    queueMicrotask(() => this.tick());
+    return { execution: exec, deduped: false };
+  }
+
+  /** HTTP / mock 取值是同步的：直接以終態落盤，所有取值都有審計（§6.5）。 */
+  recordSync({ action, object = null, inputs = {}, principal, askId = null, dryRun = false, verdict, reason = null, detail = null, result = null, request = null }) {
+    const now = this.now();
+    const id = newId(now);
+    const exec = {
+      id,
+      kind: 'fetch',
+      dryRun: !!dryRun,
+      askId: askId || null,
+      actionId: action.id,
+      actionName: action.name,
+      actionHash: actionHash(action),
+      pipelineId: action.pipelineId,
+      target: { itemId: null, itemKind: null, subjectId: null, objectId: object?.id || null, objectName: object?.name || null, locator: object?.locator || null },
+      requestedBy: { kind: principal?.kind || 'system', id: principal?.id || 'system', name: principal?.name || null },
+      callerInputs: inputs,
+      inputs,
+      request,
+      rpa: null,
+      result: null,
+      createdAt: nowIso(now),
+      updatedAt: nowIso(now),
+      submittedAt: nowIso(now),
+      attempts: 1
+    };
+    this.finish(exec, 'done', { verdict, reason, detail, result });
+    this.records.set(id, exec);
+    this.save(exec);
+    return exec;
   }
 
   /** expired 的執行：再讀一次原運行（已結束就照常判定和寫回，仍受寫回前的過期檢查約束）。 */
@@ -307,6 +432,11 @@ export class ExecutionService {
     Object.assign(exec, rest);
     exec.finishedAt = nowIso(this.now());
     exec.nextAt = null;
+    const waiting = this.waiters.get(exec.id);
+    if (waiting?.length) {
+      this.waiters.delete(exec.id);
+      queueMicrotask(() => waiting.forEach(f => f()));
+    }
   }
 
   pastDeadline(exec) {
@@ -315,13 +445,14 @@ export class ExecutionService {
 
   /** 執行時仍要用同一個配置：Action 沒改、沒停用，管道還在。 */
   resolve(exec) {
-    const action = this.store.actions.get(exec.actionId);
+    // 編輯器裡的試取值：配置還沒保存，用受理時的快照（只限 dryRun）
+    const action = exec.dryRun && exec.adhoc ? exec.adhoc : this.store.actions.get(exec.actionId);
     const pipeline = this.store.pipelines.get(exec.pipelineId);
     if (!pipeline || pipeline.type !== 'rpa' || action?.pipelineId !== pipeline.id) {
       this.finish(exec, 'rejected', { reason: 'pipeline_missing' });
       return null;
     }
-    if (!action || action.enabled === false || actionHash(action) !== exec.actionHash) {
+    if (!action || (action.enabled === false && !exec.dryRun) || actionHash(action) !== exec.actionHash) {
       this.finish(exec, 'rejected', { reason: 'action_changed' });
       return null;
     }
@@ -357,7 +488,7 @@ export class ExecutionService {
       const { contentHash, contract } = await this.contractFor(pipeline, action);
       if (contentHash && contentHash !== action.rpa.contentHash) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('v{n} 的內容雜湊與審閱時不同（{actual} ≠ {expected}）'), { n: action.rpa.revision, actual: contentHash.slice(0, 12), expected: String(action.rpa.contentHash).slice(0, 12) }) });
       // 按場景入參宣告轉型與檢查
-      const rendered = renderSceneInputs(action, { object: { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator }, groups: exec.groups }, contract);
+      const rendered = renderSceneInputs(action, { object: { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator }, groups: exec.groups, input: exec.callerInputs || {} }, contract);
       if (rendered.problems.length) return this.finish(exec, 'rejected', { reason: 'inputs_invalid', detail: rendered.problems.map(p => `${p.name} ${p.message}`), problems: rendered.problems });
       exec.inputs = rendered.inputs;
       // 2. 角色預檢：需要登入時不消耗運行（unknown 照常派發；讀不到角色時交給 RPA 判斷）
@@ -455,6 +586,7 @@ export class ExecutionService {
       exec.rpa.role = run.result?.role || exec.rpa.role;
       return this.finish(exec, 'needs_login', { reason: 'needs_login', detail: msg(tk('登入角色 {role} 需要人工登入；請在 RPA 登入後重試'), { role: exec.rpa.role || '?' }) });
     }
+    if (exec.kind === 'fetch') return this.judgeFetch(exec, run);
     if (status !== 'passed') {
       const detail = [msg(tk('RPA 運行 {status}'), { status }), run.stage ? msg(tk('階段 {stage}'), { stage: run.stage }) : null, run.error || null].filter(Boolean);
       return this.finish(exec, 'done', { verdict: 'inconclusive', reason: `rpa_${status}`, detail });
@@ -479,6 +611,37 @@ export class ExecutionService {
     this.finish(exec, 'done', { verdict: 'pass', detail: wb.note ? [passed, wb.note] : passed, effect: wb.effect, level: wb.level ?? null, commit: wb.commit || null, staleReason: wb.staleReason || null });
   }
 
+  /**
+   * 取值的判定（fetch-actions.md §6.4、§6.5）：運行要 passed、版本對得上、守衛全部滿足，才把出參整理成宣告的結果；
+   * 守衛不符時不返回任何數據（expect_failed）。取值不寫回知識。
+   */
+  async judgeFetch(exec, run) {
+    const status = run.status;
+    if (status !== 'passed') {
+      const detail = [msg(tk('RPA 運行 {status}'), { status }), run.stage ? msg(tk('階段 {stage}'), { stage: run.stage }) : null, run.error || null].filter(Boolean);
+      return this.finish(exec, 'done', { verdict: 'failed', reason: `rpa_${status}`, detail });
+    }
+    if (Number(run.revision) !== exec.rpa.expectedRevision || (run.scenarioHash && run.scenarioHash !== exec.rpa.contentHash)) {
+      return this.finish(exec, 'done', { verdict: 'failed', reason: 'revision_changed', detail: msg(tk('運行用的版本（v{actual}，{actualHash}）不是審閱版本（v{expected}，{expectedHash}）'), { actual: run.revision, actualHash: String(run.scenarioHash || '').slice(0, 12), expected: exec.rpa.expectedRevision, expectedHash: String(exec.rpa.contentHash).slice(0, 12) }) });
+    }
+    const output = run.output && typeof run.output === 'object' ? run.output : {};
+    const object = { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator };
+    const checked = evaluateExpect(exec.spec, output, { object, groups: exec.groups, input: exec.callerInputs || {} });
+    if (!checked.ok) {
+      const detail = checked.failures.map(f => msg(tk('{output}：期望 {expected}，實際 {actual}'), { output: f.output, expected: JSON.stringify(f.expected), actual: JSON.stringify(f.actual) }));
+      return this.finish(exec, 'done', { verdict: 'failed', reason: 'expect_failed', detail, failures: checked.failures });
+    }
+    let result;
+    try {
+      const lookups = this.lookups ? await this.lookups(exec.spec.result) : {};
+      result = shapeResult(exec.spec.result, output, { lookups });
+    } catch (err) {
+      return this.finish(exec, 'done', { verdict: 'failed', reason: 'result_invalid', detail: err.message });
+    }
+    const detail = result.empty ? msg(tk('查無資料')) : msg(tk('取到 {n} 行'), { n: result.rowCount });
+    this.finish(exec, 'done', { verdict: result.empty ? 'empty' : 'ok', detail, result });
+  }
+
   /** 寫回（§8.5）：一次 store.tx；目標在執行期間變了就記 stale，不寫。 */
   async writeBack(exec) {
     const runner = { kind: 'pipeline', id: exec.actionId, name: `Action ${exec.actionId} ${exec.actionName || ''}`.trim().slice(0, 80) };
@@ -496,8 +659,9 @@ export class ExecutionService {
 /** 給 API 返回的精簡視圖。 */
 export function executionView(exec) {
   if (!exec) return null;
-  const { spec, nextAt, pollMs, detailMsg, ...rest } = exec;
+  const { spec, nextAt, pollMs, detailMsg, adhoc, fetchKey, ...rest } = exec;
   const reasonText = exec.reason && EXECUTION_REASONS[exec.reason] ? tr(EXECUTION_REASONS[exec.reason]) : null;
   const detailText = detailMsg !== undefined ? renderMessage(detailMsg) : exec.detail ?? null;
-  return { ...rest, stateName: EXECUTION_STATES[exec.state] ? tr(EXECUTION_STATES[exec.state].name) : exec.state, reasonText, detailText, terminal: terminal(exec.state), statusUrl: `/api/v1/action-executions/${exec.id}` };
+  const kind = exec.kind || 'validate';
+  return { ...rest, kind, stateName: EXECUTION_STATES[exec.state] ? tr(EXECUTION_STATES[exec.state].name) : exec.state, verdictText: kind === 'fetch' && FETCH_VERDICTS[exec.verdict] ? tr(FETCH_VERDICTS[exec.verdict]) : null, reasonText, detailText, terminal: terminal(exec.state), statusUrl: `/api/v1/action-executions/${exec.id}` };
 }
