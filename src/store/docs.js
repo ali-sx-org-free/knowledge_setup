@@ -14,6 +14,7 @@ import {
   usecaseGraph, parentsOf, contractOf, lastMajorOf, extractPlan, bodyWithPath, normalizePathInput, unmarkIncludes, includeStateText, findCycle
 } from '../services/usecase.js';
 import { lintDoc, hasErrors } from '../services/doc-lint.js';
+import { reviewLinksFor } from '../services/uc-review.js';
 import { DocSearch } from '../services/doc-search.js';
 import { parseSections, extractRefs } from '../../web/assets/markdown.js';
 import { tr, currentLocale } from '../i18n/index.js';
@@ -476,7 +477,7 @@ export class DocLibrary {
       files: this.filesOf(e.body, principal ?? null, { versions: e === doc.pub ? m.change?.files : null }),
       ...(e === doc.draft ? { attachments: this.files.planForDoc(doc.id, e.body), withFiles: m.withFiles || null } : { fileUpdates: this.fileUpdatesOf(doc) }),
       impact: { total: impact.length, byLevel: impact.reduce((acc, x) => ({ ...acc, [x.level]: (acc[x.level] || 0) + 1 }), {}) },
-      ...(isUsecaseTemplate(this.templates.get(m.template)) ? { usecase: usecaseView(this, doc, e, { drafts: principal === undefined || this.canSeeDrafts(principal) }) } : {})
+      ...(isUsecaseTemplate(this.templates.get(m.template)) ? { usecase: usecaseView(this, doc, e, { drafts: principal === undefined || this.canSeeDrafts(principal) }), ucReviewLinks: reviewLinksFor(this, doc.id, principal) } : {})
     };
   }
 

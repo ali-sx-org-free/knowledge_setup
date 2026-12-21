@@ -39,6 +39,7 @@
 - `POST /docs/{id}/publish`：多一個 `settle`（要沉澱的候選 `key` 數組）；`dryRun` 的回應多一個 `settleCandidates`，發布回應多一個 `settled`。
 - `GET /prompt?role=tracer`、`GET /prompt/tracer`：代碼追蹤教程。消費教程多一節「代碼知識」，寫作教程多一節「代碼追蹤（用例）」。
 - `PUT /config`（規則參數，限管理員）：`codeRepos`、`codeWeb`，見 §7。
+- 父子聯審（§8.9）：`GET /docs/{id}` 的用例文檔多 `ucReviewLinks`（引用它的聯審文檔和場景）；`GET /docs/{id}?version=N` 對用例按 vN 計算 `usecase`，並帶 `usecase.historical`；文檔體檢多 D14。
 - 用例嵌套（§8）：`GET /docs/{id}` 的 `usecase` 多 `includes`（本用例包含的子用例和狀態）、`includedBy`（包含本用例的）、`chain`（層數）；`GET /docs?view=includes-changed|orphan-subflows` 兩個智能視圖；`GET /code/lookup` 每個引用多 `indirect`（經子用例間接經過它的用例）；`GET /subjects/{id}?indirect=1` 的 `usecases` 加上間接經過的（`indirect: true`、`through`）；`POST /docs/{id}/publish` 收 `withUsecases`，回應多 `includes`、`withUsecases`、`unmarked`、`includedBy`。
 
 ## 3. 寫一篇用例（智能體的流程）
@@ -368,6 +369,25 @@ U6（換系統要寫「經」）在包含步驟上看子用例第一步的執行
 ### 8.8 示例資料
 
 管理員在 **設定 › 知識倉庫 › 載入用例嵌套示例**，或管理員會話 `POST /admin/api/seed/usecases/nesting`：沒有用例示例時先載入它（DOC-0004），再建子用例 DOC-0005《為訂單選倉並預佔庫存》（子流程）和包含它的 DOC-0006《客服代客下單》，DOC-0006 發布時一併發布 DOC-0005。第一次 201，已經存在時 200（`created: false`），不重複寫入。
+
+### 8.9 父子聯審
+
+設計見 [usecase-review.md](../design/usecase-review.md)。知識庫文檔的正文裡寫一段 `uc-review` 代碼圍欄（JSON：`schema: 1`、`scenes` 是 1–20 個場景，每個場景 `key`、`label`、`parent`、`path`、`step`、`child`，可選 `childBranch`），頁面在那裡顯示父子聯審組件。**沒有新端點，組件只讀現有 API。**
+
+- **組件讀什麼**：父用例和子用例都用 `GET /docs/{id}`（草稿模式加 `?draft=1`，要 contributor）；子用例的歷史版本用 `GET /docs/{id}/history` 列版本、`GET /docs/{id}?version=N` 讀內容。組件自己讀子用例，不用父用例 `usecase` 裡展開的子用例（那裡按嵌套規則取子用例的當前版本）。
+- **`?version=N` 的修正**：用例文檔讀歷史版本時，`usecase`（步驟、分支、規則、包含記錄）按 vN 的正文計算，不再是當前版本；多一個 `historical: { version, current }`。子用例展開的內容和 `chain`、`includedBy` 仍是當前狀態。不是用例的文檔沒有 `usecase`。
+- **`ucReviewLinks`**：用例文檔的 `GET /docs/{id}` 多這個欄位，列出圍欄裡引用了它的聯審文檔：`[{ id, title, status, side, scenes: [{ key, label, role }] }]`，`side` 是 `published` 或 `draft`，`role` 是 `parent` 或 `child`。讀者只看到已發布的聯審文檔；contributor 起，聯審文檔草稿裡涉及這個用例的場景和已發布不同時（包括還沒發布過），多一項 `side: "draft"`。這是派生的入口，不寫進 `related`；手工加的 `related` 照常保留。索引在記憶體裡，按全部文檔的 etag 失效。
+- **體檢 D14**（文檔體檢，保存、提交、發布都跑）：
+
+| 檢查 | 級別 |
+| --- | --- |
+| 配置不是合法 JSON、欄位不對、有不認識的欄位、場景超過 20 個、整段超過 8,000 字 | 保存時提醒；提交、發布時錯誤 |
+| 一篇文檔有多段 `uc-review`（只顯示第一段） | 同上 |
+| `parent`、`child` 不存在或不是用例文檔 | 同上 |
+| 調用點對不上：那一步不存在、不是包含步驟、或包含的是別的用例；按已發布版本和草稿分別檢查，列出子用例實際在哪些位置被調用（「主路徑第 9 步」「分支 1a 第 4 步」） | 提醒 |
+| `childBranch` 在子用例裡不存在 | 提醒 |
+
+圍欄裡的 `DOC-…` 不算正文引用：D6 不檢查，也不加進 `related`。
 
 ## 9. 錯誤碼
 

@@ -1,4 +1,4 @@
-// 文檔體檢 D1–D13（設計文件 §9.3；D13 附件見 docs/design/document-attachments.md §6.2）：讓文檔對智能體和檢索系統友好，人也讀得懂。
+// 文檔體檢 D1–D14（設計文件 §9.3；D13 附件見 docs/design/document-attachments.md §6.2；D14 聯審組件見 docs/design/usecase-review.md §8）：讓文檔對智能體和檢索系統友好，人也讀得懂。
 // 用例文檔另加 U1–U12（docs/design/code-knowledge-usecases.md §7.3、docs/design/usecase-nesting.md §7.4）。
 // 返回 [{ rule, level: error|warning|info, message, section?, line?, field? }]。
 // phase：save 保存時（缺項只提醒）、submit 提交審閱、publish 發布（缺項是錯誤）。錯誤阻止提交和發布；D10 機密阻止保存。
@@ -6,6 +6,7 @@ import { DYNAMIC_RE } from './ask.js';
 import { parseSections, extractRefs, stripComments } from '../../web/assets/markdown.js';
 import { checkFields, headingAliases, localizeTemplate, HINT_RE, isUsecaseTemplate } from '../store/doc-templates.js';
 import { lintUsecase, parseUsecase, includesOf } from './usecase.js';
+import { lintReview } from './uc-review.js';
 import { tr, tk } from '../i18n/index.js';
 
 export const hasErrors = problems => problems.some(p => p.level === 'error');
@@ -196,6 +197,9 @@ export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', field
     const rt = RELATIVE_TIME.exec(line);
     if (rt && !EXPLICIT_DATE.test(line) && d9++ < 5) add('D9', 'info', tr('第 {line} 行的「{word}」沒有寫明日期：寫成具體日期，日後才讀得懂', { line: i + 1, word: rt[0] }), { line: i + 1, section: sectionAt(sections, i + 1) });
   });
+
+  // D14 父子用例聯審的配置（docs/design/usecase-review.md §8）
+  for (const p of lintReview(lib, { body: text, strict })) problems.push({ ...p, section: sectionAt(sections, p.line) });
 
   // D11 關聯
   if (!(meta.subjects || []).length && !(meta.objects || []).length) add('D11', 'warning', tr('沒有關聯任何主體或客體：關聯後，主體頁和知識卡才找得到這篇文檔'));

@@ -73,7 +73,8 @@ const expandMode = () => (['none', 'one', 'all'].includes(localStorage.getItem(E
 let openOverrides = new Map();
 const isOpen = (key, depth) => (openOverrides.has(key) ? openOverrides.get(key) : expandMode() === 'all' ? true : expandMode() === 'one' ? depth <= 1 : false);
 
-function stepRows(s) {
+/** 一步的詳情：經、代碼、讀、寫、規則、配置、說明（聯審組件 uc-review.js 也用）。 */
+export function stepRows(s) {
   const rows = [];
   const row = (label, html) => { if (html) rows.push(`<div class="uc-row"><span class="uc-k">${esc(t(label))}</span><span class="uc-v">${html}</span></div>`); };
   if (s.via) row(tk('經'), viaHtml(s.via));

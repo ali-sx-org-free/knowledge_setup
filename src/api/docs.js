@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import express from 'express';
 import { HttpError, requireAdmin } from './auth.js';
 import { docMessages, ASSET_MAX } from '../store/docs.js';
-import { localizeTemplate, skeleton, checkFields } from '../store/doc-templates.js';
+import { localizeTemplate, skeleton, checkFields, isUsecaseTemplate } from '../store/doc-templates.js';
+import { usecaseView } from '../services/usecase.js';
 import { lintDoc } from '../services/doc-lint.js';
 import { docHistory, docDiff, readVersion } from '../services/doc-history.js';
 import { serializeDoc } from '../store/docs.js';
@@ -200,6 +201,9 @@ export function docRoutes(r, ctx, { consumer, contributor, baseUrlOf }) {
       const v = await readVersion(lib, doc, req.query.version);
       if (req.query.format === 'md') return res.type('text/markdown; charset=utf-8').send(serializeDoc(v.meta, v.body));
       view = { ...lib.view(doc, { side: 'pub', principal: req.principal }), version: v.version, title: v.meta.title, summary: v.meta.summary || null, fields: v.meta.fields || {}, tags: v.meta.tags || [], change: v.meta.change || null, body: v.body, refs: lib.refsOf(v.body, req.principal ?? null), files: lib.filesOf(v.body, req.principal ?? null, { versions: v.meta.change?.files }), historical: { hash: v.hash, path: v.path, current: !v.hash } };
+      // 用例：路徑、規則、步數和包含記錄按這一版的正文和 front matter 計算，不沿用當前版本（docs/design/usecase-review.md §5）
+      if (isUsecaseTemplate(lib.templates.get(v.meta.template))) view.usecase = usecaseView(lib, doc, { meta: v.meta, body: v.body }, { drafts: lib.canSeeDrafts(req.principal), records: Array.isArray(v.meta.includes) ? v.meta.includes : null, historical: { version: v.version, current: !v.hash } });
+      else delete view.usecase;
     } else {
       const draft = req.query.draft === '1';
       if (draft) needDrafts(req);
