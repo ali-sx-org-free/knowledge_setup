@@ -907,11 +907,16 @@ export function resolvedPaths(lib, parsed, { records = null, drafts = false } = 
   }));
 }
 
-/** 文檔頁的用例部分（GET /docs/:id 的 usecase）。drafts：讀者能不能看草稿（候選子用例的內容）。 */
-export function usecaseView(lib, doc, entry, { drafts = false } = {}) {
+/**
+ * 文檔頁的用例部分（GET /docs/:id 的 usecase）。drafts：讀者能不能看草稿（候選子用例的內容）。
+ * records：包含步驟對照的審閱記錄，預設是已發布版本 front matter 的 includes；讀歷史版本時傳該版本的記錄（沒有記錄時傳 null）。
+ * historical：讀歷史版本時給 { version, current }——路徑、規則、已知未知、步數和包含步驟按 entry；
+ * 被誰包含、間接父用例、包含鏈、子用例展開仍是當前狀態（docs/design/usecase-review.md §5）。
+ */
+export function usecaseView(lib, doc, entry, { drafts = false, records, historical = null } = {}) {
   const parsed = parsedOf(entry);
-  const records = doc.pub?.meta.includes || null;
-  return { paths: resolvedPaths(lib, parsed, { records, drafts }), stats: pathStats(lib, parsed, { docId: doc.id }), constraints: parsed.constraints, unknowns: parsed.unknowns, sections: parsed.sections, ...nestingView(lib, doc, parsed, { drafts }) };
+  const recs = records !== undefined ? records : doc.pub?.meta.includes || null;
+  return { paths: resolvedPaths(lib, parsed, { records: recs, drafts }), stats: pathStats(lib, parsed, { docId: doc.id }), constraints: parsed.constraints, unknowns: parsed.unknowns, sections: parsed.sections, ...nestingView(lib, doc, parsed, { drafts, records: recs }), ...(historical ? { historical } : {}) };
 }
 
 /** 包含本用例的已發布用例（直接），每個帶在哪一步、按哪一版審閱、狀態（從父用例看）。 */
@@ -930,10 +935,11 @@ export function parentsOf(lib, id) {
  * 嵌套部分（文檔頁和 GET /usecases/{id}/includes 共用）：includes 下層（本版本的包含步驟和狀態）、includedBy 上層、
  * indirectParents 間接包含本用例的、chain 經過本用例的最長包含鏈、children 展開用的子用例路徑（最多 5 層、合計 200 步）。
  */
-export function nestingView(lib, doc, parsed, { drafts = false } = {}) {
+export function nestingView(lib, doc, parsed, { drafts = false, records } = {}) {
   const g = usecaseGraph(lib);
-  const records = doc.pub?.meta.includes || null;
-  const includes = includesOf(parsed).map(inc => ({ at: inc.at, path: inc.path, branch: inc.branch, n: inc.n, mark: inc.mark, ...includeState(lib, inc.usecase, Array.isArray(records) ? records.find(x => x && x.id === inc.usecase && x.at === inc.at) || recordOf(doc.pub?.meta, inc.usecase) : null) }));
+  const src = records !== undefined ? records : doc.pub?.meta.includes;
+  const recs = Array.isArray(src) ? src : null;
+  const includes = includesOf(parsed).map(inc => ({ at: inc.at, path: inc.path, branch: inc.branch, n: inc.n, mark: inc.mark, ...includeState(lib, inc.usecase, recs ? recs.find(x => x && x.id === inc.usecase && x.at === inc.at) || recordOf({ includes: recs }, inc.usecase) : null) }));
   const includedBy = parentsOf(lib, doc.id);
   const indirectParents = ancestorsOf(lib, doc.id).filter(a => a.depth > 1).map(a => ({ id: a.id, title: lib.docs.get(a.id)?.pub?.meta.title || a.id, version: lib.docs.get(a.id)?.pub?.meta.version ?? null, through: a.through.slice(0, -1) }));
   const overlay = new Map([[doc.id, [...new Set(includes.map(x => x.id))]]]);
