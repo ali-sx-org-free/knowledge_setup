@@ -633,7 +633,7 @@ export default {
   "找不到文檔 {id}": "Document {id} not found",
   "單張圖片不超過 2 MB": "Each image can be at most 2 MB",
   "找不到附件 {name}": "Attachment {name} not found",
-  "文檔列表與搜索；view 是智能視圖名": "Document list and search; view is the name of a smart view",
+  "文檔列表與搜索；view 是智能視圖名；sort 可選 updated（預設，最新在前）、title、id、status、owner、submitted（等最久的在前）、review，前綴 - 反轉順序；名稱和編號按自然順序": "Document list and search; view is the name of a smart view; sort is updated (default, newest first), title, id, status, owner, submitted (longest waiting first) or review, and a leading - reverses the order; titles and IDs sort in natural order",
   "文檔": "Documents",
   "段級搜索：返回命中的章節、錨點、摘錄與引用寫法": "Section-level search: returns matching sections, anchors, excerpts and citation strings",
   "讀文檔：預設當前已發布版本；version= 讀舊版本，draft=1 讀草稿或修訂（contributor），format=md 返回原文": "Read a document: defaults to the current published version; version= reads an older version, draft=1 reads the draft or revision (contributor), format=md returns the source",
