@@ -9,7 +9,7 @@
 | 生產型 API | `/api/v1`：三方智能體提交與管理主體、客體、綁定、斷言、關係，支持批量提交、補證據、校驗、衝突、反饋 |
 | 教程 prompt API | `GET /api/v1/prompt`（公開）：三方智能體拉取後即可學會如何生產知識；`?role=consumer` 為消費教程 |
 | 消費型 API | `POST /api/v1/ask` 返回結構化知識卡 + 自然語言答案（經 **OpenRouter** 組織，未配置時用規則模板）；另有知識卡、圖譜、術語解析、取值 Action 等 |
-| 文檔庫 | 後台 **文檔庫** 與 `/api/v1/docs`：人和智能體按模板寫 Markdown 文檔，存放在知識倉庫的 `docs/`；草稿、審閱、發布與版本歷史；發布後登記為制度客體，可綁定主體、作斷言證據，修訂時讓依賴它的知識降級重驗；文件夾、標籤、智能視圖、台賬、體檢與段級搜索。第二期加入導入 Word/PDF、AI 起草、從知識生成手冊、從文檔提取斷言、問答引用文檔、四眼審閱、全局搜索和 Markdown 壓縮包導出。CSV 可以作為附件上傳（後台或 `/api/v1/files`），在文檔裡用 `[[FILE-0001]]` 引用，隨文檔一起發布。見下方「[文檔庫](#文檔庫)」 |
+| 文檔庫 | 後台 **文檔庫** 與 `/api/v1/docs`：人和智能體按模板寫 Markdown 文檔，存放在知識倉庫的 `docs/`；草稿、審閱、發布與版本歷史；發布後登記為制度客體，可綁定主體、作斷言證據，修訂時讓依賴它的知識降級重驗；文件夾、標籤、智能視圖、台賬、體檢與段級搜索；列表可按名稱（自然順序）、提交審閱時間等正序或倒序排列，按關聯主體、狀態、文件夾等分組，審閱時在預覽欄直接發布或退回、在文檔頁按隊列看上一篇和下一篇、批量發布或退回。第二期加入導入 Word/PDF、AI 起草、從知識生成手冊、從文檔提取斷言、問答引用文檔、四眼審閱、全局搜索和 Markdown 壓縮包導出。CSV 可以作為附件上傳（後台或 `/api/v1/files`），在文檔裡用 `[[FILE-0001]]` 引用，隨文檔一起發布。見下方「[文檔庫](#文檔庫)」 |
 | 主體管理 | 後台 **知識庫 › 主體** 是一個工作台：導航欄平鋪領域、層級、狀態、類型、負責人、標籤，點一下篩選，數量聯動；批量整理（負責人、標籤、出錯代價、有效期）提交前看計畫、可撤銷；確認為 L0 時可按種類（斷言、綁定、關係）全選、只選、反選，Shift 連續勾選；矩陣、我的視圖、批量導入與查重、命令面板 `⌘K` / `Ctrl+K` 和全後台快捷鍵（按 `?` 查看）。斷言、客體、關係、重驗隊列用同一套工作台。設計見 [docs/design/subject-management.md](docs/design/subject-management.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 N 節 |
 | 知識圖譜 | 後台 **圖譜 › 知識圖譜**：全景按領域分區，名稱不重疊，關係名稱只在懸停或選中時出現；點選打開浮動卡片，雙擊以此為中心，改成左右分欄、`+N` 逐層展開；縮小到 50% 以下看領域鳥瞰；左欄按領域、類型、關係、層級篩選，帶數量；狀態寫進網址。主體頁的一跳鄰域用同樣的分欄。設計見 [docs/design/graph-canvas.md](docs/design/graph-canvas.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 V 節 |
 
@@ -186,7 +186,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 ## 文檔庫
 
-設計見 [docs/design/document-library.md](docs/design/document-library.md)，已實作第一期和第二期（§19）。驗收步驟見 [驗收教程](docs/acceptance-guide.md) 的 L、M 兩節。
+設計見 [docs/design/document-library.md](docs/design/document-library.md)，已實作第一期和第二期（§19），列表與審閱見 §22。驗收步驟見 [驗收教程](docs/acceptance-guide.md) 的 L、M、Y 節。
 
 - **文檔是知識倉庫裡的 Markdown 檔**：front matter 記模板、狀態、版本、摘要、標籤、關聯的主體與客體，正文按 `##`、`###` 分章節。後台的文件夾就是 `docs/` 下的目錄，在 GitHub 上看到的結構和後台一樣。
 - **模板**：內置知識條目、設計文檔、SOP、口徑定義、SLA、評審記錄 6 個，以及第二期由知識生成的「主體手冊」，負責人可在後台新增或修改（存在 `doc-templates/`）。模板決定欄位、必填章節、誰能發布（知識條目和評審記錄可由人類貢獻者直接發布，其他要負責人審閱）、複審週期，評審記錄發布後不可修訂。
@@ -194,6 +194,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **與知識的關係**：首次發布時文檔登記為制度客體（`doc://DOC-0001`），也可以接管已登記的制度客體（不改定位、版本從你填的數字起算）。主體可以綁定它，斷言可以用它作證據。發布修訂時列出以本文檔為依據的知識：小修不動它們；重大修訂預設全選，勾選的降為 L1 並排入重驗（原因「客體已變化」）。廢止時客體下線，沿用現有的級聯規則。
 - **知識庫友好**：保存和發布時體檢（標題、摘要、章節、模板提示、引用、未關聯的主體、動態值、相對時間、機密等）；搜索會先把別名解析為規範主體；`GET /api/v1/doc-sections` 返回命中的章節與引用寫法 `〔DOC-0001§計算公式·v4〕`；`GET /api/v1/docs/export` 導出為按章節分段的 JSONL。
 - **示例資料**：載入示例資料後有 3 篇文檔和 2 個 CSV 附件（用例示例另外載入，見下文「代碼知識」）。DOC-0001《庫存口徑定義》從 wiki 接管 O-0001（v3 起算，v4 小修），DOC-0002《跨倉調撥作業 SOP》是草稿，DOC-0003《知識庫寫作指南》是寫作規範。FILE-0001《倉庫代碼對照表》已發布；FILE-0002《調撥單導入模板》是 DOC-0002 草稿裡上傳的，跟著 DOC-0002 一起發布。
+- **列表與審閱**：文檔多了以後，列表每篇一行、高度一樣（主體和標籤只排一行，其餘收成 +N），可以切換緊湊行、收起左欄；排序有更新時間、名稱、編號、狀態、提交審閱時間、負責人、下次複審，都能正序或倒序，名稱和編號按自然順序（UC-2 在 UC-10 前面）；分組按關聯主體、狀態、文件夾、模板、負責人或標籤，一篇文檔關聯幾個主體就出現在幾個組裡。「待我審閱」按提交審閱時間排，預覽欄寫明誰提交、等了幾天、體檢結果，可以直接發布或退回，完成後選中下一篇；從列表打開的文檔頁顯示「第 i / n 篇」，`[`、`]` 切換。勾選多篇可以批量發布（逐篇預演、每篇一次提交）或批量退回。API：`GET /api/v1/docs?sort=title`，前綴 `-` 反轉，能讀草稿的身份看到待審文檔的 `submitted`。
 - **實作時的細化**：標題中檔名不允許的字元在檔名裡替換掉，標題本身不變；可選章節只剩模板提示時體檢只是提醒；「待登記」的檔案登記後成為草稿；同一 ID 出現在多個檔案時，以檔名以 ID 開頭的那份為準。
 
 第二期：文檔與知識互相生成。
@@ -262,6 +263,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 健康指標：L0 覆蓋率、待重驗數、未收錄查詢數、L0 錯誤反饋數 | `KnowledgeStore.health`、後台「健康指標」 |
 | 文檔庫：模板、草稿與發布、修訂、文件夾、標籤、體檢、版本與差異、段級搜索 | `src/store/docs.js`、`src/store/doc-templates.js`、`src/services/doc-*.js`、`src/api/docs.js`、`web/assets/docs.js` |
 | 文檔庫第二期：導入、AI 起草與提取斷言、手冊、壓縮包導出、問答引用文檔、全局搜索 | `src/services/doc-convert.js`、`src/services/zip.js`、`src/services/doc-ai.js`、`src/services/doc-generate.js`、`src/services/doc-export.js`、`src/services/ask.js`、`src/api/docs.js` |
+| 文檔庫列表與審閱：排序、分組、審閱隊列、批量發布 | `web/assets/docs-list-core.js`（前後端共用）、`web/assets/docs.js`、`src/store/docs.js` 的 `list()` |
 | 主體管理：多值篩選與聯動計數、批量整理與撤銷、導入查重、批量關係、我的視圖；列表工作台、命令面板、快捷鍵 | `src/store/subject-query.js`、`src/services/batch-log.js`、`src/services/prefs.js`、`src/api/v1.js`、`web/assets/workspace.js`、`web/assets/subjects.js`、`web/assets/lists.js`、`web/assets/palette.js`、`web/assets/keys.js` |
 | 代碼知識：用例模板、路徑解析與體檢 U1–U12、代碼引用索引、用例卡、反查、發布時沉澱、追蹤教程、用例嵌套 | `src/services/usecase.js`、`src/api/usecases.js`、`src/store/doc-templates.js`（TPL-0008）、`src/store/docs.js`（`settle`）、`src/services/prompt.js`（`tracer`）、`web/assets/usecases.js` |
 

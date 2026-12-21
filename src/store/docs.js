@@ -17,6 +17,7 @@ import { lintDoc, hasErrors } from '../services/doc-lint.js';
 import { reviewLinksFor } from '../services/uc-review.js';
 import { DocSearch } from '../services/doc-search.js';
 import { parseSections, extractRefs } from '../../web/assets/markdown.js';
+import { SORT_KEYS, parseSort, sortDocs } from '../../web/assets/docs-list-core.js';
 import { tr, currentLocale } from '../i18n/index.js';
 import { renderHandbook } from '../services/doc-generate.js';
 import { FileLibrary } from './files.js';
@@ -2063,13 +2064,19 @@ export class DocLibrary {
       const res = this.search.search(entries, q);
       terms = res.terms;
       items = res.hits.map(h => ({ ...this.summary(h.doc, h.side), score: h.score, match: h.match }));
-    } else {
-      items = entries.map(e => this.summary(e.doc, e.side));
-      const sort = query.sort || 'updated';
-      if (sort === 'title') items.sort((a, b) => a.title.localeCompare(b.title));
-      else if (sort === 'id') items.sort((a, b) => a.id.localeCompare(b.id));
-      else if (sort === 'review') items.sort((a, b) => (a.review?.nextAt || '9999').localeCompare(b.review?.nextAt || '9999'));
-      else items.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) || b.id.localeCompare(a.id));
+    } else items = entries.map(e => this.summary(e.doc, e.side));
+    // 待審的文檔帶上提交的人和時間（審閱隊列按等待時間排序、列表顯示「等了幾天」）；只給能讀草稿的身份
+    if (this.canSeeDrafts(principal)) {
+      for (const it of items) {
+        const m = this.docs.get(it.id)?.draft?.meta;
+        if (m?.status === '待審') it.submitted = { at: m.submittedAt || m.updatedAt || null, by: m.submittedBy || m.updatedBy || null };
+      }
+    }
+    // 排序（docs-list-core.js，和後台列表同一套）：有搜索詞時預設按相關度；sort 前綴 - 反轉順序
+    const sort = clean(query.sort) || (q ? '' : 'updated');
+    if (sort) {
+      if (!parseSort(sort)) throw fail(400, 'invalid_input', tr('{field} 必須為 {values}', { field: 'sort', values: SORT_KEYS.join(' / ') }));
+      items = sortDocs(items, sort, { locale: currentLocale() });
     }
     const total = items.length;
     const limit = Math.min(500, Math.max(1, Number(query.limit) || 100));

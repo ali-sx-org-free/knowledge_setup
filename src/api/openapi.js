@@ -81,7 +81,7 @@ const ENDPOINTS = [
   E('post', '/actions/{id}/trial', tk('RPA Action 試運行（走完整流程，不寫回）'), 'owner', { tag: tk('動力層'), body: { objectId: 'string' } }),
   E('post', '/actions/{id}/trial-ask', tk('試問（負責人）：示例問題會不會選中這個取值 Action、抽出什麼參數；只規劃，不派發運行'), 'owner', { tag: tk('動力層'), body: { question: 'string', action: 'object' } }),
   E('post', '/actions/{id}/trial-fetch', tk('試取值（負責人）：用示例參數走一遍完整流程（RPA 會真的派發一次運行），記錄標 dryRun；action 是編輯器裡還沒保存的配置'), 'owner', { tag: tk('動力層'), body: { inputs: 'object', objectId: 'string', wait: 'integer 0-60', action: 'object' } }),
-  E('get', '/docs', tk('文檔列表與搜索；view 是智能視圖名'), 'consumer', { tag: tk('文檔'), query: ['q', 'folder', 'tags', 'tagMode', 'template', 'status', 'subjectId', 'objectId', 'owner', 'view', 'drafts', 'obsolete', 'sort', 'limit', 'cursor'] }),
+  E('get', '/docs', tk('文檔列表與搜索；view 是智能視圖名；sort 可選 updated（預設，最新在前）、title、id、status、owner、submitted（等最久的在前）、review，前綴 - 反轉順序；名稱和編號按自然順序'), 'consumer', { tag: tk('文檔'), query: ['q', 'folder', 'tags', 'tagMode', 'template', 'status', 'subjectId', 'objectId', 'owner', 'view', 'drafts', 'obsolete', 'sort', 'limit', 'cursor'] }),
   E('get', '/doc-sections', tk('段級搜索：返回命中的章節、錨點、摘錄與引用寫法'), 'consumer', { tag: tk('文檔'), query: ['q', 'folder', 'limit', 'full'] }),
   E('get', '/docs/{id}', tk('讀文檔：預設當前已發布版本；version= 讀舊版本，draft=1 讀草稿或修訂（contributor），format=md 返回原文'), 'consumer', { tag: tk('文檔'), query: ['version', 'draft', 'format'] }),
   E('get', '/docs/{id}/sections', tk('按章節分段，每段帶錨點、標題路徑、正文、引用的 ID 與引用寫法'), 'consumer', { tag: tk('文檔'), query: ['draft'] }),

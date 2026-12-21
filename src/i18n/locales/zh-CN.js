@@ -633,7 +633,7 @@ export default {
   "找不到文檔 {id}": "找不到文档 {id}",
   "單張圖片不超過 2 MB": "单张图片不超过 2 MB",
   "找不到附件 {name}": "找不到附件 {name}",
-  "文檔列表與搜索；view 是智能視圖名": "文档列表与搜索；view 是智能视图名",
+  "文檔列表與搜索；view 是智能視圖名；sort 可選 updated（預設，最新在前）、title、id、status、owner、submitted（等最久的在前）、review，前綴 - 反轉順序；名稱和編號按自然順序": "文档列表与搜索；view 是智能视图名；sort 可选 updated（默认，最新在前）、title、id、status、owner、submitted（等最久的在前）、review，前缀 - 反转顺序；名称和编号按自然顺序",
   "文檔": "文档",
   "段級搜索：返回命中的章節、錨點、摘錄與引用寫法": "段级搜索：返回命中的章节、锚点、摘录与引用写法",
   "讀文檔：預設當前已發布版本；version= 讀舊版本，draft=1 讀草稿或修訂（contributor），format=md 返回原文": "读文档：默认当前已发布版本；version= 读旧版本，draft=1 读草稿或修订（contributor），format=md 返回原文",

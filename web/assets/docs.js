@@ -5,7 +5,8 @@ import { $, $$, esc, icon, setHeading, toast, modal, closeModal, showError, down
 import { t, tk, tv, td, locale } from './i18n.js';
 import { renderMarkdown, parseSections } from './markdown.js';
 import { savedViews, saveViews } from './workspace.js';
-import { setPageKeys } from './keys.js';
+import { setPageKeys, kbd } from './keys.js';
+import { parseSort, sortDocs, groupDocs, GROUP_KEYS, statusGroupOf, waitingDays, clip, queuePosition, uniqueIds } from './docs-list-core.js';
 import { mountUcReviews, reviewCache, reviewLinksHtml } from './uc-review.js';
 import { isUsecaseTpl, usecaseArticleHtml, trustPanel, pathSubjectsPanel, hierarchyPanel, usecaseNotes, bindUsecaseArticle, traceCardDialog, settleHtml, settleKeys, loadSettle, nestingPublishHtml, withUsecasesPicked, usecaseListBrief, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
 import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, filePreviewHtml, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
@@ -38,6 +39,17 @@ const VIEWS = [['mine', tk('我的草稿')], ['review', tk('待我審閱')], ['r
 const DRAFT_VIEWS = ['mine', 'review', 'unregistered', 'files-pending', 'files-unreferenced'];
 const FILE_VIEWS = ['files-pending', 'files-unreferenced'];
 const HOT_VIEWS = ['review', 'review-overdue', 'broken-refs'];
+// 列表的排序、分組（docs-list-core.js）：每個排序鍵兩個方向的說法，人看得懂「正序、倒序」指什麼
+const SORT_OPTIONS = [['updated', tk('更新時間'), [tk('最新在前'), tk('最早在前')]], ['title', tk('名稱'), [tk('正序'), tk('倒序')]], ['id', tk('編號'), [tk('正序'), tk('倒序')]], ['status', tk('狀態'), [tk('待審在前'), tk('待審在後')]], ['submitted', tk('提交審閱時間'), [tk('最久在前'), tk('最近在前')]], ['owner', tk('負責人'), [tk('正序'), tk('倒序')]], ['review', tk('下次複審'), [tk('最近到期'), tk('最晚到期')]]];
+const SORT_HINT = { title: [tk('名稱 A→Z、0→9；UC-2 排在 UC-10 前面'), tk('名稱 Z→A、9→0')], submitted: [tk('等得最久的待審文檔在前'), tk('最近提交的待審文檔在前')] };
+const GROUP_OPTIONS = [['', tk('不分組')], ['subject', tk('關聯主體')], ['status', tk('狀態')], ['folder', tk('文件夾')], ['template', tk('模板')], ['owner', tk('負責人')], ['tag', tk('標籤')]];
+const NONE_GROUP = { subject: tk('未關聯主體'), owner: tk('未指定負責人'), tag: tk('沒有標籤'), folder: tk('（無）'), template: tk('（無）') };
+// 主體、標籤是多值的：一篇文檔在每個值下都出現，組多、重複多，預設收起只看組名和篇數
+const MULTI_GROUPS = ['subject', 'tag'];
+const session = {
+  get(k, d = null) { try { const v = sessionStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* 瀏覽器不允許時略過 */ } }
+};
 const APPROVAL_TEXT = { owner: tk('負責人審閱後發布'), contributor: tk('貢獻者可直接發布') };
 const FIELD_TYPE_TEXT = { text: tk('文字'), longtext: tk('長文字'), number: tk('數字'), date: tk('日期'), enum: tk('單選'), enums: tk('多選'), subject: tk('主體'), subjects: tk('主體（多個）'), object: tk('客體'), objects: tk('客體（多個）'), doc: tk('文檔'), url: tk('網址'), person: tk('人員') };
 const EVENT_TEXT = { publish: tk('發布'), obsolete: tk('廢止'), move: tk('移動'), rename: tk('改標題'), tags: tk('改標籤'), review: tk('確認複審'), git_edit: tk('在 Git 中直接修改'), organize: tk('整理') };
@@ -68,6 +80,7 @@ async function loadDocList(force) {
 const tplOf = id => cache.templates?.find(x => x.id === id) || null;
 const tplLabel = (id, fallback) => tplOf(id)?.label || fallback || id;
 const nameOf = id => (!id ? null : cache.subjects?.get(id)?.name || cache.objects?.get(id)?.name || (cache.docList?.get(id) ? `《${cache.docList.get(id).title}》` : null));
+const subjectInputValue = id => (!id ? '' : cache.subjects?.get(id)?.name ? `${cache.subjects.get(id).name}（${id}）` : id);
 const tplOptions = () => (cache.templates || []).map(x => [x.id, `${x.label}（${tv(x.purpose)}）`]);
 /** 文件夾的設定，未設定的項沿用上層（與服務端 folderDefaults 相同）。 */
 function folderSetting(path, key) {
@@ -377,11 +390,40 @@ function folderDialog({ folder = null, parent = '', onDone } = {}) {
 }
 
 // ------------------------------------------------------------------ 文檔庫（三欄）
+// 預覽欄的審閱區：誰提交、等了幾天、體檢、退回意見；能發布的人直接在這裡發布或退回，不用打開文檔頁
+const pendingOf = d => d.status === '待審' || d.draft?.status === '待審';
+const reviewable = d => canWrite() && !!(d.draft || d.side === 'draft') && d.status !== '已廢止' && canPublish(d);
+function reviewBoxHtml(d) {
+  if (!canWrite() || !(d.draft || d.side === 'draft')) return '';
+  const sub = d.draft?.submittedAt ? { at: d.draft.submittedAt, by: d.draft.submittedBy } : null;
+  const days = waitingDays(sub);
+  const problems = d.side === 'draft' || !d.version ? d.problems || [] : null;
+  const errors = (problems || []).filter(x => x.level === 'error');
+  const lines = [];
+  if (pendingOf(d) && sub) lines.push(`<p class="${days >= 7 ? 'late' : ''}">${esc(t('{who} 於 {time} 提交審閱', { who: who(sub.by), time: fmtTime(sub.at) }))}${days ? ` · ${esc(t('等了 {n} 天', { n: days }))}` : ''}</p>`);
+  else if (!pendingOf(d)) lines.push(`<p>${esc(d.version ? t('有一份修訂正在進行，還沒有提交審閱') : t('草稿，還沒有提交審閱'))}</p>`);
+  if (d.version && d.draft) lines.push(`<p>${esc(t('修訂 v{v}：發布前在對話框裡選小修或重大修訂', { v: d.nextVersion }))}</p>`);
+  if (problems) lines.push(`<div class="lint-line">${errors.length ? pill(t('體檢未通過'), 'red') : pill(t('體檢通過'), 'green')} <span class="muted">${esc(t('{e} 個錯誤 · {w} 個提醒', { e: errors.length, w: problems.length - errors.length }))}</span></div>${problems.length ? `<ul class="lint-list compact">${problems.slice(0, 3).map(x => problemLi(x)).join('')}</ul>` : ''}`);
+  const note = d.draft?.reviewNote || d.reviewNote;
+  if (note) lines.push(`<p class="warn-text">${esc(t('被 {who} 退回（{time}）：{note}', { who: who(note.by), time: fmtTime(note.at), note: note.note }))}</p>`);
+  const acts = [];
+  if (reviewable(d)) acts.push(`<button type="button" class="button primary" data-preview-act="publish">${pendingOf(d) ? t('審閱並發布…') : t('發布…')}</button>`);
+  if (pendingOf(d) && isReviewer(d)) acts.push(`<button type="button" class="button" data-preview-act="reject">${t('退回…')}</button>`);
+  return `<div class="preview-review${pendingOf(d) ? ' pending' : ''}">${lines.join('')}${acts.length ? `<div class="actions">${acts.join('')}</div>` : ''}</div>`;
+}
+
 async function pageLibrary() {
   const p = hashParams();
   const st = {
     q: p.get('q') || '', folder: p.get('folder') || '', view: p.get('view') || '', template: p.get('template') || '', status: p.get('status') || '', tag: p.get('tag') || '',
-    mode: p.get('mode') || local.get('docs.mode', 'list'), sub: local.get('docs.sub', true), sel: p.get('sel') || '', sort: null, dir: 1, kind: p.get('kind') || ''
+    mode: p.get('mode') || local.get('docs.mode', 'list'), sub: local.get('docs.sub', true), sel: p.get('sel') || '', lsort: null, ldir: 1, kind: p.get('kind') || '',
+    // 列表排序和分組：網址優先，其次這個瀏覽器上次的選擇；有搜索詞而網址沒指定排序時按相關度
+    sort: parseSort(p.get('sort')) ? p.get('sort') : parseSort(local.get('docs.sort')) ? local.get('docs.sort') : 'updated',
+    relevance: !!p.get('q') && !p.get('sort'),
+    group: GROUP_KEYS.includes(p.get('group') ?? local.get('docs.group', '')) ? p.get('group') ?? local.get('docs.group', '') : '',
+    subject: p.get('subject') || '',
+    density: local.get('docs.density', 'standard') === 'compact' ? 'compact' : 'standard',
+    navOff: !!local.get('docs.navOff', false)
   };
   const drafts = canWrite();
   const [tree] = await Promise.all([api('GET', '/api/v1/doc-folders'), loadTemplates(), loadTags(true), loadLookups()]);
@@ -398,16 +440,20 @@ async function pageLibrary() {
   setHeading(t('文檔'), t('知識倉庫中的 Markdown 文檔。文件夾就是 Git 目錄；內容走版本，整理即時生效。'), `${t('文檔庫')} › ${t('文檔')}${st.folder ? ` › ${st.folder.split('/').join(' › ')}` : ''}`);
   setActions(`<details class="menu"><summary class="button">${t('導出')}</summary><div class="menu-list"><a id="docs-export" href="#" download>${t('段級 JSONL（給 RAG）')}</a><a id="docs-export-zip" href="#" download>${t('Markdown 壓縮包')}</a></div></details>${canWrite() ? `<button class="button" id="docs-import">${t('導入')}</button><button class="button" id="docs-handbook">${t('生成手冊')}</button><button class="button" id="docs-ai">${t('AI 起草')}</button><button class="button" id="docs-upload" title="${esc(t('上傳 CSV 附件到當前文件夾；也可以直接把檔案拖到列表上'))}">${t('上傳附件')}</button><input type="file" id="docs-csv" accept=".csv,text/csv" multiple hidden><button class="button primary" id="docs-new">${t('+ 新建文檔')}</button>` : ''}`);
   const statusOptions = [['', t('不含已廢止')], ['all', t('全部（含已廢止）')], ...(drafts ? [['草稿', tv('草稿')], ['待審', tv('待審')]] : []), ['已發布', tv('已發布')], ['已廢止', tv('已廢止')]];
-  content().innerHTML = `<div class="docs-layout" id="docs-root">
+  content().innerHTML = `<div class="docs-layout${st.navOff ? ' nav-off' : ''}" id="docs-root">
     <aside class="panel docs-nav" id="docs-nav" aria-label="${esc(t('智能視圖與文件夾'))}"></aside>
     <section class="panel docs-main">
       <div class="toolbar">
         <label class="grow"><input id="d-q" type="search" value="${esc(st.q)}" placeholder="${esc(t('搜索標題、正文、標籤，支持別名（如 ATP）'))}" aria-label="${esc(t('搜索'))}"></label>
-        <label>${t('模板')} ${select('template', [['', t('全部')], ...cache.templates.map(x => [x.id, x.label])], st.template, 'id="d-tpl"')}</label>
-        <label>${t('狀態')} ${select('status', statusOptions, st.status, 'id="d-status"')}</label>
-        <label>${t('標籤')} ${select('tag', [['', t('全部')], ...cache.tags.tags.map(x => [x.name, t('{name}（{n}）', { name: x.name, n: x.count })])], st.tag, 'id="d-tag"')}</label>
+        ${select('template', [['', t('全部模板')], ...cache.templates.map(x => [x.id, x.label])], st.template, `id="d-tpl" class="docs-filter" aria-label="${esc(t('模板'))}"`)}
+        ${select('status', statusOptions, st.status, `id="d-status" class="docs-filter" aria-label="${esc(t('狀態'))}"`)}
+        ${select('tag', [['', t('全部標籤')], ...cache.tags.tags.map(x => [x.name, t('{name}（{n}）', { name: x.name, n: x.count })])], st.tag, `id="d-tag" class="docs-filter" aria-label="${esc(t('標籤'))}"`)}
+        <input id="d-subject" class="docs-filter docs-subject-input" list="docs-subject-options" value="${esc(subjectInputValue(st.subject))}" placeholder="${esc(t('全部主體'))}" aria-label="${esc(t('只看關聯了這個主體的文檔'))}" title="${esc(t('只看關聯了這個主體的文檔'))}">
+        <datalist id="docs-subject-options">${[...(cache.subjects?.values() || [])].filter(x => x.type !== '別名').map(x => `<option value="${esc(subjectInputValue(x.id))}">`).join('')}</datalist>
+      </div>
+      <div class="toolbar docs-tools">
         <div class="segmented" role="group" aria-label="${esc(t('類型'))}">${[['', t('全部')], ['docs', t('文檔')], ['files', t('附件')]].map(([k, l]) => `<button type="button" data-kind="${k}" class="${st.kind === k ? 'active' : ''}" aria-pressed="${st.kind === k}">${l}</button>`).join('')}</div>
-        <div class="segmented" role="group" aria-label="${esc(t('顯示方式'))}">${[['list', t('列表')], ['ledger', t('台賬')]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${st.mode === k ? 'active' : ''}" aria-pressed="${st.mode === k}">${l}</button>`).join('')}</div>
+        <span id="d-list-tools" class="docs-list-tools"></span>
       </div>
       <div id="docs-suggest"></div>
       <div class="docs-crumb" id="docs-crumb"></div>
@@ -418,12 +464,15 @@ async function pageLibrary() {
     <aside class="panel docs-preview" id="docs-preview" aria-live="polite"></aside>
   </div>`;
 
-  const currentQuery = () => qs({ q: st.q, folder: st.folder, view: st.view, template: st.template, status: st.status, tag: st.tag, mode: st.mode === 'list' ? '' : st.mode, kind: st.kind });
+  // 排序：有搜索詞且沒有另選排序時按相關度（服務端返回的順序）
+  const effSort = () => (st.q && st.relevance ? '' : st.sort);
+  const queryOf = () => ({ q: st.q, folder: st.folder, view: st.view, template: st.template, status: st.status, tag: st.tag, subject: st.subject, mode: st.mode === 'list' ? '' : st.mode, kind: st.kind, sort: st.q && st.relevance ? '' : st.sort === 'updated' ? '' : st.sort, group: st.group });
+  const currentQuery = () => qs(queryOf());
   const syncUrl = () => {
-    const q = qs({ q: st.q, folder: st.folder, view: st.view, template: st.template, status: st.status, tag: st.tag, mode: st.mode === 'list' ? '' : st.mode, kind: st.kind, sel: st.sel });
+    const q = qs({ ...queryOf(), sel: st.sel });
     history.replaceState(null, '', `#docs${q ? `?${q}` : ''}`);
-    $('#docs-export').href = `/api/v1/docs/export?${qs({ format: 'jsonl', folder: st.folder, tags: st.tag, template: st.template })}`;
-    $('#docs-export-zip').href = `/api/v1/docs/export?${qs({ format: 'zip', folder: st.folder, tags: st.tag, template: st.template, obsolete: st.status === 'all' || st.status === '已廢止' ? '1' : '' })}`;
+    $('#docs-export').href = `/api/v1/docs/export?${qs({ format: 'jsonl', folder: st.folder, tags: st.tag, template: st.template, subjectId: st.subject })}`;
+    $('#docs-export-zip').href = `/api/v1/docs/export?${qs({ format: 'zip', folder: st.folder, tags: st.tag, template: st.template, subjectId: st.subject, obsolete: st.status === 'all' || st.status === '已廢止' ? '1' : '' })}`;
   };
 
   // ---- 左欄：智能視圖與文件夾樹
@@ -495,20 +544,107 @@ async function pageLibrary() {
       if (isOwner()) ops.push(`<button type="button" class="text-btn danger-text" id="folder-del">${t('刪除')}</button>`);
     }
     if (st.mode === 'ledger' && st.view !== 'unregistered') ops.push(`<button type="button" class="button" id="ledger-csv">${t('導出 CSV')}</button>`);
-    $('#docs-crumb').innerHTML = `<div class="docs-trail">${trail} <small class="muted">· ${meta}</small></div><div class="actions">${ops.join('')}</div>`;
+    if (st.view !== 'unregistered') ops.push(`<div class="segmented" role="group" aria-label="${esc(t('顯示方式'))}">${[['list', t('列表')], ['ledger', t('台賬')]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${st.mode === k ? 'active' : ''}" aria-pressed="${st.mode === k}">${l}</button>`).join('')}</div>`);
+    const groups = shownGroups();
+    if (groups?.length > 1) ops.push(`<button type="button" class="text-btn" data-groups="open">${t('全部展開')}</button><button type="button" class="text-btn" data-groups="close">${t('全部收起')}</button>`);
+    const chips = [];
+    if (st.subject) chips.push(`<span class="chip ws-chip">${esc(t('主體：{name}', { name: nameOf(st.subject) || st.subject }))}<button type="button" class="chip-x" data-clear-subject aria-label="${esc(t('移除 {name}', { name: t('主體') }))}">×</button></span>`);
+    const gname = groups ? t(GROUP_OPTIONS.find(g => g[0] === st.group)[1]) : '';
+    const note = groups ? `<span${MULTI_GROUPS.includes(st.group) ? ` class="docs-note" title="${esc(t('一篇文檔有幾個{name}，就在幾個組裡出現；勾選、批量操作按文檔算，不會重複', { name: gname }))}"` : ''}>${esc(t('{n} 組', { n: groups.length }))}${MULTI_GROUPS.includes(st.group) ? ' ⓘ' : ''}</span>` : '';
+    const navBtn = `<button type="button" class="ws-dir docs-nav-toggle" id="d-nav" aria-pressed="${!st.navOff}" title="${esc(st.navOff ? t('顯示智能視圖與文件夾') : t('收起智能視圖與文件夾，列表更寬'))}" aria-label="${esc(t('智能視圖與文件夾'))}">${st.navOff ? '»' : '«'}</button>`;
+    $('#docs-crumb').innerHTML = `<div class="docs-trail">${navBtn}${trail} <small class="muted">· ${meta}${note ? ` · ${note}` : ''}</small>${chips.join('')}</div><div class="actions">${ops.join('')}</div>`;
   }
 
+  // ---- 列表：排序、分組、緊湊的行（標籤、主體只顯示前幾個，其餘收成 +N）
+  const groupLabel = key => {
+    if (key === '') return t(NONE_GROUP[st.group] || '（無）');
+    if (st.group === 'subject') return nameOf(key) || key;
+    if (st.group === 'template') return tplLabel(key);
+    if (st.group === 'status') return tv(key);
+    return key;
+  };
+  const groupState = () => session.get('docs.groups', {});
+  const groupOpen = key => {
+    const saved = groupState()[`${st.group}:${key}`];
+    return saved === undefined ? !MULTI_GROUPS.includes(st.group) : saved;
+  };
+  const setGroupOpen = (keys, open) => {
+    const all = groupState();
+    for (const k of keys) all[`${st.group}:${k}`] = open;
+    session.set('docs.groups', all);
+  };
+  const shownGroups = () => (st.group && st.mode === 'list' && st.view !== 'unregistered' ? groupDocs(sortDocs(items, effSort(), { locale: locale() }), st.group, { label: groupLabel, locale: locale() }) : null);
+  // 標籤和主體排成一行：名字太長時截斷名字，+N 總是看得到
+  const more = (rest, names) => (rest.length ? `<span class="more-chip" title="${esc(names.join(t('、')))}">+${rest.length}</span>` : '');
+  function subjectCell(d, groupKey) {
+    const ids = (d.subjects || []).filter(id => id !== groupKey);
+    if (!ids.length) return groupKey ? '' : '<span class="muted">—</span>';
+    const { shown, rest } = clip(ids, st.density === 'compact' ? 1 : 2);
+    const name = id => nameOf(id) || id;
+    return `<div class="chip-line">${shown.map(id => `<button type="button" class="subj-chip" data-subject-filter="${esc(id)}" title="${esc(t('只看關聯了「{name}」的文檔', { name: name(id) }))}">${esc(name(id))}</button>`).join('')}${more(rest, ids.map(name))}</div>`;
+  }
+  function tagCell(d) {
+    const { shown, rest } = clip(d.tags, st.density === 'compact' ? 2 : 3);
+    return shown.length ? `<div class="chip-line">${shown.map(docTag).join('')}${more(rest, d.tags)}</div>` : '<span class="muted">—</span>';
+  }
+  function statusCell(d) {
+    const days = waitingDays(d.submitted);
+    const wait = d.submitted ? `<span class="cell-sub${days >= 7 ? ' late' : ''}" title="${esc(t('{who} 於 {time} 提交審閱', { who: who(d.submitted.by), time: fmtTime(d.submitted.at) }))}">${esc(days ? t('等了 {n} 天', { n: days }) : t('今天提交'))} · ${esc(who(d.submitted.by))}</span>` : '';
+    return `${statusBadges(d)}${st.density === 'compact' ? '' : wait}`;
+  }
+  function docRow(d, groupKey = null, first = true) {
+    const pick = canWrite();
+    const match = d.match ? `<a class="doc-match" href="${hrefOfDoc(d.id, d.match.anchor)}"><b>§ ${esc(d.match.heading || t('前言'))}</b> ${highlight(d.match.snippet, terms)}</a>` : '';
+    const sub = `${esc(d.id)} · ${esc(d.templateInfo?.label || tplLabel(d.template))}${!d.version && d.createdBy ? ` · ${esc(who(d.createdBy))}` : ''}${st.folder !== d.folder && st.group !== 'folder' ? ` · ${esc(d.folder)}` : ''}${usecaseListBrief(d.usecase)}`;
+    const title = `<a href="#doc/${esc(d.id)}" class="doc-title" draggable="false" title="${esc(d.title)}"><span class="file-badge md">MD</span> ${esc(d.title)}</a>`;
+    return `<tr data-id="${esc(d.id)}"${groupKey !== null ? ` data-group-key="${esc(groupKey)}"` : ''} class="${st.sel === d.id && first ? 'selected' : ''}" draggable="${pick && me().kind === 'human'}">${pick ? `<td class="check-cell"><input type="checkbox" data-pick="${esc(d.id)}" ${selected.has(d.id) ? 'checked' : ''} aria-label="${esc(t('選擇 {id}', { id: d.id }))}"></td>` : ''}<td class="doc-cell">${st.density === 'compact' ? `<div class="doc-line">${title}<span class="cell-sub doc-id-inline">${esc(d.id)}</span></div>` : `${title}<span class="cell-sub doc-sub" title="${esc(sub.replace(/<[^>]+>/g, ''))}">${sub}</span>${match}`}</td><td class="doc-status">${statusCell(d)}</td><td class="doc-subjects"${st.group === 'subject' && groupKey ? ` title="${esc(t('除了「{name}」以外關聯的主體', { name: groupLabel(groupKey) }))}"` : ''}>${subjectCell(d, st.group === 'subject' ? groupKey : null)}</td>${showTags ? `<td class="doc-tags">${tagCell(d)}</td>` : ''}<td class="doc-updated" title="${esc(fmtTime(d.updatedAt))}">${ago(d.updatedAt)}${st.density === 'compact' ? '' : `<span class="cell-sub">${esc(d.owner || t('未指定負責人'))}</span>`}</td></tr>`;
+  }
+  function sortTh(key, label, cls = '') {
+    const p = parseSort(effSort());
+    const on = p?.key === key;
+    // 箭頭表示實際方向：名稱、編號正序是 ↑；更新時間預設最新在前是 ↓
+    const asc = on && (['updated'].includes(key) ? p.reverse : !p.reverse);
+    return `<th class="${cls}"${on ? ` aria-sort="${asc ? 'ascending' : 'descending'}"` : ''}><button type="button" class="ws-th" data-sort-col="${esc(key)}" title="${esc(t('按{name}排序；再點一次反轉', { name: t(label) }))}">${esc(t(label))}${on ? (asc ? ' ↑' : ' ↓') : ''}</button></th>`;
+  }
+  // 列表窄的時候（三欄並排、小螢幕）不顯示標籤列，標名稱留出位置；標籤在右欄預覽裡看
+  const tagsCol = () => ($('#docs-list')?.clientWidth || 1000) >= 860;
+  let showTags = true;
   function listTable() {
     const pick = canWrite();
-    const head = `<tr>${pick ? `<th class="check-cell"><input type="checkbox" id="pick-all" aria-label="${esc(t('全選'))}" ${items.length && items.every(d => selected.has(d.id)) ? 'checked' : ''}></th>` : ''}<th>${t('文檔')}</th><th>${t('狀態')}</th><th>${t('標籤')}</th><th>${t('關聯主體')}</th><th>${t('負責人')}</th><th>${t('更新')}</th></tr>`;
-    const rows = items.map(d => {
-      const subj = d.subjects?.length ? `${esc(nameOf(d.subjects[0]) || d.subjects[0])}${d.subjects.length > 1 ? esc(t(' 等 {n} 個', { n: d.subjects.length })) : ''}` : '<span class="muted">—</span>';
-      const match = d.match ? `<a class="doc-match" href="${hrefOfDoc(d.id, d.match.anchor)}"><b>§ ${esc(d.match.heading || t('前言'))}</b> ${highlight(d.match.snippet, terms)}</a>` : '';
-      return `<tr data-id="${esc(d.id)}" class="${st.sel === d.id ? 'selected' : ''}" draggable="${pick && me().kind === 'human'}">${pick ? `<td class="check-cell"><input type="checkbox" data-pick="${esc(d.id)}" ${selected.has(d.id) ? 'checked' : ''} aria-label="${esc(t('選擇 {id}', { id: d.id }))}"></td>` : ''}<td class="wrap doc-cell"><a href="#doc/${esc(d.id)}" class="doc-title" draggable="false"><span class="file-badge md">MD</span> ${esc(d.title)}</a><span class="cell-sub">${esc(d.id)} · ${esc(d.templateInfo?.label || tplLabel(d.template))}${!d.version && d.createdBy ? ` · ${esc(who(d.createdBy))}` : ''}${st.folder !== d.folder ? ` · ${esc(d.folder)}` : ''}${usecaseListBrief(d.usecase)}</span>${match}</td><td>${statusBadges(d)}</td><td class="wrap-sm">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</td><td class="wrap-sm">${subj}</td><td>${esc(d.owner || '—')}</td><td title="${esc(fmtTime(d.updatedAt))}">${ago(d.updatedAt)}</td></tr>`;
-    });
-    for (const f of files) rows.push(fileListRow(f, { sel: st.sel, folder: st.folder }));
-    const empty = st.q ? t('沒有找到相符的文檔。試試更短的詞，或勾選「全部（含已廢止）」。') : st.view ? t('這個視圖目前沒有文檔') : st.kind === 'files' ? t('這裡還沒有附件：點「上傳附件」，或把 CSV 拖到這裡') : t('這裡還沒有文檔');
-    return `<div class="table-scroll"><table class="docs-table"><thead>${head}</thead><tbody>${rows.join('') || `<tr><td colspan="7" class="empty-cell">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+    showTags = tagsCol();
+    const cols = (pick ? 5 : 4) + (showTags ? 1 : 0);
+    const head = `<tr>${pick ? `<th class="check-cell"><input type="checkbox" id="pick-all" aria-label="${esc(t('全選'))}" ${items.length && items.every(d => selected.has(d.id)) ? 'checked' : ''}></th>` : ''}${sortTh('title', '文檔')}${sortTh('status', '狀態')}<th>${t('關聯主體')}</th>${showTags ? `<th>${t('標籤')}</th>` : ''}${sortTh('updated', '更新')}</tr>`;
+    const groups = shownGroups();
+    const rows = [];
+    if (groups) {
+      const seen = new Set();
+      for (const g of groups) {
+        const open = groupOpen(g.key);
+        const pending = g.items.filter(d => statusGroupOf(d) === '待審').length;
+        const all = pick && g.items.every(d => selected.has(d.id));
+        const s0 = st.group === 'subject' && g.key ? cache.subjects?.get(g.key) : null;
+        const extra = s0 ? ` <span class="mono muted small">${esc(g.key)}</span>${s0.type ? ` <span class="badge">${esc(tv(s0.type))}</span>` : ''} <button type="button" class="text-btn" data-subject-filter="${esc(g.key)}">${t('只看這個主體')}</button> <a class="text-btn" href="#subject/${esc(g.key)}">${t('主體頁')}</a>` : '';
+        rows.push(`<tr class="docs-group-row" data-group-row="${esc(g.key)}"><td colspan="${cols}"><div class="docs-group-head">${pick ? `<input type="checkbox" data-pick-group="${esc(g.key)}" ${all ? 'checked' : ''} aria-label="${esc(t('選擇「{name}」這一組', { name: groupLabel(g.key) }))}">` : ''}<button type="button" class="ws-caret${open ? ' open' : ''}" data-collapse="${esc(g.key)}" aria-expanded="${open}">${esc(groupLabel(g.key))}</button><small class="muted">${pending === g.items.length ? `<b class="docs-pending">${esc(t('{n} 篇待審', { n: pending }))}</b>` : `${esc(t('{n} 篇', { n: g.items.length }))}${pending ? ` · <b class="docs-pending">${esc(t('{n} 篇待審', { n: pending }))}</b>` : ''}`}</small>${extra}</div></td></tr>`);
+        if (open) for (const d of g.items) { rows.push(docRow(d, g.key, !seen.has(d.id))); seen.add(d.id); }
+      }
+      if (files.length) rows.push(`<tr class="docs-group-row"><td colspan="${cols}"><div class="docs-group-head"><span class="ws-caret open">${esc(t('附件'))}</span><small class="muted">${esc(t('{n} 個附件', { n: files.length }))}</small></div></td></tr>`);
+    } else rows.push(...sortDocs(items, effSort(), { locale: locale() }).map(d => docRow(d)));
+    for (const f of files) rows.push(fileListRow(f, { sel: st.sel, folder: st.folder, tags: showTags, compact: st.density === 'compact' }));
+    const empty = st.q ? t('沒有找到相符的文檔。試試更短的詞，或勾選「全部（含已廢止）」。') : st.view ? t('這個視圖目前沒有文檔') : st.kind === 'files' ? t('這裡還沒有附件：點「上傳附件」，或把 CSV 拖到這裡') : st.subject ? t('沒有關聯這個主體的文檔') : t('這裡還沒有文檔');
+    return `<div class="table-scroll docs-scroll"><table class="docs-table ${st.density}"><colgroup>${pick ? '<col class="c-check">' : ''}<col class="c-doc"><col class="c-status"><col class="c-subj">${showTags ? '<col class="c-tags">' : ''}<col class="c-upd"></colgroup><thead>${head}</thead><tbody>${rows.join('') || `<tr><td colspan="${cols}" class="empty-cell">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+  }
+
+  // 排序、分組、密度：台賬有自己的列排序，不顯示這幾項
+  function renderListTools() {
+    const box = $('#d-list-tools');
+    if (!box) return;
+    if (st.mode !== 'list' || st.view === 'unregistered') { box.innerHTML = ''; return; }
+    const p = parseSort(st.sort);
+    const def = SORT_OPTIONS.find(o => o[0] === p.key);
+    const rel = st.q && st.relevance;
+    box.innerHTML = `<label class="ws-tool"><select id="d-sort" aria-label="${esc(t('排序'))}">${st.q ? `<option value=""${rel ? ' selected' : ''}>${esc(t('排序：{name}', { name: t('相關度') }))}</option>` : ''}${SORT_OPTIONS.map(([k, l]) => `<option value="${k}"${!rel && p.key === k ? ' selected' : ''}>${esc(t('排序：{name}', { name: t(l) }))}</option>`).join('')}</select>${rel ? '' : `<button type="button" class="ws-dir docs-dir" id="d-dir" title="${esc(`${SORT_HINT[p.key] ? t(SORT_HINT[p.key][p.reverse ? 1 : 0]) : t(def[2][p.reverse ? 1 : 0])} · ${t('點一下反轉')}`)}">${p.reverse === (p.key === 'updated') ? '↑' : '↓'} ${esc(t(def[2][p.reverse ? 1 : 0]))}</button>`}</label>
+      <label class="ws-tool"><select id="d-group" aria-label="${esc(t('分組'))}">${GROUP_OPTIONS.map(([k, l]) => `<option value="${k}"${st.group === k ? ' selected' : ''}>${esc(k ? t('分組：{name}', { name: t(l) }) : t(l))}</option>`).join('')}</select></label>
+      <button type="button" class="button docs-density${st.density === 'compact' ? ' on' : ''}" data-density="${st.density === 'compact' ? 'standard' : 'compact'}" aria-pressed="${st.density === 'compact'}" title="${esc(t('緊湊：每篇一行，不顯示編號以外的副行'))}">${t('緊湊')}</button>`;
   }
 
   function ledgerColumns(tpl) {
@@ -539,11 +675,11 @@ async function pageLibrary() {
     }
     const cols = ledgerColumns(tpl);
     const rows = items.filter(d => d.template === tpl.id);
-    if (st.sort) {
-      const col = cols.find(c => c.key === st.sort);
-      if (col) rows.sort((a, b) => String(col.get(a)).localeCompare(String(col.get(b)), undefined, { numeric: true }) * st.dir);
+    if (st.lsort) {
+      const col = cols.find(c => c.key === st.lsort);
+      if (col) rows.sort((a, b) => String(col.get(a)).localeCompare(String(col.get(b)), undefined, { numeric: true }) * st.ldir);
     }
-    return `<div class="ledger-note muted">${esc(t('{name} 台賬 · {n} 篇', { name: tpl.label, n: rows.length }))}</div><div class="table-scroll"><table class="ledger"><thead><tr>${cols.map(c => `<th><button type="button" class="sort-btn" data-sort="${esc(c.key)}">${esc(c.label)}${st.sort === c.key ? (st.dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('')}</tr></thead><tbody>${rows.map(d => `<tr data-id="${esc(d.id)}" class="${st.sel === d.id ? 'selected' : ''}">${cols.map(c => `<td${c.wrap ? ' class="wrap"' : ''}>${c.html(d)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="empty-cell">${t('沒有相符項目')}</td></tr>`}</tbody></table></div>`;
+    return `<div class="ledger-note muted">${esc(t('{name} 台賬 · {n} 篇', { name: tpl.label, n: rows.length }))}</div><div class="table-scroll"><table class="ledger"><thead><tr>${cols.map(c => `<th><button type="button" class="sort-btn" data-sort="${esc(c.key)}">${esc(c.label)}${st.lsort === c.key ? (st.ldir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('')}</tr></thead><tbody>${rows.map(d => `<tr data-id="${esc(d.id)}" class="${st.sel === d.id ? 'selected' : ''}">${cols.map(c => `<td${c.wrap ? ' class="wrap"' : ''}>${c.html(d)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="empty-cell">${t('沒有相符項目')}</td></tr>`}</tbody></table></div>`;
   }
   function exportLedger() {
     const tpl = tplOf(ledgerTemplate());
@@ -560,6 +696,7 @@ async function pageLibrary() {
   }
 
   function renderList() {
+    renderListTools();
     renderCrumb();
     $('#docs-list').innerHTML = st.view === 'unregistered' ? unregisteredTable() : st.mode === 'ledger' ? ledgerTable() : listTable();
     renderBulk();
@@ -570,7 +707,10 @@ async function pageLibrary() {
     for (const id of [...selected]) if (!items.some(d => d.id === id)) selected.delete(id);
     el.hidden = !selected.size || st.mode === 'ledger';
     if (el.hidden) return;
-    el.innerHTML = `<span>${esc(t('已選 {n} 篇：', { n: selected.size }))}</span>${me().kind === 'human' ? `<button type="button" class="text-btn" data-bulk="folder">${t('移動到…')}</button>` : ''}<button type="button" class="text-btn" data-bulk="addTags">${t('加標籤')}</button><button type="button" class="text-btn" data-bulk="removeTags">${t('去標籤')}</button><button type="button" class="text-btn" data-bulk="addSubjects">${t('關聯主體')}</button>${isOwner() ? `<button type="button" class="text-btn" data-bulk="owner">${t('改負責人')}</button>` : ''}<button type="button" class="text-btn muted" data-bulk="clear">${t('取消選擇')}</button>`;
+    const picked = items.filter(d => selected.has(d.id));
+    const review = picked.some(d => d.draftStatus) && me().kind === 'human';
+    const rejectable = isOwner() && picked.some(d => d.draftStatus === '待審');
+    el.innerHTML = `<span>${esc(t('已選 {n} 篇：', { n: selected.size }))}</span>${review ? `<button type="button" class="text-btn" data-bulk="publish"><b>${t('發布…')}</b></button>` : ''}${rejectable ? `<button type="button" class="text-btn" data-bulk="reject">${t('退回…')}</button>` : ''}${me().kind === 'human' ? `<button type="button" class="text-btn" data-bulk="folder">${t('移動到…')}</button>` : ''}<button type="button" class="text-btn" data-bulk="addTags">${t('加標籤')}</button><button type="button" class="text-btn" data-bulk="removeTags">${t('去標籤')}</button><button type="button" class="text-btn" data-bulk="addSubjects">${t('關聯主體')}</button>${isOwner() ? `<button type="button" class="text-btn" data-bulk="owner">${t('改負責人')}</button>` : ''}<button type="button" class="text-btn muted" data-bulk="clear">${t('取消選擇')}</button>`;
   }
 
   async function bulkDialog(kind) {
@@ -596,6 +736,112 @@ async function pageLibrary() {
     });
   }
 
+  // 批量發布：逐篇預演（權限、四眼、體檢），只發布從未發布過、預演通過的；修訂要逐篇選小修或重大修訂，跳過
+  // 列表上看得到的順序（排序、分組之後；收起的組不算），審閱隊列和預覽欄的「下一篇」用它
+  const listOrder = () => uniqueIds($$('#docs-list tr[data-id]').map(r => r.dataset.id));
+  // 勾選的文檔按列表的順序（收起的組裡勾選的也算），不是按勾選的先後
+  const pickedInOrder = (keep = () => true) => {
+    const gs = shownGroups();
+    const ordered = gs ? uniqueIds(gs.flatMap(g => g.items)) : sortDocs(items, effSort(), { locale: locale() });
+    return ordered.filter(d => selected.has(d.id) && keep(d));
+  };
+  async function bulkPublishDialog() {
+    const list = pickedInOrder();
+    modal(t('批量發布 · {n} 篇', { n: list.length }), `<div id="bp-root"><p class="muted">${t('正在逐篇預演發布：檢查權限、四眼審閱和體檢…')}</p></div>`, {
+      label: t('發布'),
+      run: async () => {
+        const ready = plan.filter(x => x.ok);
+        if (!ready.length) throw new Error(t('沒有可以發布的文檔'));
+        const note = $('#bp-root [name=note]')?.value || '';
+        const done = [];
+        const failed = [];
+        for (const [i, x] of ready.entries()) {
+          $('#bp-progress').textContent = t('正在發布 {i} / {n}：{id}', { i: i + 1, n: ready.length, id: x.d.id });
+          try { await post(`/api/v1/docs/${enc(x.d.id)}/publish`, { note, ...(x.settle.length ? { settle: x.settle } : {}) }); done.push(x.d.id); } catch (err) { failed.push({ id: x.d.id, title: x.d.title, error: err.message }); }
+        }
+        cache.docList = null;
+        for (const id of done) selected.delete(id);
+        toast(failed.length ? t('已發布 {n} 篇，{m} 篇失敗', { n: done.length, m: failed.length }) : t('已發布 {n} 篇', { n: done.length }), 6000);
+        await refreshTree();
+        await loadList();
+        if (!failed.length) return;
+        $('#bp-root').innerHTML = `<p class="notice warn">${esc(t('{n} 篇發布失敗，其餘已發布：', { n: failed.length }))}</p><ul class="lint-list compact">${failed.map(f => `<li><span class="mono">${esc(f.id)}</span> ${esc(f.title)}：${esc(f.error)}</li>`).join('')}</ul>`;
+        $('#dialog-action').hidden = true;
+        return true;
+      }
+    }, { wide: true });
+    const action = $('#dialog-action');
+    action.disabled = true;
+    const plan = [];
+    const check = async d => {
+      if (!d.draftStatus) return { d, ok: false, why: t('沒有待發布的草稿或修訂') };
+      if (d.version) return { d, ok: false, why: t('修訂要逐篇選小修或重大修訂：請在預覽欄或文檔頁發布') };
+      try {
+        const r = (await post(`/api/v1/docs/${enc(d.id)}/publish`, { dryRun: true })).data;
+        const settle = (r.settleCandidates || []).filter(c => c.checked).map(c => c.key);
+        return { d, ok: true, settle, warnings: (r.problems || []).filter(x => x.level !== 'error').length, version: r.version };
+      } catch (err) { return { d, ok: false, blocked: true, why: err.message }; }
+    };
+    // 四篇一批並行預演
+    for (let i = 0; i < list.length; i += 4) plan.push(...await Promise.all(list.slice(i, i + 4).map(check)));
+    if (!$('#bp-root')) return;
+    const ok = plan.filter(x => x.ok);
+    const settled = ok.filter(x => x.settle.length).length;
+    $('#bp-root').innerHTML = `<p class="notice">${esc(t('可以發布 {a} 篇，跳過 {b} 篇。每篇一次 Git 提交；首次發布登記制度客體。', { a: ok.length, b: plan.length - ok.length }))}${settled ? ` ${esc(t('其中 {n} 篇用例按預設勾選沉澱知識，和單篇發布時一樣。', { n: settled }))}` : ''}</p>
+      <div class="table-scroll batch-table"><table><thead><tr><th>ID</th><th>${t('標題')}</th><th>${t('結果')}</th></tr></thead><tbody>${plan.map(x => `<tr><td class="mono">${esc(x.d.id)}</td><td class="wrap">${esc(x.d.title)}</td><td class="wrap">${x.ok ? `${pill(t('可以發布 v{v}', { v: x.version }), 'green')}${x.warnings ? ` <small class="muted">${esc(t('{n} 個提醒', { n: x.warnings }))}</small>` : ''}` : `${pill(x.blocked ? t('不能發布') : t('跳過'), x.blocked ? 'red' : 'amber')} <small class="muted">${esc(x.why)}</small>`}</td></tr>`).join('')}</tbody></table></div>
+      ${ok.length ? field(t('版本說明（每篇相同，選填）'), input('note', '', `maxlength="200" placeholder="${esc(t('例如：第一版，已審閱'))}"`)) : ''}
+      <p class="muted small" id="bp-progress"></p>`;
+    action.textContent = t('發布 {n} 篇', { n: ok.length });
+    action.disabled = !ok.length;
+  }
+
+  function bulkRejectDialog() {
+    const list = pickedInOrder(d => d.draftStatus === '待審');
+    modal(t('退回修改 · {n} 篇', { n: list.length }), `<p class="notice">${esc(t('這 {n} 篇待審文檔回到「草稿」，作者在文檔頁和編輯器裡看到同一條意見。', { n: list.length }))}</p><p class="muted small">${list.map(d => `${esc(d.id)} ${esc(d.title)}`).join('<br>')}</p>${field(t('意見'), textarea('note', '', 'required'))}<p class="muted small" id="bp-progress"></p>`, {
+      label: t('退回'),
+      run: async () => {
+        const note = $('#dialog-content [name=note]').value.trim();
+        if (!note) throw new Error(t('退回需要填寫意見'));
+        let n = 0;
+        const failed = [];
+        for (const d of list) {
+          $('#bp-progress').textContent = t('正在退回 {i} / {n}：{id}', { i: n + failed.length + 1, n: list.length, id: d.id });
+          try { await post(`/api/v1/docs/${enc(d.id)}/reject`, { note }); n++; selected.delete(d.id); } catch (err) { failed.push(`${d.id}：${err.message}`); }
+        }
+        toast(failed.length ? t('已退回 {n} 篇，{m} 篇失敗', { n, m: failed.length }) : t('已退回 {n} 篇', { n }), 6000);
+        await refreshTree();
+        await loadList();
+        if (failed.length) throw new Error(failed.join('\n'));
+      }
+    });
+  }
+
+  // 預覽欄的發布、退回：完成後留在列表，選中下一篇
+  async function previewAct(kind) {
+    const id = st.sel;
+    const d = await get(`/api/v1/docs/${enc(id)}`);
+    const order = listOrder();
+    const onDone = async () => {
+      const pos = queuePosition(order, id);
+      cache.docList = null;
+      await refreshTree();
+      st.sel = pos?.next || pos?.prev || '';
+      await loadList();
+      syncUrl();
+      $('#docs-list tr.selected')?.scrollIntoView({ block: 'nearest' });
+    };
+    if (kind === 'publish') return publishDialog(d, { onDone });
+    if (kind === 'reject') return rejectDialog(d, { onDone });
+  }
+
+  // 從列表打開文檔時記下列表順序：文檔頁顯示「第 i / n 篇」、上一篇和下一篇，審完一篇直接看下一篇
+  function rememberQueue() {
+    const ids = listOrder();
+    const label = st.view ? t(VIEWS.find(v => v[0] === st.view)?.[1] || st.view) : st.folder ? st.folder : t('全部文檔');
+    const extra = [st.subject ? nameOf(st.subject) || st.subject : '', st.q ? `“${st.q}”` : ''].filter(Boolean).join(' · ');
+    session.set('docs.queue', { from: location.hash, label: extra ? `${label} · ${extra}` : label, ids, at: Date.now() });
+  }
+
   async function renderPreview() {
     const box = $('#docs-preview');
     const id = st.sel;
@@ -611,10 +857,14 @@ async function pageLibrary() {
       if (st.sel !== id) return;
       const tpl = tplOf(d.template);
       const toc = parseSections(d.body).filter(s => s.level && s.level <= 3);
+      const bodyOpen = local.get('docs.previewBody', true);
       box.innerHTML = `<div class="panel-body docs-preview-body">
         <div class="chip-row">${idLink(d.id)} ${statusBadges(d)}</div>
         <h2 class="preview-title">${esc(d.title)}</h2>
         ${d.summary ? `<p class="muted preview-summary">${esc(d.summary)}</p>` : ''}
+        ${reviewBoxHtml(d)}
+        ${d.subjectInfo?.length ? `<div><h3>${t('關聯主體（{n}）', { n: d.subjectInfo.length })}</h3><div class="preview-subjects">${d.subjectInfo.map(x => (x.missing ? `<span class="muted mono">${esc(x.id)}</span>` : `<button type="button" class="subj-chip" data-subject-filter="${esc(x.id)}" title="${esc(t('只看關聯了「{name}」的文檔', { name: x.name }))}">${esc(x.name)}</button>`)).join('')}</div></div>` : ''}
+        ${d.tags?.length ? `<div><h3>${t('標籤')}</h3><div class="chip-row">${tagsHtml(d.tags)}</div></div>` : ''}
         <dl class="kv">
           <dt>${t('模板')}</dt><dd>${esc(tpl?.label || d.template)}${tpl ? `（${esc(tv(tpl.purpose))}）` : ''}</dd>
           ${(tpl?.fields || []).filter(f => !isEmpty(d.fields?.[f.key])).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields[f.key])}</dd>`).join('')}
@@ -623,9 +873,11 @@ async function pageLibrary() {
           <dt>${t('文件夾')}</dt><dd>${esc(d.folder)}</dd>
         </dl>
         ${d.object ? `<h3>${t('以本文檔為依據')}</h3><a class="impact-box" href="#doc/${esc(d.id)}">${impactBar(d.impact)}</a>` : ''}
-        ${toc.length ? `<h3>${t('目錄')}</h3><ol class="toc">${toc.map(s => `<li class="toc-${s.level}"><a href="${hrefOfDoc(d.id, s.anchor)}">${esc(s.heading)}</a></li>`).join('')}</ol>` : ''}
-        <div class="actions"><a class="button primary" href="#doc/${esc(d.id)}">${t('打開')}</a>${d.revision ? `<a class="button" href="#doc/${esc(d.id)}?diff=draft">${t('查看修訂差異')}</a>` : ''}</div>
+        ${toc.length && !d.body?.trim() ? `<h3>${t('目錄')}</h3><ol class="toc">${toc.map(s => `<li class="toc-${s.level}"><a href="${hrefOfDoc(d.id, s.anchor)}" data-open-doc>${esc(s.heading)}</a></li>`).join('')}</ol>` : ''}
+        ${d.body?.trim() ? `<details class="preview-text"${bodyOpen ? ' open' : ''}><summary>${t('正文')}${d.revision ? ` <small class="muted">${esc(t('（已發布版本；修訂看差異）'))}</small>` : ''}</summary><div class="prose preview-prose">${renderMarkdown(d.body, { resolveRef: refResolver(d.refs), assetUrl: assetUrlOf(d.id) }).html}</div></details>` : ''}
+        <div class="actions"><a class="button${reviewable(d) ? '' : ' primary'}" href="#doc/${esc(d.id)}" data-open-doc>${t('打開')}</a>${d.revision ? `<a class="button" href="#doc/${esc(d.id)}?diff=draft" data-open-doc>${t('查看修訂差異')}</a>` : ''}</div>
       </div>`;
+      $('.preview-text', box)?.addEventListener('toggle', e => local.set('docs.previewBody', e.target.open));
     } catch (err) { box.innerHTML = `<div class="panel-body"><p class="notice warn">${esc(err.message)}</p></div>`; }
   }
 
@@ -637,9 +889,21 @@ async function pageLibrary() {
     const wantDocs = !fileView && (st.kind !== 'files' || st.view === 'unregistered');
     const wantFiles = st.view !== 'unregistered' && (fileView || (!st.view && st.kind !== 'docs' && !st.template && st.mode !== 'ledger' && status !== '待審'));
     const fileStatus = status === '草稿' ? '草稿' : status === '已發布' ? '已發布' : status === '已廢止' ? '已廢止' : '';
+    // 文檔一次取完（每頁 500，按服務端的順序接起來）：排序、分組在瀏覽器裡做，換排序不用重新載入
+    const allDocs = async () => {
+      const query = { q: st.q, folder: st.folder, view: st.view, template: st.template, status, tags: st.tag, subjectId: st.subject, drafts: drafts ? '1' : '', obsolete: st.status === 'all' || st.status === '已廢止' ? '1' : '', limit: 500 };
+      const first = await api('GET', `/api/v1/docs?${qs(query)}`);
+      let next = first.next;
+      while (next && mine === seq) {
+        const r2 = await api('GET', `/api/v1/docs?${qs({ ...query, cursor: next })}`);
+        first.data.push(...r2.data);
+        next = r2.next;
+      }
+      return first;
+    };
     const [r, fr] = await Promise.all([
-      wantDocs ? api('GET', `/api/v1/docs?${qs({ q: st.q, folder: st.folder, view: st.view, template: st.template, status, tags: st.tag, drafts: drafts ? '1' : '', obsolete: st.status === 'all' || st.status === '已廢止' ? '1' : '', limit: 500 })}`) : { data: [] },
-      wantFiles ? api('GET', `/api/v1/files?${qs({ q: st.q, folder: fileView ? '' : st.folder, sub: st.sub ? '' : '0', view: fileView ? st.view.slice(6) : '', status: fileStatus, tags: st.tag, obsolete: st.status === 'all' ? '1' : '', limit: 500 })}`).catch(() => ({ data: [] })) : { data: [] }
+      wantDocs ? allDocs() : { data: [] },
+      wantFiles ? api('GET', `/api/v1/files?${qs({ q: st.q, folder: fileView ? '' : st.folder, sub: st.sub ? '' : '0', view: fileView ? st.view.slice(6) : '', status: fileStatus, tags: st.tag, subjectId: st.subject, obsolete: st.status === 'all' ? '1' : '', limit: 500 })}`).catch(() => ({ data: [] })) : { data: [] }
     ]);
     if (mine !== seq) return;
     items = r.data;
@@ -650,12 +914,26 @@ async function pageLibrary() {
     const res = r.resolved;
     $('#docs-resolved').innerHTML = res && (res.canonical?.length || res.ambiguous?.length) ? `<p class="notice docs-resolved">${res.canonical?.length ? esc(t('已把查詢中的術語解析為：{list}；關聯了這些主體的文檔排在前面。', { list: res.canonical.map(id => `${nameOf(id) || id}（${id}）`).join(t('、')) })) : ''}${res.ambiguous?.length ? ` ${esc(t('多義：{list}', { list: res.ambiguous.map(a => `${a.term} → ${a.candidates.map(c => nameOf(c) || c).join(' / ')}`).join(t('；')) }))}` : ''}</p>` : '';
     renderList();
+    // 預覽跟著第一篇走（寬螢幕），打開待審閱視圖就能直接讀；選中的文檔不在新列表裡時也換成第一篇
+    if (window.innerWidth >= 1000 && !items.some(d => d.id === st.sel) && !files.some(f => f.id === st.sel)) {
+      const first = $('#docs-list tr[data-id]');
+      st.sel = first?.dataset.id || '';
+      first?.classList.add('selected');
+    }
     renderPreview();
   }
+  // 視窗寬度跨過門檻時重排列（標籤列）；離開頁面後自動解除
+  const onResize = () => {
+    if (!root.isConnected) return window.removeEventListener('resize', onResize);
+    if (st.mode === 'list' && tagsCol() !== showTags) renderList();
+  };
 
   // ---- 事件
   const root = $('#docs-root');
+  window.addEventListener('resize', onResize);
   root.addEventListener('click', async e => {
+    const open = e.target.closest('#docs-list a[href^="#doc/"], #docs-preview a[href^="#doc/"]');
+    if (open) rememberQueue();
     if (e.target.closest('#docs-save-view')) {
       return modal(t('保存為視圖'), field(t('名稱'), input('name', '', 'required maxlength="40"')) + `<p class="muted small">${esc(t('記下目前的文件夾、智能視圖、搜索和篩選；只有你看得到，換瀏覽器也在。'))}</p>`, {
         label: t('保存'),
@@ -696,6 +974,33 @@ async function pageLibrary() {
       syncUrl(); renderNav(); return loadList().catch(showError);
     }
     const b = e.target.closest('button');
+    if (b?.dataset.sortCol) {
+      const p = parseSort(st.sort);
+      st.sort = st.q && st.relevance ? b.dataset.sortCol : p.key === b.dataset.sortCol ? (p.reverse ? p.key : `-${p.key}`) : b.dataset.sortCol;
+      st.relevance = false;
+      local.set('docs.sort', st.sort);
+      syncUrl(); return renderList();
+    }
+    if (b?.id === 'd-dir') {
+      const p = parseSort(st.sort);
+      st.sort = p.reverse ? p.key : `-${p.key}`;
+      local.set('docs.sort', st.sort);
+      syncUrl(); return renderList();
+    }
+    if (b?.dataset.density) { st.density = b.dataset.density; local.set('docs.density', st.density); return renderList(); }
+    if (b?.dataset.collapse !== undefined && b.closest('.docs-group-row')) { setGroupOpen([b.dataset.collapse], !groupOpen(b.dataset.collapse)); return renderList(); }
+    if (b?.dataset.groups) { setGroupOpen((shownGroups() || []).map(g => g.key), b.dataset.groups === 'open'); return renderList(); }
+    if (b?.dataset.subjectFilter) return setSubject(b.dataset.subjectFilter);
+    if (b?.dataset.clearSubject !== undefined) return setSubject('');
+    if (b?.id === 'd-nav') {
+      st.navOff = !st.navOff;
+      local.set('docs.navOff', st.navOff);
+      root.classList.toggle('nav-off', st.navOff);
+      b.textContent = st.navOff ? '»' : '«';
+      b.setAttribute('aria-pressed', String(!st.navOff));
+      b.title = st.navOff ? t('顯示智能視圖與文件夾') : t('收起智能視圖與文件夾，列表更寬');
+      return renderList();
+    }
     if (b?.dataset.kind !== undefined && b.closest('.segmented')) {
       st.kind = b.dataset.kind;
       $$('[data-kind]', root).forEach(x => { x.classList.toggle('active', x === b); x.setAttribute('aria-pressed', String(x === b)); });
@@ -708,9 +1013,15 @@ async function pageLibrary() {
       $$('[data-mode]', root).forEach(x => { x.classList.toggle('active', x === b); x.setAttribute('aria-pressed', String(x === b)); });
       syncUrl(); return renderList();
     }
-    if (b?.dataset.sort) { st.dir = st.sort === b.dataset.sort ? -st.dir : 1; st.sort = b.dataset.sort; return renderList(); }
+    if (b?.dataset.sort) { st.ldir = st.lsort === b.dataset.sort ? -st.ldir : 1; st.lsort = b.dataset.sort; return renderList(); }
     if (b?.dataset.ledgerTpl) { st.template = b.dataset.ledgerTpl; $('#d-tpl').value = st.template; syncUrl(); return loadList().catch(showError); }
-    if (b?.dataset.bulk) { if (b.dataset.bulk === 'clear') { selected.clear(); return renderList(); } return bulkDialog(b.dataset.bulk).catch(showError); }
+    if (b?.dataset.bulk) {
+      if (b.dataset.bulk === 'clear') { selected.clear(); return renderList(); }
+      if (b.dataset.bulk === 'publish') return bulkPublishDialog().catch(showError);
+      if (b.dataset.bulk === 'reject') return bulkRejectDialog();
+      return bulkDialog(b.dataset.bulk).catch(showError);
+    }
+    if (b?.dataset.previewAct) return previewAct(b.dataset.previewAct).catch(showError);
     if (b?.dataset.register) { const u = unregistered.find(x => x.path === b.dataset.register); return u?.type === 'csv' ? registerCsvDialog(u, { folderOptions: folderDatalist() }) : registerDialog(u); }
     if (b?.id === 'new-folder') return folderDialog({ parent: st.folder, onDone: async path => { await refreshTree(); st.folder = path; st.view = ''; syncUrl(); renderNav(); loadList(); } });
     if (b?.id === 'folder-sub') return folderDialog({ parent: st.folder, onDone: async path => { await refreshTree(); st.folder = path; syncUrl(); renderNav(); loadList(); } });
@@ -725,15 +1036,49 @@ async function pageLibrary() {
       syncUrl(); renderPreview();
     }
   });
+  const syncPicks = () => {
+    $$('[data-pick]', root).forEach(x => (x.checked = selected.has(x.dataset.pick)));
+    const gs = shownGroups() || [];
+    $$('[data-pick-group]', root).forEach(x => { const g = gs.find(y => y.key === x.dataset.pickGroup); x.checked = !!g && g.items.every(d => selected.has(d.id)); });
+    const all = $('#pick-all');
+    if (all) all.checked = items.length > 0 && items.every(d => selected.has(d.id));
+    renderBulk();
+  };
   root.addEventListener('change', e => {
-    if (e.target.dataset.pick) { if (e.target.checked) selected.add(e.target.dataset.pick); else selected.delete(e.target.dataset.pick); const all = $('#pick-all'); if (all) all.checked = items.length > 0 && items.every(d => selected.has(d.id)); return renderBulk(); }
+    if (e.target.dataset.pick) { if (e.target.checked) selected.add(e.target.dataset.pick); else selected.delete(e.target.dataset.pick); return syncPicks(); }
+    if (e.target.dataset.pickGroup !== undefined) {
+      const g = (shownGroups() || []).find(x => x.key === e.target.dataset.pickGroup);
+      for (const d of g?.items || []) if (e.target.checked) selected.add(d.id); else selected.delete(d.id);
+      return syncPicks();
+    }
+    if (e.target.id === 'd-sort') {
+      if (!e.target.value) st.relevance = true;
+      else { st.relevance = false; st.sort = e.target.value; local.set('docs.sort', st.sort); }
+      syncUrl(); return renderList();
+    }
+    if (e.target.id === 'd-group') { st.group = e.target.value; local.set('docs.group', st.group); syncUrl(); return renderList(); }
+    if (e.target.id === 'd-subject') {
+      const v = e.target.value.trim();
+      const id = parseId(v);
+      if (v && !cache.subjects?.has(id)) { toast(t('找不到主體「{name}」：請從清單裡選', { name: v })); e.target.value = subjectInputValue(st.subject); return; }
+      return setSubject(v ? id : '');
+    }
     if (e.target.id === 'pick-all') { for (const d of items) if (e.target.checked) selected.add(d.id); else selected.delete(d.id); $$('[data-pick]', root).forEach(x => (x.checked = e.target.checked)); return renderBulk(); }
     if (e.target.id === 'd-sub') { st.sub = e.target.checked; local.set('docs.sub', st.sub); return loadList().catch(showError); }
     const map = { 'd-tpl': 'template', 'd-status': 'status', 'd-tag': 'tag' };
     if (map[e.target.id]) { st[map[e.target.id]] = e.target.value; syncUrl(); loadList().catch(showError); }
   });
   let timer;
-  $('#d-q').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { st.q = $('#d-q').value.trim(); syncUrl(); loadList().catch(showError); }, 250); };
+  // 開始搜索時按相關度排；搜索中可以在「排序」裡另選
+  $('#d-q').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { const q = $('#d-q').value.trim(); if (q && !st.q) st.relevance = true; st.q = q; syncUrl(); loadList().catch(showError); }, 250); };
+  function setSubject(id) {
+    st.subject = id;
+    const box = $('#d-subject');
+    if (box) { box.value = subjectInputValue(id); box.scrollLeft = 0; }
+    selected.clear();
+    syncUrl();
+    loadList().catch(showError);
+  }
 
   // 拖曳：文檔拖到文件夾即移動；文件夾拖到另一個文件夾即移入（拖到「文件夾」標題移到最上層）
   root.addEventListener('dragstart', e => {
@@ -853,7 +1198,8 @@ async function pageLibrary() {
   const moveDoc = delta => {
     const rows = $$('#docs-list tr[data-id]');
     if (!rows.length) return;
-    const i = rows.findIndex(r => r.dataset.id === st.sel);
+    const cur = $('#docs-list tr[data-id].selected');
+    const i = cur ? rows.indexOf(cur) : rows.findIndex(r => r.dataset.id === st.sel);
     const next = rows[Math.max(0, Math.min(rows.length - 1, i < 0 ? 0 : i + delta))];
     next.click();
     next.scrollIntoView({ block: 'nearest' });
@@ -862,7 +1208,7 @@ async function pageLibrary() {
     { keys: '/', desc: t('聚焦文檔搜索'), run: () => { $('#d-q').focus(); $('#d-q').select(); } },
     { keys: 'j,ArrowDown', desc: t('下一篇（預覽跟著換）'), run: () => moveDoc(1) },
     { keys: 'k,ArrowUp', desc: t('上一篇'), run: () => moveDoc(-1) },
-    { keys: 'Enter', desc: t('打開'), when: () => !!st.sel, run: () => { location.hash = `doc/${st.sel}`; } },
+    { keys: 'Enter', desc: t('打開'), when: () => !!st.sel, run: () => { rememberQueue(); location.hash = `doc/${st.sel}`; } },
     ...(canWrite() ? [{ keys: 'n', desc: t('新建文檔'), run: () => openNewDoc({ folder: st.folder }).catch(showError) }] : [])
   ]);
   syncUrl();
@@ -931,7 +1277,7 @@ function historyDialog(d, history, { diff, from = null } = {}) {
   if (canDiff && (diff || to0)) show();
 }
 
-async function publishDialog(d, { confirmGitEdit = false } = {}) {
+async function publishDialog(d, { confirmGitEdit = false, onDone = null } = {}) {
   const usecase = isUsecaseTpl(tplOf(d.template)) && !confirmGitEdit;
   // 用例：預演一次發布，拿到「包含本用例的用例」發布後會怎樣；體檢不通過時預演失敗，不顯示這一段
   const dryOf = major => post(`/api/v1/docs/${enc(d.id)}/publish`, { dryRun: true, major }).then(r => r.data).catch(() => null);
@@ -980,6 +1326,7 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
       cache.docList = null;
       const att = (x.attachments || []).filter(a => a.action !== 'link');
       toast([x.first ? t('已發布 {id} v{v}；客體 {obj}', { id: x.id, v: x.version, obj: x.objectId }) : t('已發布 {id} v{v}：{l0} 條 L0 降為 L1，{n} 條排入重驗', { id: x.id, v: x.version, l0: x.demoted, n: x.queued }), att.length ? t('一併發布 {n} 個附件', { n: att.length }) : '', x.withUsecases?.length ? t('一併發布子用例 {list}', { list: x.withUsecases.map(u => `${u.id} v${u.version}`).join(t('、')) }) : '', x.includedBy?.some(u => u.after === 'changed') ? t('{n} 個包含本用例的用例待複核', { n: x.includedBy.filter(u => u.after === 'changed').length }) : '', x.settled?.length ? t('沉澱 {n} 條知識', { n: x.settled.length }) : ''].filter(Boolean).join(t('；')), 6000);
+      if (onDone) return onDone(x);
       go(`doc/${x.id}`);
     }
   });
@@ -1017,7 +1364,7 @@ async function publishDialog(d, { confirmGitEdit = false } = {}) {
   c.addEventListener('click', e => {
     const all = e.target.closest('[data-all]');
     if (all) { $$('[name=affect]', c).forEach(x => (x.checked = all.dataset.all === '1' || (all.dataset.all === 's' && x.dataset.suggested !== '0'))); update(); }
-    if (e.target.id === 'pub-reject') rejectDialog(d);
+    if (e.target.id === 'pub-reject') rejectDialog(d, { onDone });
   });
   $('#pub-diff')?.addEventListener('toggle', async e => {
     if (!e.target.open || e.target.dataset.loaded) return;
@@ -1106,10 +1453,10 @@ function bindSelectionExtract(d) {
   window.addEventListener('hashchange', hide, { once: true });
 }
 
-function rejectDialog(d) {
+function rejectDialog(d, { onDone = null } = {}) {
   modal(t('退回修改 · {id}', { id: d.id }), `<p class="notice">${t('退回後草稿回到「草稿」狀態，作者在文檔頁和編輯器裡看到你的意見。')}</p>${field(t('意見'), textarea('note', '', 'required'))}`, {
     label: t('退回'),
-    run: async () => { await post(`/api/v1/docs/${enc(d.id)}/reject`, formData($('#dialog-content'))); toast(t('已退回')); go(`doc/${d.id}`); }
+    run: async () => { await post(`/api/v1/docs/${enc(d.id)}/reject`, formData($('#dialog-content'))); toast(t('已退回')); if (onDone) return onDone({ id: d.id, rejected: true }); go(`doc/${d.id}`); }
   });
 }
 
@@ -1218,6 +1565,19 @@ async function pageDoc({ param }) {
   const usecase = !!d.usecase;
   setActions(`<div class="actions" id="doc-actions"><button class="button" id="doc-history">${t('歷史與差異')}</button>${usecase ? `<button class="button" data-act="uc-card">${t('用例卡（智能體）')}</button>` : ''}${d.git?.url ? `<a class="button" href="${esc(d.git.url)}" target="_blank" rel="noopener noreferrer">${t('在 Git 中查看')}</a>` : `<button class="button" id="doc-git">${t('在 Git 中查看')}</button>`}<details class="menu"><summary class="button">${t('導出')}</summary><div class="menu-list"><button type="button" data-act="md">${t('下載 Markdown')}</button><button type="button" data-act="print">${t('打印 / 存為 PDF')}</button></div></details>${more.length ? `<details class="menu"><summary class="button">${t('更多')}</summary><div class="menu-list">${more.join('')}</div></details>` : ''}${editable ? `<a class="button primary" href="#doc-edit/${esc(d.id)}">${esc(editLabel)}</a>` : ''}</div>`);
 
+  // ---- 審閱隊列（從文檔庫列表打開時）：第 i / n 篇、上一篇、下一篇；發布或退回後接著看下一篇
+  const queue = session.get('docs.queue');
+  const qpos = queue ? queuePosition(queue.ids, d.id) : null;
+  const backHref = () => { const [h, q0 = ''] = String(queue.from || '#docs').split('?'); const q = new URLSearchParams(q0); q.set('sel', d.id); return `${h}?${q}`; };
+  const queueBar = qpos ? `<div class="doc-queue" id="doc-queue"><a href="${esc(backHref())}">← ${esc(queue.label)}</a><span class="muted">${esc(t('第 {i} / {n} 篇', { i: qpos.index + 1, n: qpos.total }))}</span>${qpos.prev ? `<a href="#doc/${esc(qpos.prev)}" title="${esc(nameOf(qpos.prev) || qpos.prev)}">‹ ${t('上一篇')}</a>` : `<span class="muted">‹ ${t('上一篇')}</span>`}${qpos.next ? `<a href="#doc/${esc(qpos.next)}" title="${esc(nameOf(qpos.next) || qpos.next)}">${t('下一篇')} ›</a>` : `<span class="muted">${t('已是最後一篇')}</span>`}<small class="muted">${kbd('[')} ${kbd(']')}</small><button type="button" class="text-btn muted" id="doc-queue-off" aria-label="${esc(t('關閉'))}" title="${esc(t('不再顯示這個隊列'))}">×</button></div>` : '';
+  const moveOn = x => (qpos?.next ? go(`doc/${qpos.next}`) : go(`doc/${x.id}`));
+  if (qpos) {
+    setPageKeys([
+      { keys: '[', desc: t('隊列裡的上一篇'), when: () => !!qpos.prev, run: () => go(`doc/${qpos.prev}`) },
+      { keys: ']', desc: t('隊列裡的下一篇'), when: () => !!qpos.next, run: () => go(`doc/${qpos.next}`) }
+    ]);
+  }
+
   // ---- 提示條
   const notes = [];
   if (historical) notes.push(`<div class="notice">${esc(t('你在看歷史版本 v{v}；當前版本是 v{cur}。', { v: d.version, cur: d.nextVersion - 1 }))}${usecase ? ` ${esc(t('步驟、分支和規則按 v{v} 的正文；子用例展開的內容和「用例層級」是當前狀態。', { v: d.version }))}` : ''} <a href="#doc/${esc(d.id)}">${t('回到當前版本')}</a> · <a href="#doc/${esc(d.id)}?diff=${esc(d.nextVersion - 1)}">${t('看之後的改動')}</a></div>`);
@@ -1255,7 +1615,7 @@ async function pageDoc({ param }) {
   // 已經在「父子聯審」裡的聯審文檔，「相關文檔」不重複列
   const reviewIds = new Set((d.ucReviewLinks || []).map(x => x.id));
   const relatedShown = d.relatedInfo.filter(x => !reviewIds.has(x.id));
-  content().innerHTML = `<div id="doc-root"><div class="doc-notes">${notes.join('')}</div><div class="doc-page">
+  content().innerHTML = `<div id="doc-root">${queueBar}<div class="doc-notes">${notes.join('')}</div><div class="doc-page">
     <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
       ${usecase ? trustPanel(d) + hierarchyPanel(d) + pathSubjectsPanel(d) : ''}
@@ -1295,7 +1655,7 @@ async function pageDoc({ param }) {
       case 'discard': return modal(d.version ? t('丟棄修訂 {id}', { id: d.id }) : t('刪除草稿 {id}', { id: d.id }), `<p class="notice warn">${d.version ? t('丟棄後修訂草稿刪除，已發布版本不變。') : t('這份文檔從未發布，刪除後只在 Git 歷史中保留。')}</p>`, { label: t('確認'), run: async () => { const r = await del(`/api/v1/docs/${enc(d.id)}/draft`); local.del(`docs.autosave:${d.id}`); toast(t('已丟棄')); cache.docList = null; if (r.data.deleted) location.hash = 'docs'; else go(`doc/${d.id}`); } });
       case 'obsolete': return obsoleteDialog(d);
       case 'remove': return modal(t('刪除 {id}', { id: d.id }), `<p class="notice warn">${t('刪除會移除檔案（Git 歷史仍保留），客體不再由文檔庫管理。正常情況請用「廢止」。')}</p>`, { label: t('確認刪除'), run: async () => { await del(`/api/v1/docs/${enc(d.id)}`); toast(t('已刪除')); cache.docList = null; location.hash = 'docs'; } });
-      case 'publish': return publishDialog(d);
+      case 'publish': return publishDialog(d, qpos ? { onDone: moveOn } : {});
       case 'uc-card': return traceCardDialog(d.id, { draft: draftMode || !d.version });
       case 'regenerate': {
         const r = await post(`/api/v1/docs/${enc(d.id)}/regenerate`);
@@ -1334,6 +1694,7 @@ async function pageDoc({ param }) {
     act(b.dataset.act).catch(showError);
   });
   $('#doc-history').onclick = () => historyDialog(d, history);
+  $('#doc-queue-off')?.addEventListener('click', () => { session.set('docs.queue', null); $('#doc-queue')?.remove(); setPageKeys([]); });
   $('#doc-git')?.addEventListener('click', () => {
     modal(t('在 Git 中查看'), `<p class="notice">${t('知識倉庫的遠端不是 GitHub 或 GitLab，或還沒有配置遠端。檔案在倉庫中的路徑：')}</p><div class="copy-row" style="margin-top:10px"><code>${esc(d.git?.file || d.path)}</code><button type="button" class="button" id="copy-path">${t('複製')}</button></div>`);
     $('#copy-path').onclick = () => copy(d.git?.file || d.path);
