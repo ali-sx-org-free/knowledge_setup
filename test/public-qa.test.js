@@ -418,3 +418,38 @@ test('同端口模式（PUBLIC_QA_MODE=path）：對外頁面掛在 /qa 下；�
     await s.close();
   }
 });
+
+test('安裝在點開頭的目錄（預設 ~/.knowledge_setup）時，對外頁面的 /_qa/qa.css 和 qa.js 照樣返回 200', async () => {
+  // 正式伺服器的回歸：sendFile 傳絕對路徑時 send 會檢查整條路徑，安裝目錄是點開頭就被當成隱藏文件（500）。
+  // 把 src 和 web 複製到臨時的 .knowledge_setup/app 下，從那裡載入對外路由。
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL, fileURLToPath } = await import('node:url');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-dotdir-'));
+  const app = path.join(tmp, '.knowledge_setup', 'app');
+  try {
+    fs.mkdirSync(app, { recursive: true });
+    for (const dir of ['src', 'web']) fs.cpSync(path.join(root, dir), path.join(app, dir), { recursive: true });
+    fs.symlinkSync(path.join(root, 'node_modules'), path.join(app, 'node_modules'), 'junction');
+    const { publicQaApp } = await import(pathToFileURL(path.join(app, 'src', 'api', 'public-qa.js')).href);
+    const errors = [];
+    const server = await new Promise(resolve => { const s = publicQaApp({ env: {}, logger: { error: (...a) => errors.push(a) } }).listen(0, '127.0.0.1', () => resolve(s)); });
+    try {
+      const base = `http://127.0.0.1:${server.address().port}`;
+      for (const [file, type] of [['qa.css', /text\/css/], ['qa.js', /text\/javascript/]]) {
+        const res = await fetch(`${base}/_qa/${file}`);
+        assert.equal(res.status, 200, file);
+        assert.match(res.headers.get('content-type'), type);
+        assert.equal(await res.text(), fs.readFileSync(path.join(root, 'web', 'public-qa', file), 'utf8'));
+      }
+      assert.equal((await fetch(`${base}/_qa/qa.html`)).status, 404);
+      assert.deepEqual(errors, []);
+    } finally {
+      await new Promise(r => server.close(r));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

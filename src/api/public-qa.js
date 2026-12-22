@@ -54,7 +54,9 @@ export function publicQaRouter(ctx, { mount = '' } = {}) {
     const type = ASSETS[req.params.file];
     if (!type) return next();
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.type(type).sendFile(path.join(PAGE_DIR, req.params.file));
+    // 用 root 傳目錄：send 只檢查 root 之後的路徑段是不是點開頭。傳絕對路徑時整條路徑都會檢查，
+    // 安裝在 ~/.knowledge_setup 這種點開頭的目錄下就會被當成隱藏文件拒絕（NotFoundError → 500）。
+    res.type(type).sendFile(req.params.file, { root: PAGE_DIR });
   });
 
   const svcOf = slug => {

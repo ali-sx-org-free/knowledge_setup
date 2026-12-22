@@ -104,7 +104,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
   app.use('/api/v1', v1Router(ctx));
   app.use('/admin/api', adminRouter(ctx));
   app.use(express.static(WEB_DIR, { index: 'index.html', maxAge: '5m' }));
-  app.get('/', (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
+  app.get('/', (req, res) => res.sendFile('index.html', { root: WEB_DIR })); // root：安裝目錄是點開頭（~/.knowledge_setup）時也能送出
 
   // 錯誤碼：優先用錯誤自帶的 code；沒有時 4xx 按狀態碼給出（不再把客戶端錯誤標成 internal_error），5xx 才是 internal_error。
   const STATUS_CODES = { 400: 'invalid_input', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 405: 'method_not_allowed', 409: 'conflict', 413: 'payload_too_large', 415: 'unsupported_media_type', 422: 'rule_violation', 429: 'too_many_requests' };
