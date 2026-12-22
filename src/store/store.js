@@ -20,6 +20,7 @@ import { DocLibrary, DOCS_README } from './docs.js';
 import { BUILTIN_TEMPLATES, upgradeTemplate } from './doc-templates.js';
 import { normalizeCodeRepos } from '../services/usecase.js';
 import { derived, querySubjects, subjectFacets, similarSubjects } from './subject-query.js';
+import { normalizeService } from './qa-services.js';
 
 const DIRS = {
   subject: 'subjects',
@@ -30,9 +31,11 @@ const DIRS = {
   conflict: 'governance/conflicts',
   feedback: 'governance/feedback',
   gap: 'governance/gaps',
-  template: 'doc-templates'
+  template: 'doc-templates',
+  // 對外問答服務的設定（docs/design/public-qa.md §4）：訪問碼和對話記錄不在這裡（本地）
+  qaService: 'qa-services'
 };
-const COLLECTION = { subject: 'subjects', object: 'objects', relation: 'relations', action: 'actions', pipeline: 'pipelines', conflict: 'conflicts', feedback: 'feedback', gap: 'gaps', template: 'docTemplates' };
+const COLLECTION = { subject: 'subjects', object: 'objects', relation: 'relations', action: 'actions', pipeline: 'pipelines', conflict: 'conflicts', feedback: 'feedback', gap: 'gaps', template: 'docTemplates', qaService: 'qaServices' };
 
 const nowIso = () => new Date().toISOString();
 // 審閱版本：條目內容（含有效性與歷史）的 SHA-256。按寫入倉庫時的形態計算（去掉空值、鍵排序），
@@ -196,6 +199,7 @@ export class KnowledgeStore {
         if (kind === 'relation') doc.validity = normalizeValidity(doc.validity);
         if (kind === 'object') doc.actionIds ||= [];
         if (kind === 'template') { doc.fields ||= []; doc.sections ||= []; upgradeTemplate(doc); }
+        if (kind === 'qaService') normalizeService(doc);
         this[COLLECTION[kind]].set(doc.id, doc);
         this.bumpCounter(doc.id);
         if (kind === 'subject') {
@@ -840,7 +844,10 @@ export class KnowledgeStore {
     }
     if (patch.tags !== undefined) {
       // 主體標籤與文檔共用一份標籤字典（docs/_tags.yaml）：按字典規範名保存，新標籤自動加入字典
-      s.tags = this.docs.normalizeTags(Array.isArray(patch.tags) ? patch.tags : []);
+      const next = this.docs.normalizeTags(Array.isArray(patch.tags) ? patch.tags : []);
+      // 誰最後改了標籤：對外問答確認時判斷「是不是自己帶進範圍的」（四眼，docs/design/public-qa.md §10.3）
+      if (JSON.stringify(next) !== JSON.stringify(s.tags || [])) { s.tagsBy = sourceOf(principal); s.tagsAt = nowIso(); }
+      s.tags = next;
       this.docs.ensureTags(t, s.tags);
     }
     s.updatedAt = nowIso();
@@ -1311,8 +1318,11 @@ export class KnowledgeStore {
     return f;
   }
 
-  /** 未收錄：記為知識缺口（延遲提交，避免每次查詢一個提交）。 */
-  recordGap({ question, subjectIds = [], principal, reason }) {
+  /**
+   * 未收錄：記為知識缺口（延遲提交，避免每次查詢一個提交）。
+   * source：來源，'對外' 表示來自對外問答（serviceId 是問答服務）；內部問答不帶。同一問題合併計數，來源和服務累加。
+   */
+  recordGap({ question, subjectIds = [], principal, reason, source = null, serviceId = null }) {
     const norm = normalizeText(question).slice(0, 200);
     if (!norm) return null;
     let g = [...this.gaps.values()].find(x => x.normalized === norm && x.status === 'open');
@@ -1323,8 +1333,10 @@ export class KnowledgeStore {
     }
     g.count += 1;
     g.lastAt = at;
-    g.occurrences = [...(g.occurrences || []), { at, by: sourceOf(principal).id }].slice(-50);
+    g.occurrences = [...(g.occurrences || []), { at, by: sourceOf(principal).id, ...(source ? { source } : {}), ...(serviceId ? { serviceId } : {}) }].slice(-50);
     g.subjectIds = [...new Set([...(g.subjectIds || []), ...subjectIds])];
+    if (source) g.sources = [...new Set([...(g.sources || []), source])];
+    if (serviceId) g.services = [...new Set([...(g.services || []), serviceId])];
     this.lazyDirty.add(`gap:${g.id}`);
     return g;
   }

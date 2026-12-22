@@ -11,6 +11,7 @@
 | 消費型 API | `POST /api/v1/ask` 返回結構化知識卡 + 自然語言答案（經 **OpenRouter** 組織，未配置時用規則模板）；另有知識卡、圖譜、術語解析、取值 Action 等 |
 | 文檔庫 | 後台 **文檔庫** 與 `/api/v1/docs`：人和智能體按模板寫 Markdown 文檔，存放在知識倉庫的 `docs/`；草稿、審閱、發布與版本歷史；發布後登記為制度客體，可綁定主體、作斷言證據，修訂時讓依賴它的知識降級重驗；文件夾、標籤、智能視圖、台賬、體檢與段級搜索；列表可按名稱（自然順序）、提交審閱時間等正序或倒序排列，按關聯主體、狀態、文件夾等分組，審閱時在預覽欄直接發布或退回、在文檔頁按隊列看上一篇和下一篇、批量發布或退回。第二期加入導入 Word/PDF、AI 起草、從知識生成手冊、從文檔提取斷言、問答引用文檔、四眼審閱、全局搜索和 Markdown 壓縮包導出。CSV 可以作為附件上傳（後台或 `/api/v1/files`），在文檔裡用 `[[FILE-0001]]` 引用，隨文檔一起發布。見下方「[文檔庫](#文檔庫)」 |
 | 主體管理 | 後台 **知識庫 › 主體** 是一個工作台：導航欄平鋪領域、層級、狀態、類型、負責人、標籤，點一下篩選，數量聯動；批量整理（負責人、標籤、出錯代價、有效期）提交前看計畫、可撤銷；確認為 L0 時可按種類（斷言、綁定、關係）全選、只選、反選，Shift 連續勾選；矩陣、我的視圖、批量導入與查重、命令面板 `⌘K` / `Ctrl+K` 和全後台快捷鍵（按 `?` 查看）。斷言、客體、關係、重驗隊列用同一套工作台。設計見 [docs/design/subject-management.md](docs/design/subject-management.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 N 節 |
+| 對外問答 | 給外部非專業人員的**獨立問答頁面**（獨立端口 `PUBLIC_QA_PORT`，和知識庫沒有互相鏈接）：只用明確開放的內容回答（貼了「公開問答」標籤的文檔和主體，新內容經管理員或負責人批准後才用），答案不帶鏈接、知識 ID 和內部系統名稱，模型的答案過出口檢查；可以有多個服務，各有鏈接、範圍、說法、提示詞定制、訪問碼和限流。後台 **接入 › 對外問答** 管理（概覽、開放範圍、頁面與回答、提示詞、訪問與限流、試問、對話記錄），也可以全部經 API 管理（金鑰權限 `qa:read`、`qa:manage`、`qa:confirm`；教程 `GET /api/v1/prompt?role=qa`）。設計見 [docs/design/public-qa.md](docs/design/public-qa.md)，部署與 API 見 [docs/api/qa-services.md](docs/api/qa-services.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 Z 節 |
 | 知識圖譜 | 後台 **圖譜 › 知識圖譜**：全景按領域分區，名稱不重疊，關係名稱只在懸停或選中時出現；點選打開浮動卡片，雙擊以此為中心，改成左右分欄、`+N` 逐層展開；縮小到 50% 以下看領域鳥瞰；左欄按領域、類型、關係、層級篩選，帶數量；狀態寫進網址。主體頁的一跳鄰域用同樣的分欄。設計見 [docs/design/graph-canvas.md](docs/design/graph-canvas.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 V 節 |
 
 ## 一鍵安裝（不需要 clone）
@@ -55,7 +56,7 @@ GitHub 慢時把網址換成 `https://ghfast.top/https://github.com/ali-sx-org-f
 | `knowledge upgrade` | 升級到最新版本（資料與設定保留）；再次執行安裝命令效果相同 |
 | `knowledge run` | 前台運行，給 systemd 等進程管理器用 |
 
-設定寫在安裝目錄的 `config.env`（格式同 [.env.example](.env.example)，例如 `PORT`、`ADMIN_PASSWORD`、`KNOWLEDGE_GIT_URL`），修改後 `knowledge restart`。資料在安裝目錄的 `data/`，升級不會動它。
+設定寫在安裝目錄的 `config.env`（格式同 [.env.example](.env.example)，例如 `PORT`、`ADMIN_PASSWORD`、`KNOWLEDGE_GIT_URL`；要開對外問答時加 `PUBLIC_QA_PORT=8091`，見 [docs/api/qa-services.md](docs/api/qa-services.md)），修改後 `knowledge restart`。資料在安裝目錄的 `data/`，升級不會動它。
 
 **安裝選項**（Linux / macOS 用 `curl ... | bash -s -- --port 9090` 的形式傳入；Windows 用 `-Port 9090` 這種寫法）
 
@@ -120,6 +121,7 @@ knowledge/
   docs/_drafts/FILE-0001.csv       附件的待發布版本，或還沒發布過的附件
   docs/_files/FILE-0001.yaml       附件的說明、狀態、版本、所屬文檔、行列數
   docs/_tags.yaml                  標籤字典與合併記錄
+  qa-services/SVC-0001.yaml        對外問答服務：開放範圍規則、批准記錄、頁面文字、提示詞定制、限流（訪問碼和對話記錄只在本地）
 ```
 
 機密（Git 權杖、OpenRouter Key、管理員密碼雜湊、API 金鑰雜湊）只存在服務本地的 `DATA_DIR/settings.json`，SSH 部署金鑰的私鑰只存在 `DATA_DIR/ssh/`（0600），都不進入知識倉庫。
@@ -266,10 +268,11 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 文檔庫列表與審閱：排序、分組、審閱隊列、批量發布 | `web/assets/docs-list-core.js`（前後端共用）、`web/assets/docs.js`、`src/store/docs.js` 的 `list()` |
 | 主體管理：多值篩選與聯動計數、批量整理與撤銷、導入查重、批量關係、我的視圖；列表工作台、命令面板、快捷鍵 | `src/store/subject-query.js`、`src/services/batch-log.js`、`src/services/prefs.js`、`src/api/v1.js`、`web/assets/workspace.js`、`web/assets/subjects.js`、`web/assets/lists.js`、`web/assets/palette.js`、`web/assets/keys.js` |
 | 代碼知識：用例模板、路徑解析與體檢 U1–U12、代碼引用索引、用例卡、反查、發布時沉澱、追蹤教程、用例嵌套 | `src/services/usecase.js`、`src/api/usecases.js`、`src/store/doc-templates.js`（TPL-0008）、`src/store/docs.js`（`settle`）、`src/services/prompt.js`（`tracer`）、`web/assets/usecases.js` |
+| 對外問答：獨立端口的對外頁面、開放範圍與批准公開、對外體檢與清洗、提示詞拼裝與 T1 檢查、出口檢查、對話記錄與缺口、管理 API 與 `qa:*` 權限 | `src/store/qa-services.js`、`src/services/qa-scope.js`、`src/services/public-prompt.js`、`src/services/public-ask.js`、`src/services/qa-records.js`、`src/api/qa-services.js`、`src/api/public-qa.js`、`web/public-qa/`、`web/assets/public-qa.js` |
 
 ## API 概覽
 
-認證：`Authorization: Bearer <API 金鑰>`。角色：`consumer`（讀與問答）、`contributor`（另可提交知識）、`owner`（只能是人；確認晉升、裁決、判定失效、配置動力層）。管道金鑰提交的知識按管道校驗結果直接定級。不新增類型或角色：管理員可以在「智能體 + 貢獻者」金鑰上按種類疊加附加權限：`assertions:confirm`（斷言）、`relations:confirm`（關係）、`bindings:confirm`（客體綁定），讓智能體在用戶明確同意後把已審閱的 L1、L2 條目確認為 L0（只限有權限的種類、必須附 `reviewVersion`，L0 仍需證據，沒有時在確認請求中附來源；審計記為該金鑰和所用權限），用法、授予方法和錯誤碼見 [docs/api/assertion-confirm.md](docs/api/assertion-confirm.md)。主體續期用 `POST /api/v1/subjects/renew`：所選主體下的 L0 條目有效期從現在重新起算，可按種類、到期天數篩選，`dryRun` 先看計畫（授權金鑰只能續期它有確認權限的種類，必須逐條附審閱版本），見 [docs/api/subject-renew.md](docs/api/subject-renew.md)。動力層的註冊權限 `actions:register` 同樣疊加在「智能體 + 貢獻者」金鑰上：在用戶審閱並同意後註冊、修改 Action 和採用場景新版本（先 `dryRun` 取 `reviewVersion`，寫入時必須附上），見 [docs/api/action-register.md](docs/api/action-register.md)。回應格式 `{ data, commit?, warnings? }`，錯誤 `{ error: { code, message } }`。完整列表見後台「接入 › API 參考」或 `GET /api/v1/openapi.json`。
+認證：`Authorization: Bearer <API 金鑰>`。角色：`consumer`（讀與問答）、`contributor`（另可提交知識）、`owner`（只能是人；確認晉升、裁決、判定失效、配置動力層）。管道金鑰提交的知識按管道校驗結果直接定級。不新增類型或角色：管理員可以在「智能體 + 貢獻者」金鑰上按種類疊加附加權限：`assertions:confirm`（斷言）、`relations:confirm`（關係）、`bindings:confirm`（客體綁定），讓智能體在用戶明確同意後把已審閱的 L1、L2 條目確認為 L0（只限有權限的種類、必須附 `reviewVersion`，L0 仍需證據，沒有時在確認請求中附來源；審計記為該金鑰和所用權限），用法、授予方法和錯誤碼見 [docs/api/assertion-confirm.md](docs/api/assertion-confirm.md)。主體續期用 `POST /api/v1/subjects/renew`：所選主體下的 L0 條目有效期從現在重新起算，可按種類、到期天數篩選，`dryRun` 先看計畫（授權金鑰只能續期它有確認權限的種類，必須逐條附審閱版本），見 [docs/api/subject-renew.md](docs/api/subject-renew.md)。動力層的註冊權限 `actions:register` 同樣疊加在「智能體 + 貢獻者」金鑰上：在用戶審閱並同意後註冊、修改 Action 和採用場景新版本（先 `dryRun` 取 `reviewVersion`，寫入時必須附上），見 [docs/api/action-register.md](docs/api/action-register.md)。回應格式 `{ data, commit?, warnings? }`，錯誤 `{ error: { code, message } }`。對外問答的管理端點在 `/api/v1/qa-services`，權限 `qa:read`、`qa:manage`、`qa:confirm` 由管理員疊加在「智能體 + 貢獻者」或「人 + 負責人」金鑰上，見 [docs/api/qa-services.md](docs/api/qa-services.md)。完整列表見後台「接入 › API 參考」或 `GET /api/v1/openapi.json`。
 
 ```bash
 # 三方智能體拉取教程（公開）

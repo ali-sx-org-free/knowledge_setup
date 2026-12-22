@@ -1326,3 +1326,43 @@ button.ucr-line:hover{background:#fafcff}
   .ucr-full{margin-left:0}
   .ucr-pill{padding:5px 12px}
 }
+/* 對外問答（public-qa.js） */
+.qa-membership{margin-bottom:10px}
+.qa-head .panel-body{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between}
+.qa-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.qa-title strong{font-size:16px}
+.qa-link{flex:1;min-width:280px;max-width:560px}
+.qa-tabs{display:flex;gap:2px;border-top:1px solid var(--line);padding:0 8px;overflow:auto}
+.qa-tabs a{padding:9px 14px;font-size:13px;color:#4d5e75;border-bottom:2px solid transparent;white-space:nowrap}
+.qa-tabs a.on{color:var(--blue-strong);border-bottom-color:var(--blue-strong);font-weight:600}
+.qa-check{margin:6px 0;padding-left:18px;font-size:12px;line-height:1.7}.qa-check .err{color:var(--danger)}.qa-check .warn{color:var(--warn)}.qa-check .ok{color:var(--success)}
+.qa-lint{font-size:11px;line-height:1.5;max-width:300px}.qa-lint .err{color:var(--danger)}.qa-lint .warn{color:var(--warn)}.qa-lint .ok{color:var(--success)}
+.qa-days{display:flex;gap:4px;align-items:flex-end;height:130px}
+.qa-day{flex:1;position:relative;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
+.qa-day i,.qa-day b{position:absolute;bottom:18px;width:70%;border-radius:3px 3px 0 0}.qa-day i{background:#cfe2f7}.qa-day b{background:var(--blue)}
+.qa-day small{font-size:10px;color:var(--muted)}
+.qa-scope{display:grid;grid-template-columns:minmax(320px,420px) minmax(0,1fr);gap:12px;align-items:start}
+.qa-rules h3{font-size:12px;color:var(--muted);margin:14px 0 6px}.qa-rules h3:first-child{margin-top:0}.qa-rules .check{display:flex;gap:6px;font-size:12px;padding:3px 0}
+.qa-selbar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#f3f8ff;border-top:1px solid #dde9f8;border-bottom:1px solid #dde9f8;font-size:12px}.qa-selbar .grow{flex:1}
+.qa-peek{border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:12px;line-height:1.75;max-height:55vh;overflow:auto}
+.qa-peek h4{font-size:12px;margin:10px 0 2px}.qa-peek h4.off{color:#9aa8ba;font-weight:500}.qa-peek ul{padding-left:18px;margin:4px 0}
+.qa-off{border:1px dashed #d5dde8;border-radius:6px;padding:2px 8px;color:#8a97a8;font-size:11px;display:inline-block}
+.qa-del{background:#fdeaea;border-radius:3px;padding:0 3px;color:#9b2c2c;text-decoration:line-through}.qa-rw{background:#e9f3ff;border-radius:3px;padding:0 3px;color:#0b4f96}
+.qa-sec{font-size:12px;margin:10px 0 4px}
+.qa-answer{font-size:13px;line-height:1.75;margin:6px 0}.qa-answer p{margin:0 0 6px}.qa-answer ul,.qa-answer ol{padding-left:20px;margin:4px 0}
+.qa-compare td{vertical-align:top;white-space:normal;min-width:220px}
+.qa-mats{padding-left:0;list-style:none;font-size:12px;line-height:1.9;margin:4px 0}
+.qa-records{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,480px);gap:12px;align-items:start}
+.qa-rrow{cursor:pointer}.qa-rrow.sel td{background:#eef5ff}
+.qa-chat{background:#f5f7fa;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.7}
+.qa-q{display:flex;justify-content:flex-end;margin:6px 0}.qa-q span{background:#1f6feb;color:#fff;border-radius:12px 12px 3px 12px;padding:4px 10px;max-width:85%}.qa-q.cur span{box-shadow:0 0 0 2px #9cc6ff}
+.qa-a{background:#fff;border:1px solid var(--line);border-radius:3px 12px 12px 12px;padding:8px 10px}.qa-a p{margin:0 0 4px}
+.qa-phone{--qa-color:#1F6FEB;width:260px;max-width:100%;margin:0 auto;border:8px solid #24334a;border-radius:24px;overflow:hidden;background:#f5f7fa;font-size:12px}
+.qa-ph-top{background:var(--qa-color);color:#fff;font-weight:600;padding:12px}
+.qa-ph-body{padding:10px;min-height:200px;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start}
+.qa-ph-bubble{background:#fff;border:1px solid var(--line);border-radius:3px 12px 12px 12px;padding:8px 10px;width:100%;white-space:pre-wrap}
+.qa-ph-chip{border:1px solid var(--qa-color);color:var(--qa-color);border-radius:999px;padding:2px 9px;background:#fff}
+.qa-ph-input{margin:0 10px;border:1px solid #d6dde7;border-radius:18px;padding:7px 12px;color:#9aa8ba;background:#fff}
+.qa-ph-foot{padding:8px 10px;color:var(--muted);font-size:10px;text-align:center}
+.seg-links a{border-radius:4px;font-size:12px;padding:4px 10px;color:inherit}.seg-links a.active{background:#fff;color:var(--blue-strong);box-shadow:0 1px 3px #24334a12}
+@media(max-width:1100px){.qa-scope,.qa-records{grid-template-columns:1fr}}
+.qa-item .text-btn{font-size:12px;margin-top:2px}
