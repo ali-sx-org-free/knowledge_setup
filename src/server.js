@@ -21,6 +21,10 @@ import { Prefs } from './services/prefs.js';
 import { Auth, HttpError } from './api/auth.js';
 import { v1Router } from './api/v1.js';
 import { adminRouter } from './api/admin.js';
+import { publicQaRouter, publicQaApp } from './api/public-qa.js';
+import { QaScope } from './services/qa-scope.js';
+import { QaRecords } from './services/qa-records.js';
+import { PublicAsk } from './services/public-ask.js';
 import { localeMiddleware, setDefaultLocale, tr } from './i18n/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +67,13 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     ctx.batches = new BatchLog(path.join(dataDir, 'batches', slug));
     ctx.ask = new AskService({ store, actions: ctx.actions, llm: ctx.llm, logger, fetcher: ctx.fetcher, executions: ctx.executions, asks: ctx.asks, settings });
     ctx.docAi = new DocAi({ store, llm: ctx.llm, logger });
+    // 對外問答（docs/design/public-qa.md）：開放範圍、答案流程、對話記錄（DATA_DIR/qa-records/<倉庫>/，不進 Git）。
+    // 限流計數和會話跨倉庫切換保留
+    ctx.qaRecords = await new QaRecords({ dir: path.join(dataDir, 'qa-records', slug), logger }).init();
+    ctx.qaScope = new QaScope(store);
+    const prev = ctx.publicAsk;
+    ctx.publicAsk = new PublicAsk({ store, scope: ctx.qaScope, llm: ctx.llm, settings, records: ctx.qaRecords, logger });
+    if (prev) { ctx.publicAsk.limiter = prev.limiter; ctx.publicAsk.sessions = prev.sessions; }
     return store;
   };
 
@@ -72,6 +83,11 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
   };
 
   await ctx.reconfigure();
+
+  // 對外問答的入口：預設在獨立端口（PUBLIC_QA_PORT）；伺服器只能開一個端口時 PUBLIC_QA_MODE=path 退回到 /qa/{鏈接名}（不推薦）。
+  // 兩者都沒設時對外問答不啟動，後台服務頁會提示。
+  const qaMode = String(env.PUBLIC_QA_MODE || '').toLowerCase() === 'path' ? 'path' : env.PUBLIC_QA_PORT ? 'port' : null;
+  ctx.publicQa = { enabled: !!qaMode, mode: qaMode, port: qaMode === 'port' ? Number(env.PUBLIC_QA_PORT) : null, baseUrl: env.PUBLIC_QA_BASE_URL || '', defaultSlug: env.PUBLIC_QA_DEFAULT || '' };
 
   const app = express();
   app.disable('x-powered-by');
@@ -83,6 +99,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     res.setHeader('Referrer-Policy', 'same-origin');
     next();
   });
+  if (qaMode === 'path') app.use('/qa', publicQaRouter(ctx, { mount: '/qa' }));
   app.use(ctx.auth.middleware());
   app.use('/api/v1', v1Router(ctx));
   app.use('/admin/api', adminRouter(ctx));
@@ -114,6 +131,10 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     every(30000, () => ctx.store.flushLazy());
     every(Math.max(15, Number(settings.value('git.pullIntervalSec')) || 60) * 1000, async () => { if (ctx.store.repo.url) await ctx.store.sync(); });
     every(3600 * 1000, ctx.runExpirySweep);
+    // 對外問答的對話記錄：每天清理過期的（按每個服務的保留天數）
+    const qaCleanup = () => ctx.qaRecords.cleanup(Object.fromEntries([...ctx.store.qaServices.values()].map(s => [s.id, s.access?.retentionDays])));
+    every(24 * 3600 * 1000, qaCleanup);
+    qaCleanup().catch(err => logger.warn?.(`[knowledge] ${err.message}`));
     let lastValidation = Date.now();
     every(10 * 60 * 1000, async () => {
       const hours = Number(ctx.store.config.validationIntervalHours) || 0;
@@ -125,17 +146,28 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
   }
 
   let server;
+  let qaServer;
+  const qaApp = qaMode === 'port' ? publicQaApp(ctx) : null;
   return {
     app,
+    qaApp,
     ctx,
-    listen(port = Number(env.PORT) || 8080, host = env.HOST || '0.0.0.0') {
-      return new Promise(resolve => { server = app.listen(port, host, () => resolve(server)); });
+    /** 啟動後台端口；設了 PUBLIC_QA_PORT 時同時啟動對外端口（qaPort 可以覆蓋，測試用 0 取隨機端口）。 */
+    async listen(port = Number(env.PORT) || 8080, host = env.HOST || '0.0.0.0', { qaPort = ctx.publicQa.port } = {}) {
+      server = await new Promise(resolve => { const s = app.listen(port, host, () => resolve(s)); });
+      if (qaApp) {
+        qaServer = await new Promise(resolve => { const s = qaApp.listen(qaPort, env.PUBLIC_QA_HOST || host, () => resolve(s)); });
+        ctx.publicQa.port = qaServer.address().port;
+        ctx.publicQa.server = qaServer;
+      }
+      return server;
     },
     async close() {
       timers.forEach(clearInterval);
       await ctx.executions?.stop();
       await ctx.store.flushLazy().catch(() => {});
       await ctx.store.flushPush().catch(() => {});
+      if (qaServer) await new Promise(r => qaServer.close(r));
       if (server) await new Promise(r => server.close(r));
     }
   };
@@ -160,6 +192,9 @@ if (isMain()) {
   console.log(`[knowledge] ${tr('服務已啟動：{url}', { url: `http://localhost:${port}` })}`);
   console.log(`[knowledge] ${tr('知識倉庫：{remote} · 分支 {branch} · 認證 {auth} · 目錄 {dir}', { remote: g.remote || tr('本地倉庫（未配置遠端）'), branch: g.branch, auth: srv.ctx.store.repo.authMode(), dir: srv.ctx.store.repo.dir })}`);
   console.log(`[knowledge] ${tr('智能體教程：{url}', { url: `http://localhost:${port}/api/v1/prompt` })}`);
+  const pq = srv.ctx.publicQa;
+  if (pq.mode === 'port') console.log(`[knowledge] ${tr('對外問答：{url}', { url: `http://localhost:${pq.port}/<鏈接名>` })}`);
+  if (pq.mode === 'path') console.log(`[knowledge] ${tr('對外問答（與後台同一端口，不推薦）：{url}', { url: `http://localhost:${port}/qa/<鏈接名>` })}`);
   if (srv.ctx.settings.generatedAdminPassword) console.log(`[knowledge] ${tr('初始管理員密碼：{password}', { password: srv.ctx.settings.generatedAdminPassword })}`);
   const shutdown = async () => { await srv.close(); process.exit(0); };
   process.on('SIGINT', shutdown);

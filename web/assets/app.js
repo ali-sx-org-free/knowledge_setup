@@ -19,6 +19,7 @@ import { registerUsecasePages, subjectUsecasesPanel, codeReposPanel, parseCodeRe
 import { registerPowerPages } from './power.js';
 import { answerHtml, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
 import { openPalette, setupPalette } from './palette.js';
+import { registerPublicQaPages, canSeePublicQa, qaMembershipHtml, publicQaDashboardPanel } from './public-qa.js';
 
 await initI18n();
 
@@ -60,6 +61,7 @@ const NAV = {
     ] },
     { id: 'integration', name: t('接入'), en: 'INTEGRATION', icon: 'plug', pages: [
       { id: 'playground', name: t('問答測試'), desc: t('模擬智能體調用消費型 API：結構化知識 + 自然語言答案。') },
+      { id: 'public-qa', name: t('對外問答'), icon: 'eye', qa: true, desc: t('給外部非專業人員的獨立問答頁面：只用明確開放的內容回答，不帶內部鏈接和 ID。') },
       { id: 'prompt', name: t('智能體教程'), icon: 'list', desc: t('三方智能體拉取此教程即可學會如何生產與消費知識。') },
       { id: 'keys', name: t('API 金鑰'), adminOnly: true, icon: 'shield', desc: t('為三方智能體、人和管道發放金鑰；角色決定可用的 API。') },
       { id: 'apidoc', name: t('API 參考'), icon: 'list', desc: t('生產型與消費型 API 端點一覽（OpenAPI 3.1）。') }
@@ -91,7 +93,7 @@ let subjectsCache = null;
 const isOwner = () => me && (me.isAdmin || me.role === 'owner');
 
 function navFor() {
-  return { ...NAV, groups: NAV.groups.map(g => ({ ...g, hidden: g.adminOnly && !me?.isAdmin, pages: g.pages.filter(p => !p.adminOnly || me?.isAdmin) })) };
+  return { ...NAV, groups: NAV.groups.map(g => ({ ...g, hidden: g.adminOnly && !me?.isAdmin, pages: g.pages.filter(p => (!p.adminOnly || me?.isAdmin) && (!p.qa || canSeePublicQa(me))) })) };
 }
 
 function route() {
@@ -277,6 +279,7 @@ registerSubjectPages(PAGES, pageCtx);
 registerListPages(PAGES, pageCtx);
 registerUsecasePages(PAGES, { me: () => me, schema: () => schema });
 registerPowerPages(PAGES, { ...pageCtx, ROLE_TEXT, OPS });
+registerPublicQaPages(PAGES, { me: () => me, render: () => render(), setActions, content });
 
 PAGES.dashboard = async () => {
   const [o, fc] = await Promise.all([get('/admin/api/overview'), get('/api/v1/subjects/facets?view=all&pivot=domain').catch(() => null)]);
@@ -325,10 +328,12 @@ PAGES.dashboard = async () => {
         <dt>${t('自然語言')}</dt><dd>${o.llm.enabled ? `OpenRouter · ${esc(o.llm.model)}` : t('未配置（使用規則模板）')}</dd>
       </dl></div>`, me.isAdmin ? `<a class="text-btn" href="#repo">${t('設定')}</a>` : '')}
       ${docsDashboardPanel(h.documents)}
+      <div id="qa-dash"></div>
       ${panel(t('知識規模'), `<div class="panel-body"><dl class="kv">${[[t('規範主體'), h.totals.subjects], [t('nav|別名'), h.totals.aliases], [t('nav|斷言'), h.totals.assertions], [t('nav|客體'), h.totals.objects], [t('nav|關係'), h.totals.relations], [t('Action / 管道'), `${h.totals.actions} / ${h.totals.pipelines}`], [t('未裁決衝突'), h.totals.openConflicts], [t('未處理反饋'), h.totals.openFeedback]].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></div>`)}
       ${panel(t('最近提交'), `<div class="panel-body"><ul class="timeline">${o.log.map(l => `<li><strong>${esc(l.subject)}</strong><span class="cell-sub">${esc(td(l.author))} · ${ago(l.date)} · <span class="mono">${esc(l.hash)}</span></span></li>`).join('') || `<li>${t('尚無提交')}</li>`}</ul></div>`, `<a class="text-btn" href="#changes">${t('全部')}</a>`)}
     </div>
   </div>`;
+  publicQaDashboardPanel(me).then(html => { const el = $('#qa-dash'); if (el) el.outerHTML = html; }).catch(() => {});
   $('#run-expiry')?.addEventListener('click', async () => { const r = await post('/admin/api/maintenance/expiry'); toast(t('到期檢查完成：{n} 條降為 L1', { n: r.data.expired.length })); render(); });
 };
 
@@ -412,7 +417,7 @@ PAGES.subject = async ({ param }) => {
       <dt>${t('別名')}</dt><dd>${card.aliases.map(a => `${idLink(a.id, a.name)}${a.ambiguous ? ` <span class="badge amber">${t('多義')}</span>` : ''}`).join(' ') || '—'}${canWrite ? ` <button type="button" class="text-btn" id="add-alias-inline">+ ${t('別名')}</button>` : ''}</dd>
       <dt>${t('更新')}</dt><dd>${fmtTime(s.updatedAt)}</dd></dl>`;
     // 保留 main 的左欄佈局，同時保留工作台的區塊定位與行內編輯。
-    content().innerHTML = `${ctxBar.html}${pendingStrip}${tabs}<div class="two-col subject-overview"><div class="stack">
+    content().innerHTML = `${ctxBar.html}${pendingStrip}<div id="qa-membership"></div>${tabs}<div class="two-col subject-overview"><div class="stack">
         <div id="sec-bindings" class="sec-anchor">${panel(t('客體綁定（{n}）', { n: card.bindings.length }), table(['ID', t('客體'), t('狀態'), t('層級'), t('驗證'), t('操作')], bindingRows, t('尚無客體綁定：綜合層級為 L2')), `<span class="muted" style="font-size:11px">${t('綜合層級 = 有效綁定中的最高層級')}</span>`)}</div>
         <div id="sec-relations" class="sec-anchor">${panel(t('關係（{n}）', { n: relCount }), table(['ID', t('起點'), t('關係'), t('終點'), t('層級'), t('操作')], [...card.relations.outgoing.map(r => relRow(r, 'out')), ...card.relations.incoming.map(r => relRow(r, 'in'))], t('尚無關係')))}</div>
         <div id="sec-docs" class="sec-anchor">${subjectDocsPanel(s, docs)}</div>
@@ -425,6 +430,7 @@ PAGES.subject = async ({ param }) => {
         <div id="sec-graph" class="sec-anchor">${panel(t('一跳鄰域'), `<div id="mini-graph"></div>`)}</div>
         <div id="sec-history" class="sec-anchor">${panel(t('版本歷史'), historyHtml(history))}</div>
       </div></div>`;
+    if (me.isAdmin || me.role !== 'consumer') qaMembershipHtml(s.id).then(html => { const el = $('#qa-membership'); if (el) el.innerHTML = html; });
     const paging = { page: 1, size: 10, sizes: [10, 20, 50] };
     let assertionLevel = 'active';
     const filteredAssertions = () => card.assertions.filter(a => assertionLevel === 'all' || (assertionLevel === 'active' ? a.level !== 'E1' : a.level === assertionLevel)).sort(compareDdlCommentsFirst);
@@ -666,12 +672,17 @@ PAGES.feedback = async () => {
 };
 
 PAGES.gaps = async () => {
-  const all = await get('/api/v1/gaps');
-  const only = new URLSearchParams(location.hash.split('?')[1] || '').get('reason') === 'missing_fetch';
+  const hp = new URLSearchParams(location.hash.split('?')[1] || '');
+  // 來源：對外問答（外部的人問的）或內部（智能體、問答測試）；設計 public-qa.md §9.4
+  const source = ['對外', '內部'].includes(hp.get('source')) ? hp.get('source') : '';
+  const all = await get(`/api/v1/gaps${source ? `?source=${encodeURIComponent(source)}` : ''}`);
+  const only = hp.get('reason') === 'missing_fetch';
   const list = only ? all.filter(g => g.reason === '缺取值 Action') : all;
   const fetchGaps = all.filter(g => g.reason === '缺取值 Action' && g.status === 'open').length;
-  setActions(`<a class="button ${only ? 'primary' : ''}" href="${only ? '#gaps' : '#gaps?reason=missing_fetch'}">${esc(only ? t('看全部缺口') : t('只看缺取值 Action（{n}）', { n: fetchGaps }))}</a>`);
-  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('「未收錄就說未收錄」：智能體不會用行業通用知識補全，而是把問題記為知識缺口。按次數決定下一批要建設的內容。')}${only ? ` ${esc(t('「缺取值 Action」是問現在的數據、知識庫卻沒有能用的取值 Action：到場景目錄新建取值 Action，或把現有的校驗 Action 轉成取值。'))}` : ''}</p>${panel(only ? t('缺取值 Action（{n}）', { n: list.length }) : t('知識缺口（{n}）', { n: list.length }), table(['ID', t('問題'), '#' + t('次數'), t('相關主體'), t('最近'), t('狀態'), t('操作')], list.map(g => `<tr><td>${tag(g.id)}</td><td class="wrap">${esc(g.question)}<span class="cell-sub">${esc(td(g.reason) || '')}</span></td><td class="numeric">${g.count}</td><td>${(g.subjectIds || []).map(id => idLink(id)).join(' ') || '—'}</td><td>${ago(g.lastAt)}</td><td>${g.status === 'open' ? pill(t('待補充'), 'amber') : pill(t('已處理'), 'green')}</td><td>${g.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeGap" data-id="${esc(g.id)}">${t('標記已處理')}</button>` : ''}</td></tr>`), t('暫無知識缺口')))}`;
+  const srcLink = (v, label) => `<a href="#gaps${v ? `?source=${encodeURIComponent(v)}` : ''}" class="${source === v ? 'active' : ''}" role="tab" aria-selected="${source === v}">${esc(label)}</a>`;
+  setActions(`<nav class="segmented seg-links" aria-label="${esc(t('來源'))}">${srcLink('', t('全部來源'))}${srcLink('對外', t('對外問答'))}${srcLink('內部', t('內部'))}</nav><a class="button ${only ? 'primary' : ''}" href="${only ? '#gaps' : '#gaps?reason=missing_fetch'}">${esc(only ? t('看全部缺口') : t('只看缺取值 Action（{n}）', { n: fetchGaps }))}</a>`);
+  const gapSource = g => ((g.sources || []).includes('對外') ? ` ${pill(t('對外問答'), 'blue')}${(g.services || []).map(id => ` <a class="mono" href="#public-qa/${esc(id)}/records">${esc(id)}</a>`).join('')}` : '');
+  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('「未收錄就說未收錄」：智能體不會用行業通用知識補全，而是把問題記為知識缺口。按次數決定下一批要建設的內容。')}${only ? ` ${esc(t('「缺取值 Action」是問現在的數據、知識庫卻沒有能用的取值 Action：到場景目錄新建取值 Action，或把現有的校驗 Action 轉成取值。'))}` : ''}</p>${panel(only ? t('缺取值 Action（{n}）', { n: list.length }) : t('知識缺口（{n}）', { n: list.length }), table(['ID', t('問題'), '#' + t('次數'), t('相關主體'), t('最近'), t('狀態'), t('操作')], list.map(g => `<tr><td>${tag(g.id)}</td><td class="wrap">${esc(g.question)}<span class="cell-sub">${esc(td(g.reason) || '')}${gapSource(g)}</span></td><td class="numeric">${g.count}</td><td>${(g.subjectIds || []).map(id => idLink(id)).join(' ') || '—'}</td><td>${ago(g.lastAt)}</td><td>${g.status === 'open' ? pill(t('待補充'), 'amber') : pill(t('已處理'), 'green')}</td><td>${g.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeGap" data-id="${esc(g.id)}">${t('標記已處理')}</button>` : ''}</td></tr>`), t('暫無知識缺口')))}`;
 };
 
 // ------------------------------------------------------------------ RPA：預覽、試運行與執行記錄（Action、管道、場景目錄與審閱在 power.js）
@@ -864,17 +875,18 @@ PAGES.playground = async () => {
 
 PAGES.prompt = async () => {
   const asked = new URLSearchParams(location.hash.split('?')[1] || '').get('role');
-  const role = ['consumer', 'tracer'].includes(asked) ? asked : 'producer';
+  const role = ['consumer', 'tracer', 'qa'].includes(asked) ? asked : 'producer';
   const query = new URLSearchParams({ ...(role !== 'producer' ? { role } : {}), lang: locale() }).toString();
   const res = await fetch(`/api/v1/prompt?${query}`);
   const md = await res.text();
   const url = `${location.origin}/api/v1/prompt?${query}`;
-  setActions(`<div class="segmented" role="tablist"><button class="${role === 'producer' ? 'active' : ''}" id="r-prod">${t('生產教程')}</button><button class="${role === 'consumer' ? 'active' : ''}" id="r-cons">${t('消費教程')}</button><button class="${role === 'tracer' ? 'active' : ''}" id="r-trace" title="${esc(t('給有代碼的編碼智能體：按用例追蹤代碼、經 API 交草稿'))}">${t('代碼追蹤教程')}</button></div><button class="button" id="dl-md">${t('下載 Markdown')}</button>`);
+  setActions(`<div class="segmented" role="tablist"><button class="${role === 'producer' ? 'active' : ''}" id="r-prod">${t('生產教程')}</button><button class="${role === 'consumer' ? 'active' : ''}" id="r-cons">${t('消費教程')}</button><button class="${role === 'tracer' ? 'active' : ''}" id="r-trace" title="${esc(t('給有代碼的編碼智能體：按用例追蹤代碼、經 API 交草稿'))}">${t('代碼追蹤教程')}</button><button class="${role === 'qa' ? 'active' : ''}" id="r-qa" title="${esc(t('給管理對外問答的智能體：建服務、批准公開、試問、上線'))}">${t('對外問答教程')}</button></div><button class="button" id="dl-md">${t('下載 Markdown')}</button>`);
   content().innerHTML = `<div class="stack">${panel(t('拉取地址（無需金鑰）'), `<div class="panel-body stack-sm"><div class="copy-row"><code>${esc(url)}</code><button class="button" id="copy-url">${t('複製')}</button></div><div class="copy-row"><code>curl -s '${esc(url)}'</code><button class="button" id="copy-curl">${t('複製')}</button></div><p class="muted" style="font-size:12px">${t('把這個地址交給三方智能體：先讀教程，再用你在「API 金鑰」頁發放的金鑰調用 API。教程內容會隨知識庫規模、領域代碼和有效期參數即時生成。')} ${t('網址中的 lang 參數決定教程語言（zh-TW / zh-CN / en）。')}</p></div>`)}
     ${panel(t('教程內容'), `<div class="panel-body prose">${markdown(md)}</div>`)}</div>`;
   $('#r-prod').onclick = () => (location.hash = 'prompt');
   $('#r-cons').onclick = () => (location.hash = 'prompt?role=consumer');
   $('#r-trace').onclick = () => (location.hash = 'prompt?role=tracer');
+  $('#r-qa').onclick = () => (location.hash = 'prompt?role=qa');
   $('#copy-url').onclick = () => copy(url);
   $('#copy-curl').onclick = () => copy(`curl -s '${url}'`);
   $('#dl-md').onclick = () => download(`knowledge-${role}-prompt${locale() === 'zh-TW' ? '' : `.${locale()}`}.md`, md, 'text/markdown');
@@ -900,17 +912,24 @@ PAGES.keys = async () => {
   const hasRegister = k => (k.scopes || []).includes(REGISTER_SCOPE);
   const registerHelp = t('註冊權限 actions:register 同樣疊加在「智能體 + 貢獻者」金鑰上：持有的金鑰可以在用戶審閱並明確同意後經 API 在已登記的管道上註冊 Action（RPA Action 鎖定場景目前的發布版本並確認只讀）、修改 Action、採用場景的新發布版本（必須附 dryRun 或審閱計劃返回的審閱版本；啟用時向 RPA 核對版本和內容雜湊）。管道本身的新建、修改、測試和 Action 試運行仍由負責人執行；把 Action 掛到客體只需貢獻者。審計記為這把金鑰，標「授權註冊」。');
   const canGrant = k => k.kind === 'agent' && k.role === 'contributor';
+  // 對外問答權限（public-qa.md §10.1）：可以疊加在「智能體 + 貢獻者」或「人 + 負責人」金鑰上；人類負責人自帶 qa:read、qa:confirm
+  const QA_SCOPES = [['qa:read', t('看服務、記錄和統計，試問')], ['qa:manage', t('新建、修改、上線暫停服務，改訪問方式')], ['qa:confirm', t('批准公開待確認的內容')]];
+  const isQaScope = s => QA_SCOPES.some(([q]) => q === s);
+  const qaScopes = k => (k.scopes || []).filter(isQaScope);
+  const canGrantQa = k => canGrant(k) || (k.kind === 'human' && k.role === 'owner');
+  const qaHelp = t('對外問答權限可以疊加在「智能體 + 貢獻者」或「人 + 負責人」金鑰上：qa:read 看服務、對話記錄和統計，可以試問；qa:manage 新建、修改、上線、暫停服務，改開放規則和訪問方式；qa:confirm 批准公開待確認的內容（必須附審閱版本，受指定負責人和四眼限制；服務設了「只接受人確認」時智能體金鑰不能批准）。人類負責人自帶 qa:read 和 qa:confirm。審計記為這把金鑰。');
   const scopeChecks = (held = [], scopes = CONFIRM_SCOPES, legend = t('附加權限：允許確認為 L0')) => `<fieldset class="field-set" style="margin-top:12px"><legend>${esc(legend)}</legend>${scopes.map(([s, label]) => `<label class="check"><input type="checkbox" data-scope="${esc(s)}" ${held.includes(s) ? 'checked' : ''}> ${esc(t('{kind}（{scope}）', { kind: label, scope: s }))}</label>`).join('')}</fieldset>`;
   const checkedScopes = box => $$('input[data-scope]', box).filter(el => el.checked).map(el => el.dataset.scope);
-  const heldScopes = k => [...confirmScopes(k), ...(hasPublish(k) ? [PUBLISH_SCOPE] : []), ...(hasRegister(k) ? [REGISTER_SCOPE] : [])];
+  const heldScopes = k => [...confirmScopes(k), ...(hasPublish(k) ? [PUBLISH_SCOPE] : []), ...(hasRegister(k) ? [REGISTER_SCOPE] : []), ...qaScopes(k)];
   const scopeCell = k => (heldScopes(k).length ? `${heldScopes(k).map(s => pill(s, 'amber')).join(' ')}${k.scopesUpdatedAt ? `<span class="cell-sub">${esc(t('授予於 {time}', { time: fmtTime(k.scopesUpdatedAt) }))}</span>` : ''}` : '—');
-  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('角色：消費者只能讀取與問答；貢獻者可提交知識（最高 L1）；負責人（只能是人）可確認晉升、裁決衝突、判定失效。管道金鑰提交的知識按管道校驗結果直接定級。')} ${esc(confirmHelp)} ${esc(publishHelp)} ${esc(registerHelp)} ${esc(t('人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同，例如經 API 發布文檔（歷史標「經 API」）。'))}</p>${panel(t('API 金鑰（{n}）', { n: list.length }), table([t('名稱'), 'ID', t('類型'), t('角色'), t('附加權限'), t('前綴'), t('建立'), t('最近使用'), t('狀態'), t('操作')], list.map(k => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.id)}</td><td>${esc(kindName(k.kind))}</td><td>${esc(mapText(ROLE_TEXT, k.role))}</td><td>${scopeCell(k)}</td><td class="mono">${esc(k.prefix)}…</td><td>${fmtTime(k.createdAt)}</td><td>${ago(k.lastUsedAt)}</td><td>${k.disabled ? pill(t('已停用'), 'red') : pill(t('啟用'), 'green')}</td><td><div class="cell-actions">${!canGrant(k) && !confirmScopes(k).length ? '' : `<button class="text-btn scope-key" data-id="${esc(k.id)}">${t('確認權限')}</button>`}${!canGrant(k) && !hasPublish(k) ? '' : `<button class="text-btn publish-key" data-id="${esc(k.id)}">${t('發布權限')}</button>`}${!canGrant(k) && !hasRegister(k) ? '' : `<button class="text-btn register-key" data-id="${esc(k.id)}">${t('Action 權限')}</button>`}<button class="text-btn toggle-key" data-id="${esc(k.id)}" data-disabled="${k.disabled ? '0' : '1'}">${k.disabled ? t('啟用') : t('停用')}</button><button class="text-btn del-key" data-id="${esc(k.id)}" style="color:var(--danger)">${t('刪除')}</button></div></td></tr>`), t('尚未發放金鑰')))}`;
-  $('#add-key').onclick = () => { modal(t('發放 API 金鑰'), `${field(t('名稱'), input('name', '', `required placeholder="${esc(t('例如：庫存域冷啟動智能體'))}"`))}<div class="field-pair">${field(t('類型'), select('kind', [['agent', t('智能體')], ['human', t('人')], ['pipeline', t('管道（自動同步）')]], 'agent'))}${field(t('角色'), select('role', [['contributor', t('貢獻者：生產 + 消費')], ['consumer', t('消費者：只讀與問答')], ['owner', t('負責人（僅限人）')]], 'contributor'))}</div><div id="confirm-scope-row">${scopeChecks()}<p class="muted" style="font-size:12px;margin-top:4px">${esc(confirmHelp)}</p>${scopeChecks([], PUBLISH_SCOPES, t('附加權限：允許發布文檔'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(publishHelp)}</p>${scopeChecks([], REGISTER_SCOPES, t('附加權限：允許註冊和綁定 Action'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(registerHelp)}</p></div>`, {
+  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('角色：消費者只能讀取與問答；貢獻者可提交知識（最高 L1）；負責人（只能是人）可確認晉升、裁決衝突、判定失效。管道金鑰提交的知識按管道校驗結果直接定級。')} ${esc(confirmHelp)} ${esc(publishHelp)} ${esc(registerHelp)} ${esc(qaHelp)} ${esc(t('人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同，例如經 API 發布文檔（歷史標「經 API」）。'))}</p>${panel(t('API 金鑰（{n}）', { n: list.length }), table([t('名稱'), 'ID', t('類型'), t('角色'), t('附加權限'), t('前綴'), t('建立'), t('最近使用'), t('狀態'), t('操作')], list.map(k => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.id)}</td><td>${esc(kindName(k.kind))}</td><td>${esc(mapText(ROLE_TEXT, k.role))}</td><td>${scopeCell(k)}</td><td class="mono">${esc(k.prefix)}…</td><td>${fmtTime(k.createdAt)}</td><td>${ago(k.lastUsedAt)}</td><td>${k.disabled ? pill(t('已停用'), 'red') : pill(t('啟用'), 'green')}</td><td><div class="cell-actions">${!canGrant(k) && !confirmScopes(k).length ? '' : `<button class="text-btn scope-key" data-id="${esc(k.id)}">${t('確認權限')}</button>`}${!canGrant(k) && !hasPublish(k) ? '' : `<button class="text-btn publish-key" data-id="${esc(k.id)}">${t('發布權限')}</button>`}${!canGrant(k) && !hasRegister(k) ? '' : `<button class="text-btn register-key" data-id="${esc(k.id)}">${t('Action 權限')}</button>`}${!canGrantQa(k) && !qaScopes(k).length ? '' : `<button class="text-btn qa-key" data-id="${esc(k.id)}">${t('對外問答權限')}</button>`}<button class="text-btn toggle-key" data-id="${esc(k.id)}" data-disabled="${k.disabled ? '0' : '1'}">${k.disabled ? t('啟用') : t('停用')}</button><button class="text-btn del-key" data-id="${esc(k.id)}" style="color:var(--danger)">${t('刪除')}</button></div></td></tr>`), t('尚未發放金鑰')))}`;
+  $('#add-key').onclick = () => { modal(t('發放 API 金鑰'), `${field(t('名稱'), input('name', '', `required placeholder="${esc(t('例如：庫存域冷啟動智能體'))}"`))}<div class="field-pair">${field(t('類型'), select('kind', [['agent', t('智能體')], ['human', t('人')], ['pipeline', t('管道（自動同步）')]], 'agent'))}${field(t('角色'), select('role', [['contributor', t('貢獻者：生產 + 消費')], ['consumer', t('消費者：只讀與問答')], ['owner', t('負責人（僅限人）')]], 'contributor'))}</div><div id="confirm-scope-row">${scopeChecks()}<p class="muted" style="font-size:12px;margin-top:4px">${esc(confirmHelp)}</p>${scopeChecks([], PUBLISH_SCOPES, t('附加權限：允許發布文檔'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(publishHelp)}</p>${scopeChecks([], REGISTER_SCOPES, t('附加權限：允許註冊和綁定 Action'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(registerHelp)}</p></div><div id="qa-scope-row">${scopeChecks([], QA_SCOPES, t('附加權限：對外問答'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(qaHelp)}</p></div>`, {
     label: t('發放'),
     run: async () => {
       const box = $('#dialog-content');
       const form = formData(box);
-      const r = await post('/admin/api/keys', { ...form, scopes: canGrant(form) ? checkedScopes(box) : [] });
+      const chosen = checkedScopes(box);
+      const r = await post('/admin/api/keys', { ...form, scopes: canGrant(form) ? chosen : canGrantQa(form) ? chosen.filter(isQaScope) : [] });
       modal(t('金鑰已發放'), `<p class="notice warn">${t('金鑰只顯示這一次，請立即保存。')}</p><div class="copy-row" style="margin-top:10px"><code id="new-secret">${esc(r.data.secret)}</code><button class="button" id="copy-secret">${t('複製')}</button></div><p class="muted" style="font-size:12px;margin-top:10px">${t('使用方式：{usage}；教程地址：{url}', { usage: `<code>Authorization: Bearer ${esc(r.data.prefix)}…</code>`, url: `<code>${esc(location.origin)}/api/v1/prompt</code>` })}</p>`);
       $('#copy-secret').onclick = () => copy(r.data.secret);
       PAGES.keys();
@@ -919,7 +938,7 @@ PAGES.keys = async () => {
   });
     // 附加權限只疊加在「智能體 + 貢獻者」上：其他組合不顯示勾選框
     const box = $('#dialog-content');
-    const sync = () => { $('#confirm-scope-row', box).hidden = !canGrant(formData(box)); };
+    const sync = () => { const f = formData(box); $('#confirm-scope-row', box).hidden = !canGrant(f); $('#qa-scope-row', box).hidden = !canGrantQa(f); };
     $$('select', box).forEach(el => el.addEventListener('change', sync));
     sync();
   };
@@ -963,6 +982,21 @@ PAGES.keys = async () => {
         const grant = checkedScopes($('#dialog-content')).includes(REGISTER_SCOPE);
         if (!canGrant(k) && grant && !hasRegister(k)) throw new Error(t('這把金鑰不是「智能體 + 貢獻者」，附加權限不生效，只能收回。'));
         await patch(`/admin/api/keys/${k.id}`, { scopes: [...(k.scopes || []).filter(s => s !== REGISTER_SCOPE), ...(grant ? [REGISTER_SCOPE] : [])] });
+        render();
+      }
+    });
+  }));
+  // 授予、收回對外問答權限：只改 qa:*，其他附加權限保留，立即生效
+  $$('.qa-key').forEach(b => (b.onclick = () => {
+    const k = list.find(x => x.id === b.dataset.id);
+    const held = qaScopes(k);
+    const intro = t('「{name}」（{id}）在對外問答上可以做什麼？取消勾選即收回，之後相應操作會返回 403。', { name: k.name, id: k.id });
+    modal(t('對外問答權限'), `<p>${esc(intro)}</p>${canGrantQa(k) ? '' : `<p class="notice warn" style="margin-top:10px">${esc(t('這把金鑰不是「智能體 + 貢獻者」或「人 + 負責人」，對外問答權限不生效，只能收回。'))}</p>`}${scopeChecks(held, QA_SCOPES, t('附加權限：對外問答'))}<p class="notice warn" style="margin-top:10px">${esc(qaHelp)}</p>`, {
+      label: t('保存'),
+      run: async () => {
+        const chosen = checkedScopes($('#dialog-content'));
+        if (!canGrantQa(k) && chosen.some(s => !held.includes(s))) throw new Error(t('這把金鑰不是「智能體 + 貢獻者」或「人 + 負責人」，對外問答權限不生效，只能收回。'));
+        await patch(`/admin/api/keys/${k.id}`, { scopes: [...(k.scopes || []).filter(s => !isQaScope(s)), ...chosen] });
         render();
       }
     });

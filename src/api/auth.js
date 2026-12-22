@@ -1,7 +1,7 @@
 // 身份與權限：API 金鑰（三方智能體 / 人 / 管道）與後台會話。
 import crypto from 'node:crypto';
 import { tr } from '../i18n/index.js';
-import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, confirmScopesOf, canDelegateRegister } from '../store/model.js';
+import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, QA_SCOPES, QA_OWNER_BUILTIN, confirmScopesOf, canDelegateRegister } from '../store/model.js';
 
 export const ROLE_ORDER = { consumer: 0, contributor: 1, owner: 2 };
 const SESSION_TTL_MS = 12 * 3600 * 1000;
@@ -20,8 +20,35 @@ export const ADMIN_PRINCIPAL = Object.freeze({ id: 'admin', name: '管理員', k
 
 function principalFromKey(k) {
   // scopes：管理員單獨授予的附加權限（見 model.js 的 API_KEY_SCOPES），只疊加在「智能體 + 貢獻者」金鑰上。
-  const scopes = k.kind === 'agent' && k.role === 'contributor' ? (Array.isArray(k.scopes) ? k.scopes : []).filter(x => API_KEY_SCOPES.includes(x)) : [];
+  // 對外問答的權限（qa:*）另外可以疊加在「人 + 負責人」金鑰上；人類負責人自帶 qa:read、qa:confirm（docs/design/public-qa.md §10.1）。
+  const held = Array.isArray(k.scopes) ? k.scopes : [];
+  let scopes = [];
+  if (k.kind === 'agent' && k.role === 'contributor') scopes = held.filter(x => API_KEY_SCOPES.includes(x));
+  else if (k.kind === 'human' && k.role === 'owner') scopes = [...new Set([...QA_OWNER_BUILTIN, ...held.filter(x => QA_SCOPES.includes(x))])];
   return { id: k.id, name: k.name, kind: k.kind, role: k.kind === 'pipeline' ? 'contributor' : k.role, isAdmin: false, scopes };
+}
+
+/**
+ * 對外問答的權限（qa:read / qa:manage / qa:confirm）。管理員全部都有；後台登入的人類負責人（會話）自帶 qa:read、qa:confirm；
+ * API 金鑰按 principalFromKey 算出的 scopes。
+ */
+export function qaScopesOf(p) {
+  if (!p) return [];
+  if (p.isAdmin) return [...QA_SCOPES];
+  const held = new Set((p.scopes || []).filter(x => QA_SCOPES.includes(x)));
+  if (p.kind === 'human' && p.role === 'owner') for (const s of QA_OWNER_BUILTIN) held.add(s);
+  return QA_SCOPES.filter(s => held.has(s));
+}
+
+/** 對外問答管理 API 的入口：持任一所列權限即可（撤下：qa:manage 或 qa:confirm）。 */
+export function requireQa(...scopes) {
+  return (req, res, next) => {
+    const p = req.principal;
+    if (!p) return next(new HttpError(401, tr('需要身份驗證：請帶 Authorization: Bearer <API 金鑰>'), 'unauthorized'));
+    const held = qaScopesOf(p);
+    if (scopes.some(s => held.includes(s))) return next();
+    next(new HttpError(403, tr('此操作需要對外問答權限 {scopes}（由管理員在「API 金鑰」頁授予）', { scopes: scopes.join(' / ') }), 'forbidden'));
+  };
 }
 
 function parseCookies(header) {

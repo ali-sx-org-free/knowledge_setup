@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { tr, LOCALES } from './i18n/index.js';
-import { API_KEY_SCOPES } from './store/model.js';
+import { API_KEY_SCOPES, QA_SCOPES } from './store/model.js';
 
 const ENV_MAP = {
   'git.url': 'KNOWLEDGE_GIT_URL',
@@ -190,13 +190,20 @@ export class Settings {
   }
 
   // ---- API 金鑰 ----
-  /** 附加權限（scopes）的校驗：只認 API_KEY_SCOPES 中的值；只能疊加在「智能體 + 貢獻者」金鑰上（不新增類型或角色）。 */
+  /**
+   * 附加權限（scopes）的校驗：只認 API_KEY_SCOPES 中的值；只能疊加在「智能體 + 貢獻者」金鑰上（不新增類型或角色）。
+   * 例外：對外問答的權限（qa:*）也可以疊加在「人 + 負責人」金鑰上（docs/design/public-qa.md §10.1）。
+   */
   normalizeScopes(scopes, kind, role) {
     if (scopes == null) return [];
     if (!Array.isArray(scopes) || scopes.some(x => typeof x !== 'string')) throw Object.assign(new Error(tr('scopes 必須為字串陣列')), { status: 400, code: 'invalid_input' });
     const out = [...new Set(scopes.map(x => x.trim()).filter(Boolean))];
     const unknown = out.filter(x => !API_KEY_SCOPES.includes(x));
     if (unknown.length) throw Object.assign(new Error(tr('未知的金鑰權限 {scopes}；可用：{values}', { scopes: unknown.join(', '), values: API_KEY_SCOPES.join(', ') })), { status: 400, code: 'invalid_scope' });
+    if (kind === 'human' && role === 'owner') {
+      if (out.some(x => !QA_SCOPES.includes(x))) throw Object.assign(new Error(tr('附加權限只能疊加在「智能體 + 貢獻者」金鑰上；人類負責人的金鑰只能另外授予對外問答的權限（{scopes}）', { scopes: QA_SCOPES.join(', ') })), { status: 400, code: 'invalid_scope' });
+      return out;
+    }
     if (out.length && !(kind === 'agent' && role === 'contributor')) throw Object.assign(new Error(tr('附加權限只能疊加在「智能體 + 貢獻者」金鑰上')), { status: 400, code: 'invalid_scope' });
     return out;
   }
@@ -256,6 +263,40 @@ export class Settings {
     }
     this.save();
     return this.publicKey(k);
+  }
+
+  // ---- 對外問答（docs/design/public-qa.md §4、§11）：訪問碼只存雜湊；IP 雜湊和訪問 Cookie 用的伺服器密鑰 ----
+  /** 伺服器密鑰：第一次用時生成，存在 settings.json，不進知識倉庫。 */
+  qaSecret() {
+    if (!this.data.qaSecret) {
+      this.data.qaSecret = crypto.randomBytes(32).toString('base64url');
+      this.save();
+    }
+    return this.data.qaSecret;
+  }
+
+  qaAccessOf(serviceId) {
+    return (this.data.qaAccess || {})[serviceId] || null;
+  }
+
+  /** 設定或清除一個服務的訪問碼；code 為 null 時清除。返回 { updatedAt }。 */
+  setQaAccessCode(serviceId, code) {
+    this.data.qaAccess ||= {};
+    if (code == null) delete this.data.qaAccess[serviceId];
+    else {
+      const { hash, salt } = hashPassword(code);
+      this.data.qaAccess[serviceId] = { hash, salt, updatedAt: new Date().toISOString() };
+    }
+    this.save();
+    return this.data.qaAccess[serviceId] || null;
+  }
+
+  /** 生成的訪問碼都是大寫：輸入小寫時再按大寫試一次（自訂的訪問碼仍區分大小寫）。 */
+  checkQaAccessCode(serviceId, code) {
+    const a = this.qaAccessOf(serviceId);
+    if (!a) return false;
+    const c = String(code ?? '').trim();
+    return verifyPassword(c, a.hash, a.salt) || (c !== c.toUpperCase() && verifyPassword(c.toUpperCase(), a.hash, a.salt));
   }
 
   deleteApiKey(id) {

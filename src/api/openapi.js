@@ -9,6 +9,10 @@ const CONFIRM_SCOPES = ['assertions:confirm', 'relations:confirm', 'bindings:con
 const PUBLISH_SCOPES = ['docs:publish'];
 // 註冊 Action（讀場景、預覽、審閱計劃、註冊、修改、採用新版本）：負責人；疊加了 actions:register 的智能體金鑰代為註冊（必須附 reviewVersion）
 const REGISTER_SCOPES = ['actions:register'];
+// 對外問答：讀與試問、管理、批准公開分開授予；人類負責人自帶 qa:read、qa:confirm
+const QA_READ = ['qa:read'];
+const QA_MANAGE = ['qa:manage'];
+const QA_CONFIRM = ['qa:confirm'];
 const REGISTER_CONFLICT = tk('Action 或場景在審閱後已變更（stale_action、revision_not_published、content_hash_mismatch、archived、not_published）');
 
 const ENDPOINTS = [
@@ -142,8 +146,35 @@ const ENDPOINTS = [
   E('post', '/usecases/preview', tk('路徑解析（不寫入）：正文 → 解析好的步驟、概況、規則與約束、已知未知'), 'contributor', { tag: tk('代碼知識'), body: { id: 'string', body: 'string' } }),
   E('get', '/code/lookup', tk('代碼反查：locator 精確、repo + path 前綴或 q 關鍵詞；返回經過它的用例和步驟、經子用例間接經過它的用例（indirect，帶經過的鏈）、步驟執行的規則（帶層級）、綁定它的主體、以它為證據的知識'), 'consumer', { tag: tk('代碼知識'), query: ['locator', 'repo', 'path', 'q', 'drafts', 'limit'] }),
   E('get', '/code/repos', tk('登記的代碼倉庫與被引用的次數；unregistered 是引用了但沒有登記的倉庫'), 'consumer', { tag: tk('代碼知識') }),
-  E('get', '/code/object', tk('代碼引用對應的已升格客體（代碼符號、定時任務、頁面）；沒有時返回 null'), 'consumer', { tag: tk('代碼知識'), query: ['locator'] })
+  E('get', '/code/object', tk('代碼引用對應的已升格客體（代碼符號、定時任務、頁面）；沒有時返回 null'), 'consumer', { tag: tk('代碼知識'), query: ['locator'] }),
+  // 對外問答（docs/design/public-qa.md §10）：管理員全部可用；人類負責人自帶 qa:read、qa:confirm；其他金鑰按附加權限
+  E('get', '/qa-services', tk('對外問答服務列表：狀態、鏈接、今天和近 7 天的提問、回答率、有用率、範圍計數'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
+  E('post', '/qa-services', tk('新建對外問答服務（草稿）：name、slug 必填；預設開放貼了「公開問答」標籤的文檔和主體，新內容確認後才用；訪問方式預設訪問碼'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: tk('鏈接名已被使用（duplicate_slug）'), body: { name: 'string', slug: 'string', audience: 'string', page: '{title,welcome,suggestions,contact,disclaimer,color,languages,defaultLanguage}', scope: 'object', answer: '{length,citations,followUps,recordGaps}', prompt: 'object', access: 'object' } }),
+  E('get', '/qa-services/me', tk('調用者在對外問答上的權限、對外端口是否啟用、是否配置了模型'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
+  E('get', '/qa-services/membership', tk('哪些服務用到這些文檔或主體（ids=DOC-…,S-…）：狀態和不對外的章節'), 'contributor', { tag: tk('對外問答'), query: ['ids'] }),
+  E('get', '/qa-services/{id}', tk('服務設定（含 etag、對外鏈接、訪問碼是否已設定；不含訪問碼本身）'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
+  E('patch', '/qa-services/{id}', tk('修改設定：只傳要改的欄位，必須附 etag（400 etag_required；409 stale_service 帶 current）；上線過的服務改 slug 要 confirmSlug；提示詞有 T1 錯誤返回 422 prompt_lint；關掉 confirmNew、humanConfirmOnly 只限管理員'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: tk('設定在讀取後已變更（stale_service），或上線過的服務改鏈接名需要確認（slug_change_needs_confirm）'), body: { etag: 'string', confirmSlug: 'boolean', name: 'string', slug: 'string', audience: 'string', page: 'object', scope: 'object', answer: 'object', prompt: 'object', access: '{perIpPerMinute,perIpPerDay,dailyCap,indexable,retentionDays}' } }),
+  E('post', '/qa-services/{id}/status', tk('上線、暫停、恢復：status=上線|暫停|草稿；上線前檢查不通過返回 422 launch_check_failed 帶 problems；dryRun 只返回檢查結果'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: false, body: { status: '上線|暫停|草稿', dryRun: 'boolean' } }),
+  E('put', '/qa-services/{id}/access', tk('訪問方式與限流：mode=public|code；code 自訂訪問碼，regenerate=true 生成新的（新訪問碼只在這次回應裡返回一次）'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: false, body: { mode: 'public|code', code: 'string', regenerate: 'boolean', perIpPerMinute: 'integer', perIpPerDay: 'integer', dailyCap: 'integer', indexable: 'boolean', retentionDays: 'integer' } }),
+  E('delete', '/qa-services/{id}', tk('刪除從未上線的服務（上線過的只能暫停，409 ever_live）'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: tk('上線過的服務不能刪除（ever_live）') }),
+  E('get', '/qa-services/{id}/scope', tk('開放範圍：每一項的狀態（使用中、待確認、暫停使用、不會用到）、對外體檢、確認記錄、reviewVersion；state、kind 篩選，since 只返回之後有變化的'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false, query: ['state', 'kind', 'since'] }),
+  E('get', '/qa-services/{id}/scope/{itemId}', tk('對外看到的樣子：清洗後的全文、哪些章節和斷言不對外及原因、改寫和刪去了什麼、reviewVersion'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
+  E('post', '/qa-services/{id}/scope/confirm', tk('批准公開待確認的內容：每項附讀到的 reviewVersion；受指定負責人限制，智能體金鑰另受四眼和「只接受人確認」限制；一批全部成功或全部不寫入；dryRun 逐項返回能否確認'), 'owner', { tag: tk('對外問答'), scopes: QA_CONFIRM, conflict: tk('內容在審閱後已變更（stale_item）、已在使用中（already_confirmed）或有對外體檢錯誤（lint_error）'), body: { items: '[{id,reviewVersion}]', note: 'string', dryRun: 'boolean' } }),
+  E('post', '/qa-services/{id}/scope/revoke', tk('撤下：立即停止使用，回到待確認（qa:manage 或 qa:confirm 都可以）'), 'owner', { tag: tk('對外問答'), scopes: [...QA_MANAGE, ...QA_CONFIRM], conflict: false, body: { ids: 'string[]', note: 'string' } }),
+  E('get', '/qa-services/{id}/prompt', tk('提示詞：預設、定制、最終發給模型的全文（固定規則在最後）、版本和體檢'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
+  E('post', '/qa-services/{id}/prompt/preview', tk('用草稿定制預覽最終提示詞和體檢（不保存）'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false, body: { prompt: '{role,style,terms,extra,unanswerable,realtime,pending,model,testQuestions}' } }),
+  E('post', '/qa-services/{id}/trial', tk('試問：和對外頁面同一條流程，另返回內部資訊；不計入統計、不記缺口；prompt 用草稿定制，compare=true 時現行和草稿各答一次'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false, body: { question: 'string', questions: 'string[]', lang: 'zh-TW|zh-CN|en', session: 'string', choice: 'string', prompt: 'object', compare: 'boolean' } }),
+  E('get', '/qa-services/{id}/stats', tk('統計：按天的提問、回答、答不了、被攔截、問實時數據、超限、反饋、模型用量；答不了最多的問題；用得最多的內容'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false, query: ['days'] }),
+  E('get', '/qa-services/{id}/records', tk('對話記錄（個人資料已遮罩，不存 IP）：按結果、反饋、日期、問題、會話篩選，offset、limit 分頁'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false, query: ['result', 'feedback', 'q', 'from', 'to', 'session', 'offset', 'limit'] }),
+  E('get', '/qa-services/{id}/records/{recordId}', tk('一條對話記錄：用到的內容、出口檢查、提示詞版本、反饋，以及同一會話的每一輪'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
+  E('post', '/qa-services/{id}/records/{recordId}/gap', tk('把這條記錄的問題記為知識缺口（來源「對外」）'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: false }),
+  E('get', '/qa-services/{id}/launch-check', tk('上線前檢查：必須項（problems）和建議項（hints）'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false })
 ];
+
+/** 對外問答的端點一覽（智能體教程 role=qa 用）：說明按請求語言。 */
+export function qaEndpoints() {
+  return ENDPOINTS.filter(e => e.path.startsWith('/qa-services')).map(e => ({ method: e.method.toUpperCase(), path: e.path, summary: tr(e.summary), scopes: e.scopes || [], role: e.role }));
+}
 
 function schemaFor(spec) {
   const props = {};

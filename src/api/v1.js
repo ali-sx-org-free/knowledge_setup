@@ -16,6 +16,7 @@ import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
 import { docRoutes } from './docs.js';
 import { fileRoutes } from './files.js';
 import { usecaseRoutes, resolveCode } from './usecases.js';
+import { qaServiceRoutes } from './qa-services.js';
 import {
   planSubjectBatch, applySubjectBatch, planSubjectUndo, subjectsCsv, confirmableItems, confirmItemsMessage,
   planSubjectImport, applySubjectImport, planRelationBatch, renewInput, renewPlan, applyRenew, renewMessage
@@ -91,13 +92,13 @@ export function v1Router(ctx) {
 
   // ------------------------------------------------------------ 公開：教程、Schema、OpenAPI
   r.get('/prompt', (req, res) => {
-    const role = ['consumer', 'tracer'].includes(req.query.role) ? req.query.role : 'producer';
+    const role = ['consumer', 'tracer', 'qa'].includes(req.query.role) ? req.query.role : 'producer';
     const markdown = buildPrompt({ store: S(), baseUrl: baseUrlOf(ctx, req), role });
     if (req.query.format === 'json') return ok(res, { role, format: 'markdown', prompt: markdown, version: '0.1' });
     res.type('text/markdown; charset=utf-8').send(markdown);
   });
   r.get('/prompt/:role', (req, res) => {
-    if (!['producer', 'consumer', 'tracer'].includes(req.params.role)) throw new HttpError(404, tr('{field} 必須為 {values}', { field: 'role', values: 'producer / consumer / tracer' }), 'not_found');
+    if (!['producer', 'consumer', 'tracer', 'qa'].includes(req.params.role)) throw new HttpError(404, tr('{field} 必須為 {values}', { field: 'role', values: 'producer / consumer / tracer / qa' }), 'not_found');
     const markdown = buildPrompt({ store: S(), baseUrl: baseUrlOf(ctx, req), role: req.params.role });
     if (req.query.format === 'json') return ok(res, { role: req.params.role, format: 'markdown', prompt: markdown, version: '0.1' });
     res.type('text/markdown; charset=utf-8').send(markdown);
@@ -142,7 +143,7 @@ export function v1Router(ctx) {
     if (body.dryRun) return ok(res, { updated: preview.updated, skipped: preview.skipped, message: preview.message });
     const out = await S().tx(req.principal, x => x.message, t => {
       const plan = planSubjectBatch(S(), body, req.principal, opts);
-      return { ...applySubjectBatch(S(), t, plan), message: plan.message };
+      return { ...applySubjectBatch(S(), t, plan, req.principal), message: plan.message };
     });
     if (out.commit && out.result.updated.length) {
       ctx.batches.save({ commit: out.commit, message: out.result.message, at: new Date().toISOString(), by: sourceOf(req.principal), items: out.result.updated });
@@ -157,7 +158,7 @@ export function v1Router(ctx) {
     planSubjectUndo(S(), record, req.principal);
     const out = await S().tx(req.principal, x => x.message, t => {
       const plan = planSubjectUndo(S(), record, req.principal);
-      return { ...applySubjectBatch(S(), t, plan), message: plan.message };
+      return { ...applySubjectBatch(S(), t, plan, req.principal), message: plan.message };
     });
     if (out.commit) ctx.batches.save({ ...record, undoneBy: { commit: out.commit, at: new Date().toISOString(), by: sourceOf(req.principal) } });
     txOut(res, out);
@@ -444,7 +445,7 @@ export function v1Router(ctx) {
     const out = await S().tx(req.principal, `[反饋] 關閉 ${req.params.id}`, t => S().closeFeedback(t, req.params.id, req.body || {}, req.principal));
     txOut(res, out);
   });
-  r.get('/gaps', contributor, (req, res) => ok(res, [...S().gaps.values()].filter(g => !req.query.status || g.status === req.query.status).sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))));
+  r.get('/gaps', contributor, (req, res) => ok(res, [...S().gaps.values()].filter(g => (!req.query.status || g.status === req.query.status) && (!req.query.source || (req.query.source === '內部' ? !(g.sources || []).length || (g.occurrences || []).some(o => !o.source) : (g.sources || []).includes(req.query.source))) && (!req.query.serviceId || (g.services || []).includes(req.query.serviceId))).sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))));
   r.post('/gaps/:id/close', owner, async (req, res) => {
     const out = await S().tx(req.principal, `[缺口] 關閉 ${req.params.id}`, t => S().closeGap(t, req.params.id, req.body || {}));
     txOut(res, out);
@@ -793,6 +794,8 @@ export function v1Router(ctx) {
   docRoutes(r, ctx, { consumer, contributor, owner, baseUrlOf });
   fileRoutes(r, ctx, { consumer, contributor });
   usecaseRoutes(r, ctx, { consumer, contributor });
+  // 對外問答的管理 API（docs/design/public-qa.md §10）
+  qaServiceRoutes(r, ctx);
 
   r.use((req, res, next) => next(new HttpError(404, tr('未知端點 {endpoint}', { endpoint: `${req.method} ${req.baseUrl}${req.path}` }), 'not_found')));
   return r;

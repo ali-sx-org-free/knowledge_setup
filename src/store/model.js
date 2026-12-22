@@ -104,7 +104,8 @@ export const ID_PREFIX = {
   gap: 'G',
   doc: 'DOC',
   template: 'TPL',
-  file: 'FILE'
+  file: 'FILE',
+  qaService: 'SVC'
 };
 
 // API 金鑰的附加權限（scopes）：角色之外、由管理員逐把金鑰授予的單項能力。值是 API 的值，不翻譯。
@@ -121,10 +122,21 @@ export const SCOPE_CONFIRM_RELATIONS = 'relations:confirm';
 export const SCOPE_CONFIRM_BINDINGS = 'bindings:confirm';
 export const SCOPE_PUBLISH_DOCS = 'docs:publish';
 export const SCOPE_REGISTER_ACTIONS = 'actions:register';
+// 對外問答的管理權限（見 docs/design/public-qa.md §10.1）：可以疊加在「智能體 + 貢獻者」金鑰上，也可以疊加在「人 + 負責人」金鑰上
+// （對外問答的管理在後台只有管理員能做，負責人也不能，所以 qa:manage 也要單獨授予）。人類負責人自帶 qa:read、qa:confirm。
+//   qa:read     讀服務設定、開放範圍、對外看到的樣子、統計、對話記錄；試問
+//   qa:manage   新建、修改、上線、暫停服務；改訪問方式；撤下內容；把對話記錄記為缺口
+//   qa:confirm  批准公開：把待確認的內容改為使用中（授權確認，必須附審閱版本）
+export const SCOPE_QA_READ = 'qa:read';
+export const SCOPE_QA_MANAGE = 'qa:manage';
+export const SCOPE_QA_CONFIRM = 'qa:confirm';
+export const QA_SCOPES = [SCOPE_QA_READ, SCOPE_QA_MANAGE, SCOPE_QA_CONFIRM];
+/** 人類負責人金鑰自帶的對外問答權限（和後台一致：負責人能看、能試問、能確認）。 */
+export const QA_OWNER_BUILTIN = [SCOPE_QA_READ, SCOPE_QA_CONFIRM];
 /** 條目種類 → 確認它需要的權限。 */
 export const CONFIRM_SCOPES = { assertion: SCOPE_CONFIRM_ASSERTIONS, relation: SCOPE_CONFIRM_RELATIONS, binding: SCOPE_CONFIRM_BINDINGS };
 export const CONFIRM_SCOPE_LIST = Object.values(CONFIRM_SCOPES);
-export const API_KEY_SCOPES = [...CONFIRM_SCOPE_LIST, SCOPE_PUBLISH_DOCS, SCOPE_REGISTER_ACTIONS];
+export const API_KEY_SCOPES = [...CONFIRM_SCOPE_LIST, SCOPE_PUBLISH_DOCS, SCOPE_REGISTER_ACTIONS, ...QA_SCOPES];
 export const hasScope = (principal, scope) => Array.isArray(principal?.scopes) && principal.scopes.includes(scope);
 /** 金鑰持有的確認權限（按 API_KEY_SCOPES 的順序）。 */
 export const confirmScopesOf = principal => CONFIRM_SCOPE_LIST.filter(s => hasScope(principal, s));
@@ -148,6 +160,7 @@ export function kindOfId(id) {
   if (id.startsWith('DOC-')) return 'doc';
   if (id.startsWith('TPL-')) return 'template';
   if (id.startsWith('FILE-')) return 'file';
+  if (id.startsWith('SVC-')) return 'qaService';
   const p = id.split('-')[0];
   return { S: 'subject', O: 'object', B: 'binding', A: 'assertion', R: 'relation', P: 'pipeline', C: 'conflict', F: 'feedback', G: 'gap' }[p] || null;
 }

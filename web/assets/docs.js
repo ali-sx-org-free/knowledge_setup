@@ -3,6 +3,7 @@
 // 介面文字經 t()；狀態等枚舉值經 tv()；文檔內容按原文顯示，不翻譯。
 import { $, $$, esc, icon, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del, level, pill, vpill, idLink, fmtTime, ago, panel, table, formData, field, input, select, textarea, LEVEL_TEXT, ApiError } from './core.js';
 import { t, tk, tv, td, locale } from './i18n.js';
+import { qaMembershipHtml } from './public-qa.js';
 import { renderMarkdown, parseSections } from './markdown.js';
 import { savedViews, saveViews } from './workspace.js';
 import { setPageKeys, kbd } from './keys.js';
@@ -1301,6 +1302,7 @@ async function publishDialog(d, { confirmGitEdit = false, onDone = null } = {}) 
   const fourEyes = d.templateInfo?.requireOtherApprover && !confirmGitEdit ? `<p class="notice ${editors.has(me()?.id) ? 'warn' : ''}">${esc(editors.has(me()?.id) ? t('模板「{name}」要求四眼審閱：這一版有你參與編寫，需要另一位負責人發布。', { name: d.templateInfo.label || d.templateInfo.name }) : t('模板「{name}」要求四眼審閱：發布人不能是這一版的作者。', { name: d.templateInfo.label || d.templateInfo.name }))}</p>` : '';
   const bindHtml = impact.bindable.length ? `<h3 class="dialog-h">${t('關聯了、但還沒有以本文檔為依據的主體')}</h3>${impact.bindable.map(s => `<label class="check"><input type="checkbox" name="bind" value="${esc(s.id)}"> ${esc(t('為「{name} {id}」建立綁定（L1，之後由負責人確認或校驗到 L0）', { name: s.name, id: s.id }))}</label>`).join('')}` : '';
   modal(t('審閱並發布 {id} v{v}', { id: d.id, v: next }), `<div id="pub-root">
+    <div id="pub-qa"></div>
     ${fourEyes}
     <div class="lint-line">${errors.length ? pill(t('體檢未通過'), 'red') : pill(t('體檢通過'), 'green')} <span class="muted">${esc(t('{e} 個錯誤 · {w} 個提醒', { e: errors.length, w: problems.length - errors.length }))}</span></div>
     ${problems.length ? `<ul class="lint-list compact">${problems.slice(0, 8).map(p => problemLi(p)).join('')}</ul>` : ''}
@@ -1331,6 +1333,8 @@ async function publishDialog(d, { confirmGitEdit = false, onDone = null } = {}) 
     }
   });
   const c = $('#pub-root');
+  // 這份文檔在對外問答裡：已批准的發布後直接用新版本，但重新體檢，有錯誤自動暫停使用（設計 public-qa.md §5）
+  qaMembershipHtml(d.id).then(html => { const el = $('#pub-qa'); if (el && html) el.innerHTML = `${html}<p class="muted" style="font-size:12px;margin:4px 0 8px">${esc(t('已批准公開的，發布後直接用新版本，但會重新做對外體檢：出現數字客體、知識 ID、內部網址或屏蔽詞時自動暫停使用，修好再發布後恢復。'))}</p>`; });
   const update = () => {
     const major = $('[name=major]:checked', c)?.value === '1';
     const picked = $$('[name=affect]:checked', c).map(x => x.value);
@@ -1615,7 +1619,7 @@ async function pageDoc({ param }) {
   // 已經在「父子聯審」裡的聯審文檔，「相關文檔」不重複列
   const reviewIds = new Set((d.ucReviewLinks || []).map(x => x.id));
   const relatedShown = d.relatedInfo.filter(x => !reviewIds.has(x.id));
-  content().innerHTML = `<div id="doc-root">${queueBar}<div class="doc-notes">${notes.join('')}</div><div class="doc-page">
+  content().innerHTML = `<div id="doc-root">${queueBar}<div class="doc-notes">${notes.join('')}<div id="qa-membership"></div></div><div class="doc-page">
     <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
       ${usecase ? trustPanel(d) + hierarchyPanel(d) + pathSubjectsPanel(d) : ''}
@@ -1627,6 +1631,7 @@ async function pageDoc({ param }) {
     </aside></div></div>`;
 
   if (extractable) bindSelectionExtract(d);
+  if (canWrite()) qaMembershipHtml(d.id).then(html => { const el = $('#qa-membership'); if (el) el.innerHTML = html; });
   bindFileCards($('#doc-prose'));
   // 父子用例聯審（docs/design/usecase-review.md）：能看草稿的人打開草稿或從未發布的聯審文檔時預設草稿模式
   mountUcReviews($('#doc-prose'), { docId: d.id, canDrafts: canWrite(), draft: canWrite() && !historical && (draftMode || !d.version), scene: p.get('scene') });

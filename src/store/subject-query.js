@@ -2,7 +2,7 @@
 //   查詢：多值篩選（逗號分隔，! 開頭為排除）、狀態標記、內置視圖、聯動計數、矩陣、排序與分頁。
 //   批量：先算計畫（將修改 / 跳過與原因），再在事務中套用；撤銷按記錄寫反向提交。
 //   派生索引（別名、狀態標記、搜索文字）按 store.gen 快取：每次寫入（t.touch）或重新載入後重算一次。
-import { RuleError, hasEvidence } from './validity.js';
+import { RuleError, hasEvidence, sourceOf } from './validity.js';
 import { SUBJECT_TYPES } from './model.js';
 import { tr, tk } from '../i18n/index.js';
 
@@ -496,14 +496,18 @@ export function planSubjectBatch(store, input, principal, opts = {}) {
 }
 
 /** 在事務中套用計畫（只套用 updated）。 */
-export function applySubjectBatch(store, t, plan) {
+export function applySubjectBatch(store, t, plan, principal = null) {
   const at = nowIso();
   const tags = new Set();
   for (const u of plan.updated) {
     const s = store.getSubject(u.id);
     for (const [field, { to }] of Object.entries(u.changes)) {
       s[field] = Array.isArray(to) ? [...to] : to;
-      if (field === 'tags') to.forEach(x => tags.add(x));
+      if (field === 'tags') {
+        to.forEach(x => tags.add(x));
+        // 誰最後改了標籤（對外問答確認時的四眼判斷）
+        if (principal) { s.tagsBy = sourceOf(principal); s.tagsAt = at; }
+      }
     }
     s.updatedAt = at;
     t.touch('subject', s.id);

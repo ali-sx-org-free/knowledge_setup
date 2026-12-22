@@ -4,6 +4,7 @@ import { SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, LEVE
 import { csvLimitBytes, CSV_MAX_ROWS, CSV_MAX_COLUMNS } from '../store/files.js';
 import { localizeTemplate } from '../store/doc-templates.js';
 import { tr, currentLocale } from '../i18n/index.js';
+import { qaEndpoints } from '../api/openapi.js';
 
 function table(headers, rows) {
   return [`| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`, ...rows.map(r => `| ${r.join(' | ')} |`)].join('\n');
@@ -421,10 +422,55 @@ ${table([tr('規則'), tr('要求')], [
 
 ${codeRead}`;
 
+  if (role === 'qa') return qaTutorial(api);
   const body = role === 'consumer' ? [header, concepts, consumerApi, `## ${tr('3. 文檔')}\n\n${docsRead}`, `## ${tr('4. 代碼知識')}\n\n${codeRead}`]
     : role === 'tracer' ? [header, concepts, producerRules, codeChapter(3)]
       : [header, concepts, producerRules, producerApi, consumerApi, docsChapter, codeChapter(6)];
   return body.join('\n');
+}
+
+/** 對外問答管理教程（docs/design/public-qa.md §10）：教智能體經 API 管理對外問答服務。 */
+function qaTutorial(api) {
+  const eps = qaEndpoints();
+  return [`# ${tr('供應鏈技術知識庫：對外問答管理教程')}`,
+    `- ${tr('API 根地址：{url}', { url: `\`${api}\`` })}
+- ${tr('機器可讀定義：{links}', { links: `\`GET ${api}/openapi.json\`` })}`,
+    `## ${tr('1. 對外問答是什麼')}
+
+- ${tr('對外問答是給外部非專業人員用的獨立頁面（獨立端口，或掛在 /qa 下）：只用明確開放的內容回答，答案不帶鏈接、知識 ID 和內部系統名稱，也不調用取值 Action。')}
+- ${tr('一個服務 = 一個鏈接（slug）+ 開放範圍 + 頁面與回答設定 + 提示詞 + 訪問方式。設定存在知識倉庫的 qa-services/，每次修改是一次提交，提交訊息記下是哪把金鑰改的。')}
+- ${tr('權限：qa:read 看服務、記錄、統計，可以試問；qa:manage 新建、修改、上線、暫停、改訪問方式、撤下、記缺口；qa:confirm 批准公開。由管理員在後台「API 金鑰」頁授予；人類負責人自帶 qa:read 和 qa:confirm。')}`,
+    `## ${tr('2. 開放範圍和批准公開')}
+
+${table([tr('狀態'), tr('含義')], [
+  ['使用中', tr('已批准，會用於回答')],
+  ['待確認', tr('新進範圍、被撤下，或服務要求確認後才用：還不會用')],
+  ['暫停使用', tr('有對外體檢錯誤（P1 數字客體、P2 知識 ID、內部網址、屏蔽詞）：修好前不用')],
+  ['不會用到', tr('貼了標籤但被規則排除（整類排除的模板、別名、單獨排除等）')]
+])}
+
+1. ${tr('範圍按規則算出：標籤（預設「公開問答」）、文件夾、單獨加入和排除、整類排除的模板、排除的章節、開放的斷言種類、是否用 L1、屏蔽詞。改規則用 PATCH，必須附讀到的 etag。')}
+2. ${tr('批准前先讀「對外看到的樣子」：`GET {api}/qa-services/{id}/scope/{itemId}`，把清洗後的內容、不對外的部分和體檢結果給用戶看。', { api })}
+3. ${tr('用戶明確同意後才批准：`POST {api}/qa-services/{id}/scope/confirm`，每項附讀到的 reviewVersion；先用 dryRun 看每項能不能批准。一批要麼全部成功，要麼都不寫入。', { api })}
+4. ${tr('限制：不能批准自己帶進範圍的內容（四眼）；有指定負責人的只限負責人；服務設了「只接受人確認」時智能體金鑰不能批准；有體檢錯誤的修好才能批准；審閱後內容變了返回 409 stale_item，要重新讀、重新給用戶看。')}
+5. ${tr('撤下立即生效：`POST {api}/qa-services/{id}/scope/revoke`。撤下只會讓公開的內容變少，qa:manage 和 qa:confirm 都可以做。', { api })}`,
+    `## ${tr('3. 常用流程')}
+
+1. ${tr('新建：`POST {api}/qa-services`（name、slug 必填），新服務是草稿。', { api })}
+2. ${tr('看範圍：`GET {api}/qa-services/{id}/scope`，處理待確認和體檢錯誤。', { api })}
+3. ${tr('試問：`POST {api}/qa-services/{id}/trial`，看答案和內部資訊（用了哪些材料、出口檢查）。試問不計入統計。', { api })}
+4. ${tr('訪問碼：`PUT {api}/qa-services/{id}/access`，新訪問碼只在這次回應裡出現一次，直接交給用戶，不要寫進日誌或知識庫。', { api })}
+5. ${tr('上線：`POST {api}/qa-services/{id}/status` 帶 `{"status":"上線","dryRun":true}` 先看上線前檢查，再去掉 dryRun。', { api })}
+6. ${tr('之後定期看 `GET {api}/qa-services/{id}/stats` 和 `/records`：答不了的問題可以記為知識缺口，答錯的轉為使用反饋（`POST {api}/feedback`）。', { api })}`,
+    `## ${tr('4. 端點一覽')}
+
+${table([tr('方法'), tr('路徑'), tr('權限'), tr('說明')], eps.map(e => [e.method, `\`${e.path}\``, e.scopes.length ? e.scopes.join(' / ') : e.role, e.summary.replace(/\|/g, '\\|')]))}`,
+    `## ${tr('5. 注意')}
+
+- ${tr('不要替用戶批准公開：對外的內容任何人都看得到，必須讓用戶看過「對外看到的樣子」並明確同意。')}
+- ${tr('修改設定時只傳要改的欄位並附 etag；返回 409 stale_service 時重新讀取，確認別人的修改後再改。')}
+- ${tr('對話記錄已遮罩手機號、郵箱、身份證號，也不存 IP；仍然不要把記錄內容傳到別處。')}
+`].join('\n\n');
 }
 
 const BATCH_OPS = ['subject.create', 'subject.update', 'object.create', 'object.update', 'binding.create', 'assertion.create', 'assertion.update', 'relation.create', 'evidence.add', 'conflict.create', 'feedback.create', 'doc.create', 'doc.link'];
