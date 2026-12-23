@@ -446,22 +446,25 @@ ${table([tr('狀態'), tr('含義')], [
   ['使用中', tr('已批准，會用於回答')],
   ['待確認', tr('新進範圍、被撤下，或服務要求確認後才用：還不會用')],
   ['暫停使用', tr('有對外體檢錯誤（P1 數字客體、P2 知識 ID、內部網址、屏蔽詞）：修好前不用')],
-  ['不會用到', tr('貼了標籤但被規則排除（整類排除的模板、別名、單獨排除等）')]
+  ['不會用到', tr('在清單裡但用不上：被設為不公開、還沒發布，或沒有能公開的內容；reason 寫明原因')]
 ])}
 
 1. ${tr('範圍按規則算出：標籤（預設「公開問答」）、文件夾、單獨加入和排除、整類排除的模板、排除的章節、開放的斷言種類、是否用 L1、屏蔽詞。改規則用 PATCH，必須附讀到的 etag。')}
 2. ${tr('批准前先讀「對外看到的樣子」：`GET {api}/qa-services/{id}/scope/{itemId}`，把清洗後的內容、不對外的部分和體檢結果給用戶看。', { api })}
-3. ${tr('用戶明確同意後才批准：`POST {api}/qa-services/{id}/scope/confirm`，每項附讀到的 reviewVersion；先用 dryRun 看每項能不能批准。一批要麼全部成功，要麼都不寫入。', { api })}
-4. ${tr('限制：不能批准自己帶進範圍的內容（四眼）；有指定負責人的只限負責人；服務設了「只接受人確認」時智能體金鑰不能批准；有體檢錯誤的修好才能批准；審閱後內容變了返回 409 stale_item，要重新讀、重新給用戶看。')}
-5. ${tr('撤下立即生效：`POST {api}/qa-services/{id}/scope/revoke`。撤下只會讓公開的內容變少，qa:manage 和 qa:confirm 都可以做。', { api })}`,
+3. ${tr('不知道有什麼可以公開時，用 `GET {api}/qa-services/{id}/candidates` 列出現有的文檔和主體，讓用戶挑，再加進 scope 的 include。', { api })}
+4. ${tr('用戶明確同意後才批准：`POST {api}/qa-services/{id}/scope/confirm`，每項附讀到的 reviewVersion；先用 dryRun 看每項能不能批准。一批要麼全部成功，要麼都不寫入。', { api })}
+5. ${tr('限制：不能批准自己帶進範圍的內容（四眼）；有指定負責人的只限負責人；服務設了「只接受人確認」時智能體金鑰不能批准；有體檢錯誤的修好才能批准；審閱後內容變了返回 409 stale_item，要重新讀、重新給用戶看。')}
+6. ${tr('撤下立即生效：`POST {api}/qa-services/{id}/scope/revoke`。撤下只會讓公開的內容變少，qa:manage 和 qa:confirm 都可以做。', { api })}`,
     `## ${tr('3. 常用流程')}
 
 1. ${tr('新建：`POST {api}/qa-services`（name、slug 必填），新服務是草稿。', { api })}
 2. ${tr('看範圍：`GET {api}/qa-services/{id}/scope`，處理待確認和體檢錯誤。', { api })}
-3. ${tr('試問：`POST {api}/qa-services/{id}/trial`，看答案和內部資訊（用了哪些材料、出口檢查）。試問不計入統計。', { api })}
-4. ${tr('訪問碼：`PUT {api}/qa-services/{id}/access`，新訪問碼只在這次回應裡出現一次，直接交給用戶，不要寫進日誌或知識庫。', { api })}
-5. ${tr('上線：`POST {api}/qa-services/{id}/status` 帶 `{"status":"上線","dryRun":true}` 先看上線前檢查，再去掉 dryRun。', { api })}
-6. ${tr('之後定期看 `GET {api}/qa-services/{id}/stats` 和 `/records`：答不了的問題可以記為知識缺口，答錯的轉為使用反饋（`POST {api}/feedback`）。', { api })}`,
+3. ${tr('頁面文字按語言分開：page 頂層是預設語言，其他語言放在 page.translations。繁簡會自動轉換，英文要單獨填；標題或聯繫方式缺了，外部就選不到這種語言（看 languageStatus）。可以用 `POST {api}/qa-services/{id}/translate` 生成草稿，給用戶看過再保存。', { api })}
+4. ${tr('確認模型真的能用：`GET {api}/qa-services/{id}/engine` 的 state 是 failing 或 off 時，答案由規則直接摘錄，不是模型寫的；把 last.error 告訴用戶。', { api })}
+5. ${tr('試問：`POST {api}/qa-services/{id}/trial`，每種提供的語言都問幾句，看答案和 internal.composer（這個答案是怎麼來的）。試問不計入統計。', { api })}
+6. ${tr('訪問碼：`PUT {api}/qa-services/{id}/access`，新訪問碼只在這次回應裡出現一次，直接交給用戶，不要寫進日誌或知識庫。', { api })}
+7. ${tr('上線：`POST {api}/qa-services/{id}/status` 帶 `{"status":"上線","dryRun":true}` 先看上線前檢查，再去掉 dryRun。', { api })}
+8. ${tr('之後定期看 `GET {api}/qa-services/{id}/stats` 和 `/records`：答不了的問題可以記為知識缺口，答錯的轉為使用反饋（`POST {api}/feedback`）。', { api })}`,
     `## ${tr('4. 端點一覽')}
 
 ${table([tr('方法'), tr('路徑'), tr('權限'), tr('說明')], eps.map(e => [e.method, `\`${e.path}\``, e.scopes.length ? e.scopes.join(' / ') : e.role, e.summary.replace(/\|/g, '\\|')]))}`,

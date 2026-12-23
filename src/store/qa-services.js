@@ -14,6 +14,11 @@ export const QA_RESULTS = ['已回答', '答不了', '被攔截', '問實時數�
 export const DEFAULT_EXCLUDE_TEMPLATES = ['TPL-0002', 'TPL-0007', 'TPL-0008'];
 export const DEFAULT_EXCLUDE_SECTIONS = { 'TPL-0004': ['數據來源'], 'TPL-0002': ['數據與接口'] };
 export const DEFAULT_TAG = '公開問答';
+// 對外頁面上看得到的文字：每種語言各一份（預設語言在 page 頂層，其他語言在 page.translations）；三句固定回覆的預設語言在 prompt
+export const PAGE_TEXT_FIELDS = ['title', 'welcome', 'suggestions', 'contact', 'disclaimer'];
+export const REPLY_FIELDS = ['unanswerable', 'realtime', 'pending'];
+// v0.15 建的服務把這句繁體免責聲明存進了設定：等同於沒填，按語言用內置的說法
+export const LEGACY_DISCLAIMER = '回答由 AI 根據公開資料整理，僅供參考。';
 const RESERVED_SLUGS = new Set(['_qa', 'api', 'admin', 'assets', 'qa', 'static', 'health', 'favicon.ico', 'robots.txt']);
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -39,7 +44,7 @@ export function defaultService() {
     status: '草稿',
     everLive: false,
     audience: '',
-    page: { title: '', welcome: '', suggestions: [], contact: '', disclaimer: '回答由 AI 根據公開資料整理，僅供參考。', color: '#1F6FEB', languages: [...QA_LANGS], defaultLanguage: 'zh-TW' },
+    page: { title: '', welcome: '', suggestions: [], contact: '', disclaimer: '', color: '#1F6FEB', languages: [...QA_LANGS], defaultLanguage: 'zh-TW', translations: {} },
     scope: {
       docs: { tags: [DEFAULT_TAG], folders: [], include: [], exclude: [], excludeTemplates: [...DEFAULT_EXCLUDE_TEMPLATES], excludeSections: structuredClone(DEFAULT_EXCLUDE_SECTIONS), sections: {} },
       subjects: { tags: [DEFAULT_TAG], include: [], exclude: [], assertionTypes: ['定義', '規則', '約束'], allowL1: false },
@@ -74,7 +79,10 @@ export function normalizeService(doc) {
     }
     return target;
   };
-  return fill(doc, defaultService(), STRUCT);
+  const svc = fill(doc, defaultService(), STRUCT);
+  // 早期版本把內置聲明寫進了每個服務；當成沒填，才會按語言用各自的內置說法
+  if (svc.page.disclaimer === LEGACY_DISCLAIMER) svc.page.disclaimer = '';
+  return svc;
 }
 
 // ------------------------------------------------------------------ 校驗
@@ -149,6 +157,10 @@ export function mergeService(base, input, store) {
     if (!i.page || typeof i.page !== 'object') throw bad(tr('{field} 必須為物件', { field: 'page' }));
     const p = i.page;
     const set = (k, v) => { if (v !== undefined) out.page[k] = v; };
+    if (p.defaultLanguage !== undefined) {
+      if (!QA_LANGS.includes(p.defaultLanguage)) throw bad(tr('{field} 只能是 {values}，至少一種', { field: 'page.defaultLanguage', values: QA_LANGS.join(' / ') }));
+      switchDefaultLanguage(out, p.defaultLanguage);
+    }
     set('title', text(p.title, 'page.title', 40));
     set('welcome', text(p.welcome, 'page.welcome', 300));
     set('suggestions', list(p.suggestions, 'page.suggestions', { max: 6, itemMax: 100 }));
@@ -163,11 +175,8 @@ export function mergeService(base, input, store) {
       if (!langs.length || langs.some(l => !QA_LANGS.includes(l))) throw bad(tr('{field} 只能是 {values}，至少一種', { field: 'page.languages', values: QA_LANGS.join(' / ') }));
       out.page.languages = QA_LANGS.filter(l => langs.includes(l));
     }
-    if (p.defaultLanguage !== undefined) {
-      if (!QA_LANGS.includes(p.defaultLanguage)) throw bad(tr('{field} 只能是 {values}，至少一種', { field: 'page.defaultLanguage', values: QA_LANGS.join(' / ') }));
-      out.page.defaultLanguage = p.defaultLanguage;
-    }
-    if (!out.page.languages.includes(out.page.defaultLanguage)) out.page.defaultLanguage = out.page.languages[0];
+    if (!out.page.languages.includes(out.page.defaultLanguage)) switchDefaultLanguage(out, out.page.languages[0]);
+    if (p.translations !== undefined) out.page.translations = mergeTranslations(out.page.translations, p.translations);
   }
   if (i.scope !== undefined) {
     if (!i.scope || typeof i.scope !== 'object') throw bad(tr('{field} 必須為物件', { field: 'scope' }));
@@ -219,6 +228,46 @@ export function mergeService(base, input, store) {
     Object.assign(out.access, accessLimits(a));
   }
   return out;
+}
+
+/** 其他語言的頁面文字：按語言、按欄位合併；欄位傳空字串或 null 表示清掉（改用轉換或內置的說法）。 */
+function mergeTranslations(base, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw bad(tr('{field} 必須為物件', { field: 'page.translations' }));
+  const LIMIT = { title: 40, welcome: 300, contact: 200, disclaimer: 200, unanswerable: 1000, realtime: 1000, pending: 200 };
+  const out = structuredClone(base || {});
+  for (const [lang, texts] of Object.entries(input)) {
+    if (!QA_LANGS.includes(lang)) throw bad(tr('{field} 只能是 {values}，至少一種', { field: 'page.translations', values: QA_LANGS.join(' / ') }));
+    if (texts === null) { delete out[lang]; continue; }
+    if (typeof texts !== 'object' || Array.isArray(texts)) throw bad(tr('{field} 必須為物件', { field: `page.translations.${lang}` }));
+    const cur = { ...(out[lang] || {}) };
+    for (const [k, v] of Object.entries(texts)) {
+      const field = `page.translations.${lang}.${k}`;
+      if (k === 'suggestions') cur[k] = list(v ?? [], field, { max: 6, itemMax: 100 });
+      else if (LIMIT[k]) cur[k] = text(v, field, LIMIT[k]);
+      else throw bad(tr('{field} 不是可以翻譯的欄位', { field }), 'invalid_input');
+      if (isEmpty(cur[k]) || cur[k] === '') delete cur[k];
+    }
+    if (Object.keys(cur).length) out[lang] = cur; else delete out[lang];
+  }
+  return out;
+}
+
+/** 換預設語言：原來頂層的文字搬到原語言名下，新預設語言已填的文字搬到頂層。 */
+function switchDefaultLanguage(svc, lang) {
+  const p = svc.page;
+  const from = p.defaultLanguage;
+  if (from === lang) return;
+  const tr1 = { ...(p.translations || {}) };
+  const next = tr1[lang] || {};
+  const old = {};
+  for (const k of PAGE_TEXT_FIELDS) if (!isEmpty(p[k]) && p[k] !== '' && !(k === 'disclaimer' && p[k] === LEGACY_DISCLAIMER)) old[k] = p[k];
+  for (const k of REPLY_FIELDS) if (svc.prompt?.[k]) old[k] = svc.prompt[k];
+  delete tr1[lang];
+  if (Object.keys(old).length) tr1[from] = old;
+  for (const k of PAGE_TEXT_FIELDS) p[k] = next[k] ?? (k === 'suggestions' ? [] : '');
+  for (const k of REPLY_FIELDS) svc.prompt[k] = next[k] || null;
+  p.translations = tr1;
+  p.defaultLanguage = lang;
 }
 
 /** 限流與記錄保留（PATCH 和 PUT /access 共用）。 */
@@ -317,7 +366,6 @@ export function createService(store, t, input, principal) {
     svc.access.mode = input.access.mode;
   }
   svc.id = store.nextId(ID_PREFIX.qaService);
-  if (!svc.page.title) svc.page.title = svc.name;
   trackIncluded(svc, null, principal);
   svc.createdAt = nowIso();
   svc.createdBy = sourceOf(principal);

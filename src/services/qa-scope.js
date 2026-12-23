@@ -4,14 +4,16 @@
 // 結果按知識庫的寫入計數（store.gen）和服務設定的版本快取：任何寫入都會讓下次讀取重算。
 import { createHash } from 'node:crypto';
 import { parseSections, REF_RE } from '../../web/assets/markdown.js';
-import { headingAliases } from '../store/doc-templates.js';
+import { headingAliases, localizeTemplate } from '../store/doc-templates.js';
 import { serviceEtag } from '../store/qa-services.js';
 import { sourceOf, RuleError } from '../store/validity.js';
 import { tr, tk } from '../i18n/index.js';
+import { fold } from './qa-lang.js';
 
 // 體檢結果按鍵和參數存（範圍計算有快取，跨請求共用），輸出時才按請求語言翻譯
 const lm = (key, params = {}) => ({ msgKey: key, msgParams: params });
-const lintOut = l => { const { msgKey, msgParams, ...rest } = l; return msgKey ? { ...rest, message: tr(msgKey, msgParams) } : l; };
+const tplName = (tpl, fallback) => (tpl ? localizeTemplate(tpl).label : fallback);
+const lintOut = l => { const { msgKey, msgParams, tpl, ...rest } = l; return msgKey ? { ...rest, message: tr(msgKey, tpl ? { ...msgParams, template: tplName(tpl) } : msgParams) } : l; };
 
 export const OPEN_RELATIONS = ['是一種', '組成', '後續', '計算自'];
 // 知識 ID：主體 S-INV-0012、客體 O-0001、斷言 A-0001、關係 R-0001、文檔 DOC-0001 等
@@ -60,14 +62,16 @@ export function objectTerms(store) {
 /** 文字裡出現的客體定位或名稱。 */
 export function objectHits(store, text) {
   const l = lower(text);
+  const f = fold(text);
   const out = [];
-  for (const [term, o] of objectTerms(store)) if (l.includes(term)) out.push({ term, objectId: o.id });
+  for (const [term, o] of objectTerms(store)) if (l.includes(term) || f.includes(fold(term))) out.push({ term, objectId: o.id });
   return out;
 }
 
+/** 文字裡出現的屏蔽詞。繁體和簡體當成同一個詞：填「內部系統」，答案裡的「内部系统」也攔得住。 */
 export const blockedHits = (blocked, text) => {
-  const l = lower(text);
-  return (blocked || []).filter(b => b && l.includes(lower(b)));
+  const f = fold(text);
+  return (blocked || []).filter(b => b && f.includes(fold(b)));
 };
 
 export function urlInfo(url) {
@@ -127,17 +131,17 @@ export function sanitize(store, raw, { assertionText = () => null } = {}) {
 function lintText(store, text, { blocked, internalUrls = [], systems, where = null }) {
   const out = [];
   const at = where ? { section: where } : {};
-  for (const h of objectHits(store, text)) out.push({ code: 'P1', level: 'error', ...at, term: h.term, ...lm(tk('出現已登記的數字客體「{term}」'), { term: h.term }) });
+  for (const h of objectHits(store, text)) out.push({ code: 'P1', level: 'error', ...at, term: h.term, ...lm(tk('寫了內部的系統、表、字段或接口名稱「{term}」'), { term: h.term }) });
   const ids = [...new Set(String(text).match(KNOWLEDGE_ID_RE) || [])];
-  for (const id of ids) out.push({ code: 'P2', level: 'error', ...at, term: id, ...lm(tk('出現知識 ID {id}'), { id }) });
-  for (const u of [...new Set(internalUrls)]) out.push({ code: 'P2', level: 'error', ...at, term: u, ...lm(tk('引用了內部網址 {url}（已刪去，但說明周圍可能是內部資料）'), { url: u.slice(0, 80) }) });
+  for (const id of ids) out.push({ code: 'P2', level: 'error', ...at, term: id, ...lm(tk('寫了知識庫的內部編號 {id}'), { id }) });
+  for (const u of [...new Set(internalUrls)]) out.push({ code: 'P2', level: 'error', ...at, term: u, ...lm(tk('引用了內部網址 {url}（網址會刪去，但周圍的文字可能也是內部資料）'), { url: u.slice(0, 80) }) });
   for (const b of blockedHits(blocked, text)) out.push({ code: 'P2', level: 'error', ...at, term: b, ...lm(tk('出現屏蔽詞「{term}」'), { term: b }) });
   for (const re of CODE_LIKE) {
     const m = re.exec(text);
-    if (m) { out.push({ code: 'P3', level: 'hint', ...at, term: m[0].trim().slice(0, 60), ...lm(tk('像代碼的文字「{term}」：確認是不是內部資料'), { term: m[0].trim().slice(0, 60) }) }); break; }
+    if (m) { out.push({ code: 'P3', level: 'hint', ...at, term: m[0].trim().slice(0, 60), ...lm(tk('有像代碼的文字「{term}」：看一下是不是內部資料'), { term: m[0].trim().slice(0, 60) }) }); break; }
   }
   for (const s of systems) {
-    if (s.name.length >= 2 && String(text).includes(s.name) && !blockedHits(blocked, s.name).length) out.push({ code: 'P4', level: 'hint', ...at, term: s.name, ...lm(tk('提到沒有開放的系統「{name}」：外部的人可能看不懂；確認可以說，或加進屏蔽詞'), { name: s.name }) });
+    if (s.name.length >= 2 && String(text).includes(s.name) && !blockedHits(blocked, s.name).length) out.push({ code: 'P4', level: 'hint', ...at, term: s.name, ...lm(tk('提到系統「{name}」：外部的人可能看不懂。可以說就不用管，不想讓外部知道就加進屏蔽詞'), { name: s.name }) });
   }
   return out;
 }
@@ -219,21 +223,21 @@ export class QaScope {
 
     for (const { s, via } of subjects) {
       const item = { id: s.id, kind: 'subject', name: s.name, type: s.type, via, lint: [], excluded: false, reason: null };
-      if (subjExclude.has(s.id)) Object.assign(item, { excluded: true, reason: tk('單獨排除') });
+      if (subjExclude.has(s.id)) Object.assign(item, { excluded: true, by: 'self', reason: tk('你設為不公開') });
       else if (s.type === '別名') Object.assign(item, { excluded: true, reason: tk('別名只用來理解問題') });
       const level = st.subjectLevel(s);
       const def = s.definition ? san(s.definition) : null;
       const view = {
         level,
-        definition: def ? { text: def.text, used: !item.excluded && levelOk(level) && !!def.text, reason: levelOk(level) ? null : tk('綜合層級不是 L0'), pending: level === 'L1' } : null,
+        definition: def ? { text: def.text, used: !item.excluded && levelOk(level) && !!def.text, reason: levelOk(level) ? null : tk('還沒有確認（不是 L0）'), pending: level === 'L1' } : null,
         assertions: s.assertions.map(a => {
           const c = san(a.content || '');
           const lv = a.validity.level;
           let reason = null;
-          if (!sc.subjects.assertionTypes.includes(a.type)) reason = tk('種類不開放');
-          else if (lv === 'L2' || lv === 'E1') reason = tk('層級不夠');
-          else if (!levelOk(lv)) reason = tk('層級不夠');
-          else if (!c.text) reason = tk('內容為空');
+          if (!sc.subjects.assertionTypes.includes(a.type)) reason = tk('這種知識不公開');
+          else if (lv === 'L2' || lv === 'E1') reason = tk('還沒有確認（不是 L0）');
+          else if (!levelOk(lv)) reason = tk('還沒有確認（不是 L0）');
+          else if (!c.text) reason = tk('沒有文字');
           return { id: a.id, type: a.type, level: lv, used: !item.excluded && !reason, reason, text: c.text, pending: lv === 'L1', removed: c.removed, internalUrls: c.internalUrls };
         }),
         relations: []
@@ -244,11 +248,15 @@ export class QaScope {
         for (const a of view.assertions) if (a.used) item.lint.push(...lintText(st, '', { blocked, internalUrls: a.internalUrls, systems: [] }));
         item.lint = dedupeLint(item.lint);
         item.hasContent = texts.length > 0;
-        if (!item.hasContent) item.lint.push({ code: 'P6', level: 'hint', ...lm(tk('沒有能對外的內容（沒有 L0 的定義、規則、約束）：先確認知識，或不開放')) });
+        // 沒有能說的內容：批准了也答不出東西，所以不等批准，直接標明用不上；補了內容後會自己變成待確認
+        if (!item.hasContent) {
+          Object.assign(item, { excluded: true, empty: true, reason: tk('還沒有能公開的內容') });
+          item.lint.push({ code: 'P6', level: 'hint', ...lm(tk('沒有已確認（L0）的定義、規則或約束：先在知識庫確認這條知識，確認後會自動出現在「待批准」')) });
+        }
       }
       item.view = view;
       item.version = sha({ d: view.definition?.text || null, a: view.assertions.filter(a => a.used).map(a => [a.id, a.text]) }).slice(0, 12);
-      item.reviewVersion = sha({ id: s.id, version: item.version, view: { d: view.definition, a: view.assertions.map(({ removed, internalUrls, ...rest }) => rest) } });
+      item.reviewVersion = sha({ id: s.id, version: item.version, view: { d: view.definition, a: view.assertions.map(({ removed, internalUrls, reason, ...rest }) => rest) } });
       item.enteredBy = sc.includedBy?.[s.id] ? { ...sc.includedBy[s.id], via: 'include' } : s.tagsBy ? { ...s.tagsBy, at: s.tagsAt || null, via: 'tag' } : s.createdBy ? { ...s.createdBy, at: s.createdAt || null, via: 'tag' } : null;
       item.ownerIds = s.ownerIds || [];
       item.changedAt = [s.updatedAt, s.tagsAt].filter(Boolean).sort().pop() || null;
@@ -271,13 +279,13 @@ export class QaScope {
       if (!via.length) continue;
       const m = doc.pub?.meta || head;
       const tpl = st.docTemplates.get(m.template);
-      const item = { id: doc.id, kind: 'doc', title: m.title, template: m.template, templateName: tpl?.name || m.template, folder, via, lint: [], excluded: false, reason: null, version: doc.pub?.meta.version ?? null };
-      if (docExclude.has(doc.id)) Object.assign(item, { excluded: true, reason: tk('單獨排除') });
+      const item = { id: doc.id, kind: 'doc', title: m.title, template: m.template, templateName: tpl?.name || m.template, tpl, folder, via, lint: [], excluded: false, reason: null, version: doc.pub?.meta.version ?? null };
+      if (docExclude.has(doc.id)) Object.assign(item, { excluded: true, by: 'self', reason: tk('你設為不公開') });
       else if (!doc.pub) Object.assign(item, { excluded: true, reason: tk('還沒有發布') });
       else if (doc.pub.meta.status === '已廢止') Object.assign(item, { excluded: true, reason: tk('已廢止') });
       else if (sc.docs.excludeTemplates.includes(m.template) || doc.pub.meta.generated) {
-        Object.assign(item, { excluded: true, reason: tk('按模板排除') });
-        item.lint.push({ code: 'P5', level: 'hint', ...lm(tk('貼了標籤，但模板「{template}」整類排除，不會用到'), { template: tpl?.name || m.template }) });
+        Object.assign(item, { excluded: true, by: 'template', reason: tk('這類文檔不公開') });
+        item.lint.push({ code: 'P5', level: 'hint', ...lm(tk('「{template}」這類文檔設為不公開'), { template: tpl?.name || m.template }), ...(tpl ? { tpl } : {}) });
       }
       const excludedHeadings = new Set();
       for (const h of sc.docs.excludeSections[m.template] || []) {
@@ -290,23 +298,26 @@ export class QaScope {
       const sections = doc.pub ? parseSections(doc.pub.body).map(sec => {
         const path = sec.path.map(lower);
         let reason = null;
-        if (path.some(p => excludedHeadings.has(p))) reason = tk('按模板排除');
-        else if (path.some(p => docOnly.has(p))) reason = tk('單獨排除');
-        if (reason) return { heading: sec.heading, path: sec.path, anchor: sec.anchor, used: false, reason };
+        let by = null;
+        if (path.some(p => excludedHeadings.has(p))) { reason = tk('這類章節不公開'); by = 'template'; }
+        else if (path.some(p => docOnly.has(p))) { reason = tk('你設為不公開'); by = 'doc'; }
+        // cause：是哪一節的設定（可能是上一級章節），恢復公開時改的是它
+        if (reason) return { heading: sec.heading, path: sec.path, anchor: sec.anchor, used: false, reason, by, ...(by === 'doc' ? { cause: sec.path[path.findIndex(p => docOnly.has(p))] } : {}) };
         const c = san(sec.text);
-        if (!c.text) return { heading: sec.heading, path: sec.path, anchor: sec.anchor, used: false, reason: tk('空章節') };
+        if (!c.text) return { heading: sec.heading, path: sec.path, anchor: sec.anchor, used: false, reason: tk('沒有文字'), by: 'blank' };
         rewrites.push(...c.rewrites);
         removed.push(...c.removed);
         const example = sec.path.some(p => EXAMPLE_HEADINGS.has(lower(p)));
         if (!item.excluded) item.lint.push(...lintText(st, c.text, { blocked, internalUrls: c.internalUrls, systems, where: sec.heading || null }));
         return { heading: sec.heading, path: sec.path, anchor: sec.anchor, used: true, text: c.text, ...(example ? { example: true } : {}) };
       }) : [];
+      if (!item.excluded && !sections.some(x => x.used)) Object.assign(item, { excluded: true, empty: true, reason: tk('還沒有能公開的內容') });
       if (!item.excluded && tpl?.purpose === '管理' && doc.pub?.meta.review?.nextAt && Date.parse(doc.pub.meta.review.nextAt) < now) {
-        item.lint.push({ code: 'P7', level: 'hint', ...lm(tk('管理類文檔已超過複審期：仍然會用；請提醒負責人複審')) });
+        item.lint.push({ code: 'P7', level: 'hint', ...lm(tk('已超過複審日期，內容可能過時：仍然會用來回答，請負責人複審')) });
       }
       item.lint = dedupeLint(item.lint);
       item.view = { sections, rewrites: dedupe(rewrites), removed: dedupe(removed) };
-      item.reviewVersion = sha({ id: doc.id, version: item.version, sections: sections.map(x => [x.heading, x.used, x.text || x.reason]) });
+      item.reviewVersion = sha({ id: doc.id, version: item.version, sections: sections.map(x => [x.heading, x.used, x.text || x.by]) });
       const pubM = doc.pub?.meta;
       item.enteredBy = sc.includedBy?.[doc.id] ? { ...sc.includedBy[doc.id], via: 'include' } : head.updatedBy ? { ...head.updatedBy, at: head.updatedAt || null, via: via[0].split(':')[0] } : head.createdBy ? { ...head.createdBy, at: head.createdAt || null, via: via[0].split(':')[0] } : pubM?.change?.publishedBy ? { ...pubM.change.publishedBy, via: via[0].split(':')[0] } : null;
       item.ownerIds = doc.pub ? lib.reviewersOf(doc) : [];
@@ -345,15 +356,79 @@ export class QaScope {
     return { items, byId, counts, openSubjects, openDocs: new Set(items.filter(i => i.kind === 'doc' && i.state === '使用中').map(i => i.id)), assertionOpen };
   }
 
+  /**
+   * 挑選內容用的候選：不看範圍規則，列出知識庫裡的文檔或主體，標明已在範圍裡、能不能公開和原因。
+   * 只對這一頁的內容做體檢（清洗全文比較花時間）。
+   */
+  candidates(svc, { kind = 'doc', q = '', tag = '', folder = '', type = '', only = '', offset = 0, limit = 30 } = {}) {
+    const st = this.store;
+    const cur = this.compute(svc);
+    const words = fold(q).split(/\s+/).filter(Boolean);
+    const hit = (...texts) => { const f = fold(texts.flat().filter(Boolean).join(' ')); return words.every(w => f.includes(w)); };
+    const hasTag = tags => !tag || (tags || []).some(x => lower(x) === lower(tag));
+    let rows;
+    if (kind === 'subject') {
+      rows = [...st.subjects.values()].filter(s => s.type !== '別名' && hasTag(s.tags) && (!type || s.type === type) && hit(s.name, s.id, st.aliasesOf(s.id).map(a => a.name), s.tags || []))
+        .map(s => ({ id: s.id, kind, label: s.name, type: s.type, tags: s.tags || [] }));
+    } else {
+      rows = [...st.docs.docs.values()].map(doc => ({ doc, m: (doc.pub || st.docs.head(doc)).meta, f: st.docs.folderOf(doc) }))
+        .filter(({ doc, m, f }) => hasTag(st.docs.head(doc).meta.tags) && (!folder || f === folder || f.startsWith(`${folder}/`)) && (!type || m.template === type) && hit(m.title, doc.id, m.summary, f, m.tags || []))
+        .map(({ doc, m, f }) => ({ id: doc.id, kind, label: m.title, template: m.template, templateName: tplName(st.docTemplates.get(m.template), m.template), folder: f, tags: st.docs.head(doc).meta.tags || [] }));
+    }
+    const inScope = id => { const i = cur.byId.get(id); return !!i && i.by !== 'self'; };
+    if (only === 'out') rows = rows.filter(x => !inScope(x.id));
+    // 現在就能用的排前面（粗略判斷，只影響順序）；能不能用、為什麼不能用，下面逐項算
+    const { docs: dr, subjects: sr } = svc.scope;
+    const likely = x => (kind === 'doc'
+      ? !!st.docs.docs.get(x.id).pub && !dr.excludeTemplates.includes(x.template)
+      : st.subjects.get(x.id).assertions.some(a => sr.assertionTypes.includes(a.type) && (a.validity.level === 'L0' || (sr.allowL1 && a.validity.level === 'L1'))));
+    rows = rows.map(x => ({ x, first: likely(x) ? 0 : 1 })).sort((a, b) => a.first - b.first || a.x.label.localeCompare(b.x.label, 'zh-Hant') || a.x.id.localeCompare(b.x.id)).map(r => r.x);
+    const total = rows.length;
+    const page = rows.slice(offset, offset + limit);
+    const ids = page.map(x => x.id);
+    const probe = structuredClone(svc);
+    Object.assign(probe.scope.docs, { tags: [], folders: [], include: kind === 'doc' ? ids : [], exclude: [] });
+    Object.assign(probe.scope.subjects, { tags: [], include: kind === 'subject' ? ids : [], exclude: [] });
+    probe.scope.confirmed = [];
+    probe.scope.held = {};
+    const checked = this.build(probe).byId;
+    return {
+      total, offset, limit,
+      items: page.map(x => {
+        const c = checked.get(x.id);
+        const now = cur.byId.get(x.id);
+        const pieces = kind === 'doc' ? c?.view.sections.filter(s => s.used).length || 0 : c?.view.assertions.filter(a => a.used).length || 0;
+        return { ...x, inScope: inScope(x.id), state: now?.state || null, usable: !!c && !c.excluded, reason: c?.reason ? tr(c.reason) : null, errors: c?.errors || 0, lint: (c?.lint || []).map(lintOut), pieces };
+      })
+    };
+  }
+
+  /** 規則表單的選項：現有的標籤、文件夾、模板（帶章節）和主體類型，各帶數量。 */
+  options() {
+    const st = this.store;
+    const count = list => [...list.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map())].map(([value, n]) => ({ value, count: n })).sort((a, b) => a.value.localeCompare(b.value, 'zh-Hant'));
+    const docs = [...st.docs.docs.values()];
+    const folders = docs.flatMap(d => { const parts = String(st.docs.folderOf(d) || '').split('/').filter(Boolean); return parts.map((_, i) => parts.slice(0, i + 1).join('/')); });
+    const byTpl = new Map(count(docs.map(d => (d.pub || st.docs.head(d)).meta.template)).map(x => [x.value, x.count]));
+    const subjects = [...st.subjects.values()].filter(s => s.type !== '別名');
+    return {
+      docTags: count(docs.flatMap(d => st.docs.head(d).meta.tags || [])),
+      subjectTags: count(subjects.flatMap(s => s.tags || [])),
+      folders: count(folders),
+      templates: [...st.docTemplates.values()].map(x => { const l = localizeTemplate(x); return { id: x.id, name: tplName(x, x.id), count: byTpl.get(x.id) || 0, sections: (x.sections || []).map((s, i) => ({ heading: s.heading, label: l.sections[i]?.headingText || s.heading })) }; }).sort((a, b) => a.id.localeCompare(b.id)),
+      subjectTypes: count(subjects.map(s => s.type))
+    };
+  }
+
   /** 一項的「對外看到的樣子」（API 和後台）。 */
   itemView(item) {
     const base = {
-      id: item.id, kind: item.kind, ...(item.kind === 'doc' ? { title: item.title, template: item.template, templateName: item.templateName, folder: item.folder } : { name: item.name, type: item.type }),
-      version: item.version, state: item.state, via: item.via, reason: item.reason ? tr(item.reason) : null,
+      id: item.id, kind: item.kind, ...(item.kind === 'doc' ? { title: item.title, template: item.template, templateName: tplName(item.tpl, item.templateName), folder: item.folder } : { name: item.name, type: item.type }),
+      version: item.version, state: item.state, via: item.via, reason: item.reason ? tr(item.reason) : null, ...(item.by ? { by: item.by } : {}), errors: item.errors,
       lint: item.lint.map(lintOut), enteredBy: item.enteredBy, confirmed: item.confirmed, held: item.held, ownerIds: item.ownerIds, reviewVersion: item.reviewVersion
     };
     if (item.kind === 'doc') {
-      return { ...base, sections: item.view.sections.map(s => ({ heading: s.heading, path: s.path, anchor: s.anchor, used: s.used, ...(s.used ? { text: s.text } : { reason: tr(s.reason) }), ...(s.example ? { example: true } : {}) })), rewrites: item.view.rewrites, removed: item.view.removed.map(r => ({ ...r, reason: tr(r.reason) })) };
+      return { ...base, sections: item.view.sections.map(s => ({ heading: s.heading, path: s.path, anchor: s.anchor, used: s.used, ...(s.used ? { text: s.text } : { reason: tr(s.reason), ...(s.by ? { by: s.by } : {}), ...(s.cause ? { cause: s.cause } : {}) }), ...(s.example ? { example: true } : {}) })), rewrites: item.view.rewrites, removed: item.view.removed.map(r => ({ ...r, reason: tr(r.reason) })) };
     }
     const v = item.view;
     return {
@@ -368,9 +443,9 @@ export class QaScope {
   itemRow(item) {
     return {
       id: item.id, kind: item.kind, label: item.kind === 'doc' ? item.title : item.name, version: item.version, state: item.state, via: item.via,
-      reason: item.reason ? tr(item.reason) : null, errors: item.errors, hints: item.lint.length - item.errors, lint: item.lint.map(lintOut),
+      reason: item.reason ? tr(item.reason) : null, ...(item.by ? { by: item.by } : {}), ...(item.empty ? { empty: true } : {}), errors: item.errors, hints: item.lint.length - item.errors, lint: item.lint.map(lintOut),
       enteredBy: item.enteredBy, confirmed: item.confirmed, held: item.held, changedAt: [item.changedAt, item.confirmed?.at, item.held?.at].filter(Boolean).sort().pop() || null, reviewVersion: item.reviewVersion,
-      ...(item.kind === 'doc' ? { template: item.template, templateName: item.templateName, folder: item.folder, sections: item.view.sections.filter(s => s.used).length, excludedSections: item.view.sections.filter(s => !s.used && s.reason !== '空章節').map(s => s.heading) } : { type: item.type, assertions: item.view.assertions.filter(a => a.used).length, relations: item.view.relations.length })
+      ...(item.kind === 'doc' ? { template: item.template, templateName: tplName(item.tpl, item.templateName), folder: item.folder, sections: item.view.sections.filter(s => s.used).length, excludedSections: item.view.sections.filter(s => !s.used && s.by !== 'blank').map(s => s.heading) } : { type: item.type, assertions: item.view.assertions.filter(a => a.used).length, relations: item.view.relations.length })
     };
   }
 

@@ -107,6 +107,8 @@ export class QaRecords {
     const byDate = new Map(dates.map(d => [d, { date: d, asks: 0, answered: 0, unanswered: 0, blocked: 0, realtime: 0, ambiguous: 0, limited: 0, helpful: 0, unhelpful: 0, tokens: 0 }]));
     const unanswered = new Map();
     const sources = new Map();
+    // 這段時間的答案是怎麼組織的：model 用了模型、failed 模型失敗改用規則、template 沒配模型、none 沒有內容可答所以沒調用
+    const engine = { model: 0, failed: 0, template: 0, none: 0, lastModel: null, lastModelAt: null, lastError: null, lastErrorAt: null };
     let lastAt = null;
     for (const r of all) {
       if (!lastAt || r.at > lastAt) lastAt = r.at;
@@ -122,6 +124,12 @@ export class QaRecords {
       if (r.feedback?.helpful === true) d.helpful += 1;
       if (r.feedback?.helpful === false) d.unhelpful += 1;
       d.tokens += Number(r.composer?.usage?.total_tokens) || 0;
+      if (r.composer) {
+        const c = r.composer;
+        engine[c.type === 'openrouter' ? 'model' : c.fallback ? 'failed' : c.type === 'template' ? 'template' : 'none'] += 1;
+        if (c.type === 'openrouter' && (!engine.lastModelAt || r.at > engine.lastModelAt)) Object.assign(engine, { lastModelAt: r.at, lastModel: c.model });
+        if (c.error && (!engine.lastErrorAt || r.at > engine.lastErrorAt)) Object.assign(engine, { lastErrorAt: r.at, lastError: c.error });
+      }
       if (r.result === '答不了' || r.result === '被攔截') {
         const k = normQ(r.question);
         const u = unanswered.get(k) || { question: r.question, count: 0, lastAt: r.at, recordId: r.id };
@@ -137,11 +145,13 @@ export class QaRecords {
       }
     }
     const series = [...byDate.values()];
+    engine.lastAt = [engine.lastModelAt, engine.lastErrorAt].filter(Boolean).sort().pop() || null;
     const sum = k => series.reduce((x, d) => x + d[k], 0);
     const rate = (a, b) => (b ? a / b : null);
     const countable = sum('asks') - sum('limited') - sum('ambiguous');
     const today = series.at(-1);
     return {
+      engine,
       days: series,
       totals: { asks: sum('asks'), answered: sum('answered'), unanswered: sum('unanswered'), blocked: sum('blocked'), realtime: sum('realtime'), limited: sum('limited'), ambiguous: sum('ambiguous'), helpful: sum('helpful'), unhelpful: sum('unhelpful'), tokens: sum('tokens'), answerRate: rate(sum('answered'), countable), helpfulRate: rate(sum('helpful'), sum('helpful') + sum('unhelpful')) },
       today: { ...today, answerRate: rate(today.answered, today.asks - today.limited - today.ambiguous), helpfulRate: rate(today.helpful, today.helpful + today.unhelpful) },

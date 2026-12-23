@@ -1,9 +1,11 @@
 // 對外問答頁面（docs/design/public-qa.md §7）：獨立的一小份腳本，不 import 後台任何模組；三語文字內嵌。
+// 整頁只用一種語言：標題、歡迎語、建議問題、聯繫方式和聲明由服務端按語言各給一份（config.texts）；
+// 每種語言各有自己的一段對話，切換語言時整頁一起換，切回來還在。
 // 答案只按純文字渲染：段落、編號列表、短列表和粗體；不渲染鏈接、圖片和 HTML。
 const TEXT = {
   'zh-TW': {
     name: '繁體中文', placeholder: '輸入你的問題…', send: '發送', privacy: '請不要輸入密碼、身份證號等個人資料', newChat: '新對話', lang: '語言',
-    hello: '你好！有什麼可以幫你？', often: '大家常問', cantDo: '這裡查不到的：', cantDoText: '某張單、某件貨現在的即時數字。', contactLead: '需要的話請聯繫：',
+    often: '大家常問', cantDo: '這裡查不到的：', cantDoText: '某張單、某件貨現在的即時數字。', contactLead: '需要的話請聯繫：',
     refs: '參考資料：', helpfulQ: '有幫助嗎？', helpful: '有幫助', notHelpful: '沒幫助', thanks: '謝謝你的回饋',
     fbTitle: '哪裡沒幫上忙？', reasons: { not_answered: '沒回答到我的問題', unclear: '看不懂', wrong: '內容好像不對', other: '其他' }, fbPlaceholder: '想補充的話（選填，200 字內）', fbSend: '送出', fbThanks: '謝謝，我們會改進',
     ambiguous: '你說的「{term}」可能有幾個意思，想問哪一個？', rate_minute: '提問太頻繁了，請稍等一分鐘再試', rate_day: '今天的提問次數已用完，請明天再來', daily_cap: '今天的提問人數太多了，請明天再來',
@@ -12,7 +14,7 @@ const TEXT = {
   },
   'zh-CN': {
     name: '简体中文', placeholder: '输入你的问题…', send: '发送', privacy: '请不要输入密码、身份证号等个人信息', newChat: '新对话', lang: '语言',
-    hello: '你好！有什么可以帮你？', often: '大家常问', cantDo: '这里查不到的：', cantDoText: '某张单、某件货现在的实时数字。', contactLead: '需要的话请联系：',
+    often: '大家常问', cantDo: '这里查不到的：', cantDoText: '某张单、某件货现在的实时数字。', contactLead: '需要的话请联系：',
     refs: '参考资料：', helpfulQ: '有帮助吗？', helpful: '有帮助', notHelpful: '没帮助', thanks: '谢谢你的反馈',
     fbTitle: '哪里没帮上忙？', reasons: { not_answered: '没回答到我的问题', unclear: '看不懂', wrong: '内容好像不对', other: '其他' }, fbPlaceholder: '想补充的话（选填，200 字内）', fbSend: '提交', fbThanks: '谢谢，我们会改进',
     ambiguous: '你说的「{term}」可能有几个意思，想问哪一个？', rate_minute: '提问太频繁了，请稍等一分钟再试', rate_day: '今天的提问次数已用完，请明天再来', daily_cap: '今天的提问人数太多了，请明天再来',
@@ -21,7 +23,7 @@ const TEXT = {
   },
   en: {
     name: 'English', placeholder: 'Type your question…', send: 'Send', privacy: 'Please do not enter passwords, ID numbers or other personal details', newChat: 'New chat', lang: 'Language',
-    hello: 'Hello! How can I help?', often: 'Common questions', cantDo: 'Not available here: ', cantDoText: 'live figures for a particular order or item.', contactLead: 'If you need them, contact: ',
+    often: 'Common questions', cantDo: 'Not available here: ', cantDoText: 'live figures for a particular order or item.', contactLead: 'If you need them, contact: ',
     refs: 'Sources: ', helpfulQ: 'Was this helpful?', helpful: 'Helpful', notHelpful: 'Not helpful', thanks: 'Thanks for your feedback',
     fbTitle: 'What went wrong?', reasons: { not_answered: 'It didn\'t answer my question', unclear: 'Hard to understand', wrong: 'Looks incorrect', other: 'Other' }, fbPlaceholder: 'Anything to add (optional, up to 200 characters)', fbSend: 'Send', fbThanks: 'Thank you, we\'ll use this to improve',
     ambiguous: '"{term}" can mean more than one thing. Which one do you mean?', rate_minute: 'You\'re asking too quickly. Please wait a minute and try again', rate_day: 'You\'ve used today\'s questions. Please come back tomorrow', daily_cap: 'Too many questions today. Please come back tomorrow',
@@ -40,7 +42,10 @@ const ICON = {
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const BASE = typeof location === 'undefined' ? '' : location.pathname.replace(/\/+$/, '');
-const state = { config: null, lang: 'zh-TW', session: null, messages: [], busy: false, lastQuestion: null };
+const state = { config: null, lang: 'zh-TW', chats: {}, busy: false };
+/** 現在這種語言的對話：{ session, messages }。 */
+const chat = () => (state.chats[state.lang] ||= { session: sessionFor(state.lang), messages: [] });
+const page = () => state.config?.texts?.[state.lang] || {};
 
 const T = (key, params) => {
   const s = (TEXT[state.lang] || TEXT['zh-TW'])[key] ?? TEXT['zh-TW'][key] ?? key;
@@ -86,7 +91,17 @@ function newSession() {
   return [...a].map(b => b.toString(36).padStart(2, '0')).join('').slice(0, 24);
 }
 
+function sessionFor(lang, fresh = false) {
+  const key = `qa-session:${BASE}:${lang}`;
+  const id = (!fresh && sessionStorage.getItem(key)) || newSession();
+  sessionStorage.setItem(key, id);
+  return id;
+}
+
+/** 頁面語言：網址 ?lang= → 上次選的 → 瀏覽器語言 → 服務的預設語言；只在服務提供的語言裡選。 */
 function pickLang(cfg) {
+  const asked = new URLSearchParams(location.search).get('lang');
+  if (asked && cfg.languages.includes(asked)) return asked;
   const saved = localStorage.getItem('qa-lang');
   if (saved && cfg.languages.includes(saved)) return saved;
   for (const l of navigator.languages || [navigator.language]) {
@@ -123,30 +138,30 @@ function staticText() {
   document.documentElement.lang = state.lang === 'en' ? 'en' : state.lang === 'zh-CN' ? 'zh-Hans' : 'zh-Hant';
   $('#q').placeholder = T('placeholder');
   $('#go').setAttribute('aria-label', T('send'));
-  $('#hint').textContent = [T('privacy'), state.config?.disclaimer].filter(Boolean).join(' · ');
+  $('#hint').textContent = [T('privacy'), page().disclaimer].filter(Boolean).join(' · ');
   $('#newchat').textContent = T('newChat');
   $('#lang-label').textContent = T('lang');
   const sel = $('#lang');
-  const langs = state.config?.languages || ['zh-TW'];
+  const langs = state.config?.languages || [state.lang];
   sel.innerHTML = langs.map(l => `<option value="${l}" ${l === state.lang ? 'selected' : ''}>${esc(TEXT[l].name)}</option>`).join('');
   sel.parentElement.hidden = langs.length < 2;
 }
 
 function welcomeHtml() {
-  const c = state.config;
+  const c = page();
   const sugg = (c.suggestions || []).map((q, i) => `<button type="button" data-sugg="${i}">${esc(q)}</button>`).join('');
-  return `<section class="card"><h1>${esc(c.welcome || T('hello'))}</h1>
+  return `<section class="card"><h1>${esc(c.welcome)}</h1>
     ${sugg ? `<div class="sugg-h">${esc(T('often'))}</div><div class="sugg">${sugg}</div>` : ''}
-    <p class="can"><b>${esc(T('cantDo'))}</b>${esc(T('cantDoText'))}${c.contact ? ` ${esc(T('contactLead'))}${esc(c.contact)}` : ''}</p></section>`;
+    <p class="can"><b>${esc(T('cantDo'))}</b>${esc(T('cantDoText'))}${c.contact ? `${state.lang === 'en' ? ' ' : ''}${esc(T('contactLead'))}${esc(c.contact)}` : ''}</p></section>`;
 }
 
 function botHtml(m, i) {
   if (m.typing) return `<div class="msg bot"><span class="av">${ICON.bot}</span><div class="bubble"><span class="typing" aria-label="…"><i></i><i></i><i></i></span></div></div>`;
-  if (m.error) return `<div class="msg bot"><span class="av">${ICON.bot}</span><div class="bubble"><p class="error">${esc(m.error)}</p>${m.retry ? `<div class="fb"><button type="button" data-retry="${i}">${esc(T('retry'))}</button></div>` : ''}${contactBox(m.contact)}</div></div>`;
+  if (m.error) return `<div class="msg bot"><span class="av">${ICON.bot}</span><div class="bubble"><p class="error">${esc(m.error)}</p>${m.retry ? `<div class="fb"><button type="button" data-retry="${i}" ${state.busy ? 'disabled' : ''}>${esc(T('retry'))}</button></div>` : ''}${contactBox(m.contact)}</div></div>`;
   const d = m.data;
   let body = '';
   if (d.result === 'ambiguous') {
-    body = `<p>${esc(T('ambiguous', { term: d.term }))}</p><div class="choices">${d.options.map(o => `<button type="button" data-choice="${esc(o.key)}" data-msg="${i}"><b>${esc(o.name)}</b>${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`).join('')}</div>`;
+    body = `<p>${esc(T('ambiguous', { term: d.term }))}</p><div class="choices">${d.options.map(o => `<button type="button" data-choice="${esc(o.key)}" data-msg="${i}" ${m.chosen || state.busy ? 'disabled' : ''} class="${m.chosen === o.key ? 'on' : ''}"><b>${esc(o.name)}</b>${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`).join('')}</div>`;
   } else {
     body = renderAnswer(d.answer);
     if (d.sources?.length) body += `<div class="refs">${ICON.book}<span>${esc(T('refs'))}${esc(d.sources.join(state.lang === 'en' ? ', ' : '、'))}</span></div>`;
@@ -165,25 +180,28 @@ function botHtml(m, i) {
 
 function render() {
   const c = state.config;
+  const p = page();
+  const { messages } = chat();
   const wrap = $('#wrap');
   if (!c) return;
   staticText();
-  $('#title').textContent = c.title || '';
-  document.title = c.title || T('missing');
+  $('#title').textContent = p.title || '';
+  document.title = p.title || T(c.status === 'draft' ? 'draft' : 'paused');
   if (c.status === 'draft' || c.status === 'paused') {
     $('#bar').hidden = true;
-    wrap.innerHTML = `<section class="card"><h1>${esc(T(c.status))}</h1>${contactBox(c.contact)}</section>`;
+    wrap.innerHTML = `<section class="card"><h1>${esc(T(c.status))}</h1>${contactBox(p.contact)}</section>`;
     return;
   }
   if (c.needCode) {
     $('#bar').hidden = true;
-    wrap.innerHTML = `<section class="card"><h1>${esc(T('codeTitle'))}</h1><p>${esc(T('codeText'))}</p><form class="code-form" id="code-form"><input id="code" autocomplete="off" autocapitalize="characters" maxlength="32" required aria-label="${esc(T('codeTitle'))}"><button class="btn" type="submit">${esc(T('codeEnter'))}</button></form><p class="error" id="code-error" hidden></p>${contactBox(c.contact)}</section>`;
+    wrap.innerHTML = `<section class="card"><h1>${esc(T('codeTitle'))}</h1><p>${esc(T('codeText'))}</p><form class="code-form" id="code-form"><input id="code" autocomplete="off" autocapitalize="characters" maxlength="32" required aria-label="${esc(T('codeTitle'))}"><button class="btn" type="submit">${esc(T('codeEnter'))}</button></form><p class="error" id="code-error" hidden></p>${contactBox(p.contact)}</section>`;
     $('#code-form').onsubmit = submitCode;
     return;
   }
   $('#bar').hidden = false;
-  $('#newchat').hidden = !state.messages.length;
-  wrap.innerHTML = (state.messages.length ? '' : welcomeHtml()) + state.messages.map((m, i) => (m.me ? `<div class="msg me"><div class="bubble">${esc(m.text)}</div></div>` : botHtml(m, i))).join('');
+  $('#newchat').hidden = !messages.length;
+  $('#newchat').disabled = state.busy;
+  wrap.innerHTML = (messages.length ? '' : welcomeHtml()) + messages.map((m, i) => (m.me ? `<div class="msg me"><div class="bubble">${esc(m.text)}</div></div>` : botHtml(m, i))).join('');
 }
 
 async function submitCode(e) {
@@ -199,39 +217,49 @@ async function submitCode(e) {
   }
 }
 
+const setInput = text => { const q = $('#q'); q.value = text; q.style.height = 'auto'; if (text) q.style.height = `${Math.min(132, q.scrollHeight)}px`; };
+const toBottom = () => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+
+/** 提問。choice：多義時選的那一項 { key, name }，對話裡顯示選了什麼。 */
 async function ask(question, choice = null) {
   if (state.busy || !question) return;
+  const { messages, session } = chat();
+  const lang = state.lang;
   const max = state.config.maxLength || 300;
-  if ([...question].length > max) { state.messages.push({ error: T('too_long', { n: max }) }); render(); return; }
+  if ([...question].length > max) { messages.push({ error: T('too_long', { n: max }) }); render(); return; }
   state.busy = true;
   $('#go').disabled = true;
-  if (!choice) state.messages.push({ me: true, text: question });
-  state.messages.push({ typing: true });
-  state.lastQuestion = { question, choice };
+  const typed = $('#q').value;
+  if (!choice && typed.trim() === question) setInput('');
+  messages.push({ me: true, text: choice ? choice.name : question }, { typing: true });
   render();
-  window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  toBottom();
   try {
-    const data = await call('/ask', { question, session: state.session, lang: state.lang, ...(choice ? { choice } : {}) });
-    state.messages.pop();
-    state.messages.push({ data, question });
-    $('#q').value = '';
+    const data = await call('/ask', { question, session, lang, ...(choice ? { choice: choice.key } : {}) });
+    messages.pop();
+    messages.push({ data, question });
   } catch (x) {
-    state.messages.pop();
-    if (x.code === 'code_required') { state.config = await call('/config').catch(() => state.config); render(); return; }
-    if (x.code === 'paused' || x.code === 'not_open') { state.config = await call('/config').catch(() => state.config); render(); return; }
+    messages.pop();
+    if (['code_required', 'paused', 'not_open'].includes(x.code)) {
+      // 訪問碼換了或服務暫停：收回這一問，問題放回輸入框，處理完可以直接再送
+      messages.pop();
+      if (!choice && !$('#q').value) setInput(question);
+      state.config = await call('/config').catch(() => state.config);
+      return;
+    }
     const known = ['rate_minute', 'rate_day', 'daily_cap', 'too_long'];
-    if (!x.status) { state.messages.push({ error: T('net'), retry: true }); $('#q').value = question; }
-    else state.messages.push({ error: known.includes(x.code) ? T(x.code, { n: x.max || max }) : T('error'), contact: x.code === 'rate_day' || x.code === 'daily_cap' ? x.contact : null });
+    if (known.includes(x.code)) messages.push({ error: T(x.code, { n: x.max || max }), contact: x.code === 'rate_day' || x.code === 'daily_cap' ? page().contact : null });
+    else messages.push({ error: T(x.status ? 'error' : 'net'), retry: { question, choice } });
   } finally {
     state.busy = false;
     $('#go').disabled = false;
     render();
-    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    toBottom();
   }
 }
 
 async function feedback(i, helpful, reason = null, comment = null) {
-  const m = state.messages[i];
+  const m = chat().messages[i];
   try {
     await call('/feedback', { recordId: m.data.recordId, helpful, ...(reason ? { reason } : {}), ...(comment ? { comment } : {}) });
   } catch { /* 反饋失敗不打擾用戶 */ }
@@ -240,35 +268,38 @@ async function feedback(i, helpful, reason = null, comment = null) {
 function onClick(e) {
   const t = e.target.closest('button');
   if (!t) return;
-  if (t.dataset.sugg !== undefined) ask(state.config.suggestions[Number(t.dataset.sugg)]);
+  const { messages } = chat();
+  if (t.dataset.sugg !== undefined) ask(page().suggestions[Number(t.dataset.sugg)]);
   else if (t.dataset.choice) {
-    const m = state.messages[Number(t.dataset.msg)];
-    ask(m.question, t.dataset.choice);
+    const m = messages[Number(t.dataset.msg)];
+    if (state.busy || m.chosen) return;
+    m.chosen = t.dataset.choice;
+    ask(m.question, { key: t.dataset.choice, name: m.data.options.find(o => o.key === t.dataset.choice)?.name || '' });
   } else if (t.dataset.fb) {
     const i = Number(t.dataset.msg);
-    if (t.dataset.fb === 'up') { state.messages[i].feedback = 'up'; feedback(i, true); } else state.messages[i].feedback = 'down';
+    if (t.dataset.fb === 'up') { messages[i].feedback = 'up'; feedback(i, true); } else messages[i].feedback = 'down';
     render();
   } else if (t.dataset.reason) {
     const box = t.closest('.fbx');
     const i = Number(box.dataset.fbx);
-    state.messages[i].reason = t.dataset.reason;
+    messages[i].reason = t.dataset.reason;
     box.querySelectorAll('[data-reason]').forEach(b => b.classList.toggle('on', b === t));
   } else if (t.dataset.fbsend) {
     const i = Number(t.dataset.fbsend);
     const box = t.closest('.fbx');
-    feedback(i, false, state.messages[i].reason || 'other', box.querySelector('textarea').value.trim() || null);
-    state.messages[i].feedback = 'down-sent';
+    feedback(i, false, messages[i].reason || 'other', box.querySelector('textarea').value.trim() || null);
+    messages[i].feedback = 'down-sent';
     render();
   } else if (t.dataset.retry !== undefined) {
-    state.messages.splice(Number(t.dataset.retry), 1);
-    const last = state.lastQuestion;
-    if (last) { if (!last.choice) state.messages.pop(); ask(last.question, last.choice); }
+    if (state.busy) return;
+    const i = Number(t.dataset.retry);
+    const { question, choice } = messages[i].retry;
+    messages.splice(i - 1, 2);
+    ask(question, choice);
   } else if (t.id === 'newchat') {
-    state.session = newSession();
-    sessionStorage.setItem(`qa-session:${BASE}`, state.session);
-    state.messages = [];
+    state.chats[state.lang] = { session: sessionFor(state.lang, true), messages: [] };
     render();
-  }
+  } else if (t.id === 'reload') location.reload();
 }
 
 async function boot() {
@@ -276,14 +307,14 @@ async function boot() {
   try {
     state.config = await call('/config');
   } catch (x) {
-    state.lang = (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh-TW';
-    $('#wrap').innerHTML = `<section class="card"><h1>${esc(T(x.status === 404 ? 'missing' : 'net'))}</h1></section>`;
+    state.lang = pickLang({ languages: Object.keys(TEXT) });
+    staticText();
+    document.title = T(x.status === 404 ? 'missing' : 'error');
+    $('#wrap').innerHTML = `<section class="card"><h1>${esc(T(x.status === 404 ? 'missing' : x.status ? 'error' : 'net'))}</h1>${x.status === 404 ? '' : `<p><button type="button" class="btn" id="reload">${esc(T('retry'))}</button></p>`}</section>`;
     return;
   }
   state.lang = pickLang(state.config);
   applyTheme(state.config.color);
-  state.session = sessionStorage.getItem(`qa-session:${BASE}`) || newSession();
-  sessionStorage.setItem(`qa-session:${BASE}`, state.session);
   $('#lang').onchange = e => { state.lang = e.target.value; localStorage.setItem('qa-lang', state.lang); render(); };
   const q = $('#q');
   q.addEventListener('input', () => { q.style.height = 'auto'; q.style.height = `${Math.min(132, q.scrollHeight)}px`; });

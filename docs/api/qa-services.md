@@ -40,7 +40,7 @@ server {
 | 地址 | 作用 |
 | --- | --- |
 | `GET /{鏈接名}` | 對外頁面（手機優先；嚴格 CSP、`Referrer-Policy: no-referrer`、不允許被嵌入；`X-Robots-Tag: noindex, nofollow`，只有服務設了「允許搜索引擎收錄」、訪問方式是公開、而且在上線時才放開） |
-| `GET /{鏈接名}/config` | 頁面文字、建議問題、語言、是否要訪問碼 |
+| `GET /{鏈接名}/config` | 頁面文字（`texts` 按語言分開，只含已經準備好的語言）、提供哪些語言、是否要訪問碼；要訪問碼時，輸對之前不返回歡迎語和建議問題 |
 | `POST /{鏈接名}/code` | 輸入訪問碼：`{code}`（生成的訪問碼是大寫字母和數字，輸入小寫也接受）；對了發一個只在這個鏈接下有效的 Cookie（30 天，HttpOnly）；連錯 5 次鎖 10 分鐘 |
 | `POST /{鏈接名}/ask` | 提問：`{question, session, lang, choice}`；問題最長 300 字 |
 | `POST /{鏈接名}/feedback` | 有幫助 / 沒幫助：`{recordId, helpful, reason, comment}`，7 天內有效 |
@@ -92,7 +92,19 @@ curl -s -X POST $API/qa-services/SVC-0001/status -H "$KEY" -H 'content-type: app
 curl -s -X PATCH $API/qa-services/SVC-0001 -H "$KEY" -H 'content-type: application/json' \
   -d '{"etag":"…","scope":{"blockedTerms":["內部系統名"]}}'
 
-# 8) 統計和記錄；把答不了的記為知識缺口
+# 8) 三種語言的文字：預設語言填在 page 頂層；繁簡會自動轉換，英文要單獨填。先讓模型翻譯一份草稿（不保存），看過再存
+curl -s -X POST $API/qa-services/SVC-0001/translate -H "$KEY" -H 'content-type: application/json' -d '{"lang":"en"}'
+curl -s -X PATCH $API/qa-services/SVC-0001 -H "$KEY" -H 'content-type: application/json' \
+  -d '{"etag":"…","page":{"translations":{"en":{"title":"Stock helper","contact":"Store hotline 400-000-0000"}}}}'
+
+# 9) 現在實際用什麼回答；真的調用一次模型
+curl -s $API/qa-services/SVC-0001/engine -H "$KEY"
+curl -s -X POST $API/qa-services/SVC-0001/engine/test -H "$KEY" -H 'content-type: application/json' -d '{}'
+
+# 10) 挑內容：列出現有的文檔或主體，能不能用、為什麼不能用（kind=doc|subject；q、tag、folder、type 篩選）
+curl -s "$API/qa-services/SVC-0001/candidates?kind=doc&q=庫存" -H "$KEY"
+
+# 11) 統計和記錄；把答不了的記為知識缺口
 curl -s "$API/qa-services/SVC-0001/stats?days=7" -H "$KEY"
 curl -s "$API/qa-services/SVC-0001/records?result=答不了" -H "$KEY"
 curl -s -X POST $API/qa-services/SVC-0001/records/QR-…/gap -H "$KEY"
@@ -100,7 +112,30 @@ curl -s -X POST $API/qa-services/SVC-0001/records/QR-…/gap -H "$KEY"
 
 全部端點和說明見後台 **接入 › API 參考**（`GET /api/v1/openapi.json`，分組「對外問答」）。給智能體的教程：`GET /api/v1/prompt?role=qa`。
 
-## 4. 規則和錯誤碼
+## 4. 語言和模型
+
+**語言。** 對方選了哪種語言，頁面和答案就只出現哪種（設計 §7.4）。`GET /qa-services/{id}` 的 `languageStatus` 逐種語言寫明：
+
+| 欄位 | 意思 |
+| --- | --- |
+| `enabled` | 設定裡開了這種語言 |
+| `offered` | 外部的人選得到。缺標題或聯繫方式時是 `false`：補齊之前不提供，不拿別的語言頂替 |
+| `missing` | 還缺哪些欄位（`title`、`contact`、`suggestions`；只缺 `suggestions` 不影響提供） |
+| `from`、`texts` | 每段文字從哪裡來（`own` 自己填的、`default` 預設語言的原文、`converted` 繁簡轉換、`builtin` 內置、`missing` 缺、`empty` 沒填）和實際顯示的內容 |
+
+**模型。** 服務的 `prompt.model` 留空時用 設定 › 自然語言 的模型。`GET /qa-services/{id}/engine` 返回現在實際的情況：
+
+| 欄位 | 意思 |
+| --- | --- |
+| `state` | `ok` 最近一次調用成功；`untested` 配置好了還沒調用過；`failing` 最近一次失敗，答案由規則模板頂上；`off` 沒填 API Key |
+| `uses` | `model` 或 `template`：現在的答案由誰組織 |
+| `model`、`modelFrom` | 會用哪個模型；來自 `service`（這個服務指定）還是 `settings` |
+| `last` | 最近一次調用：時間、成功與否、模型返回的錯誤 |
+| `recent` | 近 7 天外部的提問：`model` 模型回答、`failed` 模型失敗改用規則、`template` 沒有模型、`none` 不需要模型 |
+
+試問結果的 `internal.composer` 和對話記錄的 `composer` 也寫明每個答案怎麼來的：`type` 是 `openrouter`（帶 `model`）、`template` 或 `rule`，`reason` 是 `not_configured`、`model_error`（帶 `error`）、`no_material`、`empty_scope`、`ambiguous`、`realtime` 或 `greeting`；`language: true` 表示資料不是所選的語言、沒有模型翻譯不了。
+
+## 5. 規則和錯誤碼
 
 | 情況 | 返回 |
 | --- | --- |
@@ -111,7 +146,7 @@ curl -s -X POST $API/qa-services/SVC-0001/records/QR-…/gap -H "$KEY"
 | PATCH 裡改訪問方式 | 400 `use_access_endpoint`（用 `PUT /qa-services/{id}/access`） |
 | PATCH 裡改確認記錄 | 400 `read_only`（用 `scope/confirm`、`scope/revoke`） |
 | 提示詞有 T1 錯誤（知識 ID、數字客體、內部網址、屏蔽詞） | 422 `prompt_lint`，`error.problems` 逐項列出 |
-| 上線前檢查不通過 | 422 `launch_check_failed`，`error.problems`：`empty_scope`、`lint_error`、`contact_missing`、`port_disabled`、`code_missing`、`not_tried`、`prompt_lint`（沒配置模型只是提示 `llm_missing`，不擋上線） |
+| 上線前檢查不通過 | 422 `launch_check_failed`，`error.problems`：`empty_scope`、`contact_missing`、`default_language_text`、`port_disabled`、`code_missing`、`not_tried`、`prompt_lint`。只提示、不擋上線的在 `hints`：`lint_error`、`pending`、`language_not_ready`、`llm_missing`、`llm_failing`、`suggestion_unanswerable` |
 | 鏈接名已被使用 | 409 `duplicate_slug` |
 | 刪除上線過的服務 | 409 `ever_live`（只能暫停） |
 | 批准公開、撤下、看「對外看到的樣子」：不在這個服務的開放範圍裡 | 404 `not_in_scope`（批准「不會用到」的內容是 409 `not_in_scope`） |
@@ -121,11 +156,13 @@ curl -s -X POST $API/qa-services/SVC-0001/records/QR-…/gap -H "$KEY"
 | 批准公開：不是指定負責人 | 403 `forbidden` |
 | 批准公開：智能體批准自己帶進範圍的內容 | 403 `four_eyes` |
 | 批准公開：服務只接受人確認 | 403 `human_confirm_required` |
+| 測試模型、翻譯成英文：沒填 API Key | 409 `llm_not_configured` |
+| 翻譯時模型調用失敗 | 502 `llm_error` |
 | 試問超過每個服務每天 200 次 | 429 `trial_limit` |
 
 批准公開一批要麼全部成功、要麼都不寫入（錯誤的 `error.problems` 逐項列出）；`dryRun: true` 只返回每項能不能批准。
 
-## 5. 資料放在哪裡
+## 6. 資料放在哪裡
 
 | 資料 | 位置 |
 | --- | --- |

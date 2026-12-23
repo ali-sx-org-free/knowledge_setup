@@ -4,19 +4,23 @@
 import crypto from 'node:crypto';
 import { HttpError, requireQa, requireRole, qaScopesOf } from './auth.js';
 import { RuleError } from '../store/validity.js';
-import { tr } from '../i18n/index.js';
+import { tr, tk } from '../i18n/index.js';
 import {
-  getService, createService, updateService, publicService, serviceEtag, changedText, viaText, accessLimits, mergePrompt,
+  getService, createService, updateService, publicService, serviceEtag, changedText, viaText, accessLimits, mergePrompt, mergeService,
   QA_STATUS, QA_SCOPE_STATES
 } from '../store/qa-services.js';
 import { buildPublicPrompt, lintPrompt, defaultPromptTexts, CUSTOM_FIELDS } from '../services/public-prompt.js';
-import { resolveOpen, searchSections, PUBLIC_PRINCIPAL } from '../services/public-ask.js';
-import { PROMPT_LIMITS } from '../store/qa-services.js';
+import { resolveOpen, searchFacts, searchSections, PUBLIC_PRINCIPAL } from '../services/public-ask.js';
+import { PROMPT_LIMITS, PAGE_TEXT_FIELDS, REPLY_FIELDS, QA_LANGS } from '../store/qa-services.js';
+import { languageStatus, fieldText, readyLanguages, pageTexts } from '../services/qa-page.js';
+import { textFor } from '../services/qa-lang.js';
 
 const READ = requireQa('qa:read');
 const MANAGE = requireQa('qa:manage');
 const CONFIRM = requireQa('qa:confirm');
 const REVOKE = requireQa('qa:manage', 'qa:confirm');
+const LANG_LABEL = { 'zh-TW': '繁體中文', 'zh-CN': '简体中文', en: 'English' };
+const FIELD_LABEL = { title: tk('頁面標題'), contact: tk('聯繫方式'), suggestions: tk('建議問題') };
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const ok = (res, data, extra = {}, status = 200) => res.status(status).json({ data, ...extra });
@@ -43,7 +47,28 @@ export function qaServiceRoutes(r, ctx) {
   const commitMsg = (svc, what, req) => `對外問答 ${svc.id}：${what}${viaText(req.principal, req.authVia)}`;
   const view = (req, svc) => {
     const access = ctx.settings.qaAccessOf(svc.id);
-    return { ...publicService(svc), etag: serviceEtag(svc), url: urlOf(req, svc), access: { ...svc.access, codeSet: !!access, codeUpdatedAt: access?.updatedAt || null } };
+    return { ...publicService(svc), etag: serviceEtag(svc), url: urlOf(req, svc), languageStatus: languageStatus(svc), access: { ...svc.access, codeSet: !!access, codeUpdatedAt: access?.updatedAt || null } };
+  };
+
+  /**
+   * 現在回答用的是什麼：off 沒有 API Key（用規則模板）、failing 最近一次調用模型失敗（用規則模板）、ok 最近一次調用成功、untested 還沒調用過。
+   * 只看設定不夠：填了模型名稱但 Key 無效、額度用完、模型不存在時，實際用的是規則模板。
+   */
+  const engineView = async (svc, stats = null) => {
+    const recent = (stats || await ctx.qaRecords.stats(svc.id, { days: 7 })).engine;
+    const since = ctx.publicAsk.engineSince || '';
+    const seen = [];
+    const mem = ctx.publicAsk.engines.get(svc.id);
+    if (mem) seen.push(mem);
+    if (recent.lastModelAt) seen.push({ at: recent.lastModelAt, ok: true, model: recent.lastModel });
+    if (recent.lastErrorAt) seen.push({ at: recent.lastErrorAt, ok: false, error: recent.lastError });
+    const last = seen.filter(x => x.at > since).sort((a, b) => b.at.localeCompare(a.at))[0] || null;
+    const state = !ctx.llm.enabled ? 'off' : !last ? 'untested' : last.ok ? 'ok' : 'failing';
+    return {
+      state, uses: state === 'off' || state === 'failing' ? 'template' : 'model', keySet: ctx.llm.enabled,
+      model: svc.prompt.model || ctx.llm.model, modelFrom: svc.prompt.model ? 'service' : 'settings', settingsModel: ctx.llm.model,
+      last, recent: { days: 7, model: recent.model, failed: recent.failed, template: recent.template, none: recent.none }
+    };
   };
 
   /** 上線前檢查（設計 §9.2）：必須項不通過不能上線；建議項只提示。 */
@@ -53,18 +78,29 @@ export function qaServiceRoutes(r, ctx) {
     const hints = [];
     if (!r.counts.inUse) problems.push({ code: 'empty_scope', message: tr('開放範圍裡沒有使用中的內容') });
     const errored = r.items.filter(i => !i.excluded && i.errors);
-    if (errored.length) problems.push({ code: 'lint_error', message: tr('{n} 項有對外體檢錯誤（P1、P2）', { n: errored.length }), ids: errored.map(i => i.id) });
+    // 有錯誤的內容本來就不會用來回答：提醒處理，但不擋上線
+    if (errored.length) hints.push({ code: 'lint_error', message: tr('{n} 項內容有問題，不會用來回答：{list}', { n: errored.length, list: errored.slice(0, 5).map(i => (i.kind === 'doc' ? i.title : i.name)).join(tr('、')) }), ids: errored.map(i => i.id) });
+    if (r.counts.pending - errored.filter(i => i.state === '待確認').length > 0) hints.push({ code: 'pending', message: tr('還有 {n} 項內容等你批准，批准前不會用來回答', { n: r.counts.pending - errored.filter(i => i.state === '待確認').length }) });
     if (!svc.page.contact) problems.push({ code: 'contact_missing', message: tr('還沒有填聯繫方式') });
     if (!ctx.publicQa?.enabled) problems.push({ code: 'port_disabled', message: tr('對外端口沒有啟用：伺服器要設定環境變數 PUBLIC_QA_PORT（或 PUBLIC_QA_MODE=path）') });
     if (svc.access.mode === 'code' && !ctx.settings.qaAccessOf(svc.id)) problems.push({ code: 'code_missing', message: tr('訪問方式是訪問碼，但還沒有設定訪問碼') });
     const trial = await ctx.qaRecords.trialInfo(svc.id);
     if (!trial.count) problems.push({ code: 'not_tried', message: tr('還沒有試問過') });
-    if (!ctx.llm.enabled) hints.push({ code: 'llm_missing', message: tr('建議配置模型：沒有模型時用規則模板，答案生硬，也不支持追問') });
+    const offered = readyLanguages(svc);
+    const def = pageTexts(svc, svc.page.defaultLanguage);
+    if (svc.page.contact && !def.ready) problems.push({ code: 'default_language_text', message: tr('預設語言是 {lang}，但{list}不是用這種語言寫的', { lang: LANG_LABEL[svc.page.defaultLanguage], list: def.missing.map(f => tr(FIELD_LABEL[f] || f)).join(tr('、')) }) });
+    for (const l of svc.page.languages.filter(x => !offered.includes(x))) {
+      // 沒有建議問題不影響提供這種語言，只列真正擋住的
+      hints.push({ code: 'language_not_ready', lang: l, message: tr('{lang} 頁面還缺{list}：補齊之前，外部的人選不到這種語言', { lang: LANG_LABEL[l], list: pageTexts(svc, l).missing.filter(f => f !== 'suggestions').map(f => tr(FIELD_LABEL[f] || f)).join(tr('、')) }) });
+    }
+    const engine = await engineView(svc);
+    if (engine.state === 'off') hints.push({ code: 'llm_missing', message: tr('沒有配置模型（設定 › 自然語言 還沒填 API Key）：答案由規則直接摘錄資料，比較生硬，不支持追問，也不能用英文回答中文資料') });
+    if (engine.state === 'failing') hints.push({ code: 'llm_failing', message: tr('最近一次調用模型 {model} 失敗，現在實際用的是規則模板：{error}', { model: engine.model, error: engine.last.error }) });
     const pl = lintPrompt(S(), svc).filter(x => x.level === 'error');
     if (pl.length) problems.push({ code: 'prompt_lint', message: tr('提示詞有 {n} 項體檢錯誤（T1）', { n: pl.length }) });
     const unanswerable = svc.page.suggestions.filter(q => {
       const res = resolveOpen(S(), r, q);
-      return !res.canonical.length && !res.ambiguous.length && !searchSections(S(), r, q, []).length;
+      return !res.canonical.length && !res.ambiguous.length && !searchFacts(S(), r, q).length && !searchSections(S(), r, q, []).length;
     });
     if (unanswerable.length) hints.push({ code: 'suggestion_unanswerable', message: tr('這些建議問題在開放範圍裡找不到材料：{list}', { list: unanswerable.join(tr('、')) }) });
     return { ok: !problems.length, problems, hints, trial };
@@ -89,11 +125,14 @@ export function qaServiceRoutes(r, ctx) {
       for (const id of ids) {
         const item = r.byId.get(id);
         if (!item || item.state === '不會用到') continue;
-        out[id].push({ id: svc.id, name: svc.name, status: svc.status, state: item.state, excludedSections: item.kind === 'doc' ? item.view.sections.filter(s => !s.used && s.reason !== '空章節').map(s => s.heading) : [] });
+        out[id].push({ id: svc.id, name: svc.name, status: svc.status, state: item.state, excludedSections: item.kind === 'doc' ? item.view.sections.filter(s => !s.used && s.by !== 'blank').map(s => s.heading) : [] });
       }
     }
     ok(res, out);
   });
+
+  // ---- 規則表單的選項：現有的標籤、文件夾、模板和章節
+  r.get('/qa-services/options', READ, (req, res) => ok(res, ctx.qaScope.options()));
 
   // ---- 權限一覽：調用者在對外問答上能做什麼（後台按它顯示按鈕）
   r.get('/qa-services/me', READ, (req, res) => ok(res, { scopes: qaScopesOf(req.principal), isAdmin: !!req.principal.isAdmin, publicQa: { enabled: !!ctx.publicQa?.enabled, mode: ctx.publicQa?.mode || null, base: publicBase(ctx, req) }, llm: ctx.llm.enabled }));
@@ -119,10 +158,10 @@ export function qaServiceRoutes(r, ctx) {
     delete body.etag;
     delete body.confirmSlug;
     if (body.status !== undefined) throw new HttpError(400, tr('狀態請用 POST /qa-services/{id}/status 修改'), 'use_status_endpoint');
-    if (body.prompt !== undefined) {
+    if (body.prompt !== undefined || body.page?.translations !== undefined) {
       const svc = getService(S(), req.params.id);
-      const draft = mergePrompt(svc.prompt, body.prompt);
-      const errors = lintPrompt(S(), svc, draft).filter(x => x.level === 'error');
+      const next = mergeService(svc, { ...(body.page ? { page: body.page } : {}), ...(body.prompt !== undefined ? { prompt: body.prompt } : {}) }, S());
+      const errors = lintPrompt(S(), next).filter(x => x.level === 'error');
       if (errors.length) throw Object.assign(new RuleError(tr('提示詞有體檢錯誤（T1），不能保存'), 422, 'prompt_lint'), { problems: errors });
     }
     const out = await S().tx(req.principal, x => commitMsg(x.svc, x.changed.length ? `修改${changedText(x.changed)}` : '沒有變化', req), t => updateService(S(), t, req.params.id, body, req.principal, { etag, confirmSlug: confirmSlug === true }));
@@ -186,6 +225,55 @@ export function qaServiceRoutes(r, ctx) {
     ok(res, out.result, { commit: out.commit });
   });
 
+  // ---- 挑選內容：知識庫裡的文檔或主體，標明已在範圍裡、能不能公開和原因
+  r.get('/qa-services/:id/candidates', READ, (req, res) => {
+    const svc = getService(S(), req.params.id);
+    const q = req.query;
+    const kind = q.kind === undefined ? 'doc' : String(q.kind);
+    if (!['doc', 'subject'].includes(kind)) throw new HttpError(400, tr('{field} 只能是 {values}，至少一種', { field: 'kind', values: 'doc / subject' }), 'invalid_input');
+    const s = v => (v === undefined ? '' : String(v).trim());
+    const { items, ...page } = ctx.qaScope.candidates(svc, { kind, q: s(q.q), tag: s(q.tag), folder: s(q.folder), type: s(q.type), only: s(q.only), offset: Math.max(0, Number(q.offset) || 0), limit: Math.min(50, Math.max(1, Number(q.limit) || 30)) });
+    ok(res, items, { page });
+  });
+
+  // ---- 現在用哪個模型；真的調用一次看看
+  r.get('/qa-services/:id/engine', READ, async (req, res) => ok(res, await engineView(getService(S(), req.params.id))));
+  r.post('/qa-services/:id/engine/test', MANAGE, async (req, res) => {
+    const svc = getService(S(), req.params.id);
+    if (!ctx.llm.enabled) throw new HttpError(409, tr('還沒有填模型的 API Key：請管理員到 設定 › 自然語言 填寫'), 'llm_not_configured');
+    const model = req.body?.model === undefined ? undefined : mergePrompt(svc.prompt, { model: req.body.model }).model;
+    const result = await ctx.publicAsk.testEngine(svc, model);
+    ok(res, { ...result, engine: await engineView(svc) });
+  });
+
+  // ---- 把預設語言的頁面文字變成另一種語言（只返回草稿，不保存）：中文之間轉換繁簡，中英之間用模型翻譯
+  r.post('/qa-services/:id/translate', MANAGE, async (req, res) => {
+    const svc = getService(S(), req.params.id);
+    const lang = req.body?.lang;
+    if (!QA_LANGS.includes(lang)) throw new HttpError(400, tr('{field} 只能是 {values}，至少一種', { field: 'lang', values: QA_LANGS.join(' / ') }), 'invalid_input');
+    // 可以傳還沒保存的原文（頁面上正在改的）
+    const draft = req.body.page || req.body.prompt ? mergeService(svc, { ...(req.body.page ? { page: req.body.page } : {}), ...(req.body.prompt ? { prompt: req.body.prompt } : {}) }, S()) : svc;
+    const from = draft.page.defaultLanguage;
+    if (from === lang) throw new HttpError(400, tr('這是預設語言，不需要翻譯'), 'invalid_input');
+    const texts = {};
+    const todo = [];
+    for (const f of [...PAGE_TEXT_FIELDS, ...REPLY_FIELDS]) {
+      const src = fieldText(draft, f, from);
+      if (src.from === 'builtin' || src.from === 'empty') continue;
+      const list = Array.isArray(src.value) ? src.value : [src.value];
+      const out = list.map(x => textFor(x, from, lang));
+      out.forEach((x, i) => { if (x === null) todo.push({ f, i, text: list[i] }); });
+      texts[f] = out;
+    }
+    if (todo.length) {
+      if (!ctx.llm.enabled) throw new HttpError(409, tr('翻譯要用模型，但還沒有填模型的 API Key：請管理員到 設定 › 自然語言 填寫，或自己填這種語言的文字'), 'llm_not_configured');
+      let done;
+      try { done = await ctx.publicAsk.translate(todo.map(x => x.text), lang, { model: svc.prompt.model }); } catch (err) { throw new HttpError(502, tr('翻譯失敗：{error}', { error: err.message }), 'llm_error'); }
+      todo.forEach((x, i) => { texts[x.f][x.i] = done[i]; });
+    }
+    ok(res, { lang, texts: Object.fromEntries(Object.entries(texts).map(([f, v]) => [f, f === 'suggestions' ? v.map(x => x.slice(0, 100)) : v[0]])), byModel: todo.length > 0 });
+  });
+
   // ---- 開放範圍
   r.get('/qa-services/:id/scope', READ, (req, res) => {
     const svc = getService(S(), req.params.id);
@@ -246,23 +334,23 @@ export function qaServiceRoutes(r, ctx) {
   });
 
   // ---- 提示詞
-  const promptView = (svc, draft = null) => {
-    const effective = buildPublicPrompt(svc, draft || svc.prompt);
+  const promptView = (svc, draft = null, lang = null) => {
+    const effective = buildPublicPrompt(svc, draft || svc.prompt, QA_LANGS.includes(lang) ? lang : null);
     return {
       language: effective.language,
       defaults: defaultPromptTexts(effective.language),
       custom: draft || svc.prompt,
-      effective: { system: effective.system, sections: effective.sections, rewrite: effective.rewrite, retry: effective.retry, phrases: effective.phrases, version: effective.version, model: effective.model || ctx.llm.model },
+      effective: { system: effective.system, sections: effective.sections, rewrite: effective.rewrite, retry: effective.retry, phrases: effective.phrases, version: effective.version, model: ctx.llm.enabled ? effective.model || ctx.llm.model : null },
       lint: lintPrompt(S(), svc, draft || svc.prompt),
       limits: PROMPT_LIMITS,
       fields: CUSTOM_FIELDS
     };
   };
-  r.get('/qa-services/:id/prompt', READ, (req, res) => ok(res, promptView(getService(S(), req.params.id))));
+  r.get('/qa-services/:id/prompt', READ, (req, res) => ok(res, promptView(getService(S(), req.params.id), null, req.query.lang)));
   r.post('/qa-services/:id/prompt/preview', READ, (req, res) => {
     const svc = getService(S(), req.params.id);
     const draft = mergePrompt(svc.prompt, req.body?.prompt || {});
-    ok(res, promptView(svc, draft));
+    ok(res, promptView(svc, draft, req.body?.lang));
   });
 
   // ---- 試問：不計入統計、不記缺口；可以用草稿定制，compare 時同一個問題兩版各答一次
