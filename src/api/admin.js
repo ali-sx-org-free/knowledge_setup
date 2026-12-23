@@ -118,10 +118,14 @@ export function adminRouter(ctx) {
   });
   r.put('/settings/llm', requireAdmin, (req, res) => {
     ctx.settings.update('llm', req.body || {});
+    // 換了 Key 或模型：以前的失敗不再代表現在的狀態
+    if (ctx.publicAsk) { ctx.publicAsk.engines.clear(); ctx.publicAsk.engineSince = new Date().toISOString(); }
     res.json({ data: ctx.settings.publicSection('llm') });
   });
   r.post('/settings/llm/test', requireAdmin, async (req, res) => {
-    const out = await ctx.llm.chat({ messages: [{ role: 'user', content: '只回答 JSON：{"ok": true}' }], json: true, maxTokens: 20 });
+    const out = await ctx.llm.chat({ messages: [{ role: 'user', content: '只回答 JSON：{"ok": true}' }], json: true, maxTokens: 300 });
+    // 只有連上還不夠：模型要真的有輸出（會先思考的模型在長度太緊時會返回空內容）
+    if (!out.content.trim()) throw new HttpError(502, tr('連上了 {model}，但它返回了空內容：請換一個模型再試', { model: out.model }), 'llm_empty');
     res.json({ data: { ok: true, model: out.model, reply: out.content.slice(0, 200) } });
   });
   r.put('/settings/server', requireAdmin, (req, res) => {

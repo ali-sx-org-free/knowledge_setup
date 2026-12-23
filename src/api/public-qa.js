@@ -5,10 +5,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { serviceBySlug } from '../store/qa-services.js';
+import { serviceBySlug, QA_LANGS } from '../store/qa-services.js';
 import { maskPii, MAX_QUESTION, accessToken, verifyAccessToken } from '../services/public-ask.js';
 import { newRecordId } from '../services/qa-records.js';
 import { RuleError } from '../store/validity.js';
+import { pageTexts, readyLanguages, contactFor } from '../services/qa-page.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PAGE_DIR = path.join(here, '..', '..', 'web', 'public-qa');
@@ -26,10 +27,24 @@ class PublicError extends Error {
   }
 }
 
-const parseCookies = header => Object.fromEntries(String(header || '').split(';').map(p => p.trim().split('=')).filter(([k, v]) => k && v !== undefined).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+// 同一主機上其他網站的 Cookie 可能不是合法的百分號編碼：解不開就原樣用，不要讓整個請求失敗
+const decode = v => { try { return decodeURIComponent(v); } catch { return v; } };
+const parseCookies = header => Object.fromEntries(String(header || '').split(';').map(p => p.trim().split('=')).filter(([k, v]) => k && v !== undefined).map(([k, ...v]) => [k, decode(v.join('='))]));
 
-function notFoundPage(res, mount = '') {
-  res.status(404).type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>404</title><link rel="stylesheet" href="${mount}/_qa/qa.css"></head><body class="qa-missing"><main><h1>服務不存在 · 服务不存在 · Service not found</h1></main></body></html>`);
+const NOT_FOUND = { 'zh-TW': ['zh-Hant', '服務不存在', '請向提供鏈接的人確認地址。'], 'zh-CN': ['zh-Hans', '服务不存在', '请向提供链接的人确认地址。'], en: ['en', 'Service not found', 'Please check the address with the person who gave you the link.'] };
+/** 瀏覽器的語言（沒有就英文）：服務不存在時沒有服務設定可看，只能按瀏覽器選一種。 */
+function browserLang(req) {
+  for (const part of String(req.headers['accept-language'] || '').split(',')) {
+    const s = part.split(';')[0].trim().toLowerCase();
+    if (s.startsWith('zh')) return /^zh-(tw|hk|mo|hant)/.test(s) ? 'zh-TW' : 'zh-CN';
+    if (s.startsWith('en')) return 'en';
+  }
+  return 'en';
+}
+
+function notFoundPage(req, res, mount = '') {
+  const [html, title, text] = NOT_FOUND[browserLang(req)];
+  res.status(404).type('html').send(`<!DOCTYPE html><html lang="${html}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="stylesheet" href="${mount}/_qa/qa.css"></head><body class="qa-missing"><main><h1>${title}</h1><p>${text}</p></main></body></html>`);
 }
 
 /** 對外端口的路由。mount：在主端口下的掛載點（PUBLIC_QA_MODE=path 時是 /qa；獨立端口時為空）。 */
@@ -70,19 +85,19 @@ export function publicQaRouter(ctx, { mount = '' } = {}) {
   const hasAccess = (req, svc) => svc.access.mode !== 'code' || (!!ctx.settings.qaAccessOf(svc.id) && verifyAccessToken(ctx.settings.qaSecret(), svc.id, codeVersion(svc), parseCookies(req.headers.cookie)[cookieName(svc)]));
   const open = (req, svc) => {
     if (svc.status === '草稿') throw new PublicError(403, 'not_open');
-    if (svc.status === '暫停') throw new PublicError(403, 'paused', { contact: svc.page.contact || null });
+    if (svc.status === '暫停') throw new PublicError(403, 'paused');
     if (!hasAccess(req, svc)) throw new PublicError(401, 'code_required');
   };
 
   r.get('/', (req, res) => {
     const slug = ctx.publicQa?.defaultSlug;
     if (slug && serviceBySlug(S(), slug)) return res.redirect(302, `${mount}/${slug}`);
-    notFoundPage(res, mount);
+    notFoundPage(req, res, mount);
   });
 
   r.get('/:slug', (req, res) => {
     const svc = serviceBySlug(S(), req.params.slug);
-    if (!svc) return notFoundPage(res, mount);
+    if (!svc) return notFoundPage(req, res, mount);
     if (svc.access.indexable && svc.access.mode === 'public' && svc.status === '上線') res.setHeader('X-Robots-Tag', 'all');
     res.setHeader('Cache-Control', 'no-cache');
     res.type('html').send(page);
@@ -93,10 +108,19 @@ export function publicQaRouter(ctx, { mount = '' } = {}) {
     const svc = svcOf(req.params.slug);
     res.setHeader('Cache-Control', 'no-store');
     const p = svc.page;
-    if (svc.status === '草稿') return res.json({ data: { status: 'draft', languages: p.languages, defaultLanguage: p.defaultLanguage } });
-    const base = { title: p.title || svc.name, contact: p.contact || null, color: p.color, languages: p.languages, defaultLanguage: p.defaultLanguage, disclaimer: p.disclaimer || null };
+    const languages = readyLanguages(svc);
+    if (svc.status === '草稿') return res.json({ data: { status: 'draft', color: p.color, languages, defaultLanguage: p.defaultLanguage } });
+    const access = hasAccess(req, svc);
+    const open = svc.status === '上線' && access;
+    // 每種語言各給一份：頁面切換語言時整頁一起換，不混用。沒輸入訪問碼之前不給歡迎語和建議問題
+    const texts = Object.fromEntries(languages.map(l => {
+      const x = pageTexts(svc, l);
+      return [l, { title: x.title, contact: x.contact || null, disclaimer: x.disclaimer, ...(open ? { welcome: x.welcome, suggestions: x.suggestions } : {}) }];
+    }));
+    const def = texts[p.defaultLanguage] || texts[languages[0]];
+    const base = { title: def.title, contact: def.contact, color: p.color, languages, defaultLanguage: p.defaultLanguage, texts };
     if (svc.status === '暫停') return res.json({ data: { status: 'paused', ...base } });
-    res.json({ data: { status: 'open', ...base, needCode: !hasAccess(req, svc), welcome: p.welcome || null, suggestions: p.suggestions, maxLength: MAX_QUESTION, followUps: svc.answer.followUps } });
+    res.json({ data: { status: 'open', ...base, needCode: !access, maxLength: MAX_QUESTION, followUps: svc.answer.followUps } });
   });
 
   r.post('/:slug/code', async (req, res) => {
@@ -129,12 +153,12 @@ export function publicQaRouter(ctx, { mount = '' } = {}) {
     const ipHash = ctx.publicAsk.ipHash(req.ip);
     const limited = ctx.publicAsk.limiter.check(svc, ipHash);
     if (limited) {
-      await ctx.qaRecords.append({ id: newRecordId(), serviceId: svc.id, at: new Date().toISOString(), session: typeof b.session === 'string' ? b.session.slice(0, 64) : null, lang: b.lang || null, question: maskPii(question), result: '超限', answered: false, answer: null, sources: [], realtime: false, used: [], limit: limited, ipHash, feedback: null });
-      throw new PublicError(429, limited, { contact: svc.page.contact || null });
+      await ctx.qaRecords.append({ id: newRecordId(), serviceId: svc.id, at: new Date().toISOString(), session: typeof b.session === 'string' ? b.session.slice(0, 64) : null, lang: QA_LANGS.includes(b.lang) ? b.lang : null, question: maskPii(question), result: '超限', answered: false, answer: null, sources: [], realtime: false, used: [], limit: limited, ipHash, feedback: null });
+      throw new PublicError(429, limited, { contact: contactFor(svc, b.lang) });
     }
     ctx.publicAsk.limiter.hit(svc, ipHash);
     const out = await ctx.publicAsk.ask(svc, { question, session: b.session, lang: b.lang, choice: b.choice }, { ipHash });
-    res.json({ data: { ...out.public, contact: svc.page.contact || null } });
+    res.json({ data: { ...out.public, contact: contactFor(svc, b.lang) } });
   });
 
   r.post('/:slug/feedback', async (req, res) => {
@@ -153,7 +177,7 @@ export function publicQaRouter(ctx, { mount = '' } = {}) {
   });
 
   r.use((req, res) => {
-    if (req.method === 'GET' && req.accepts(['html', 'json']) === 'html') return notFoundPage(res, mount);
+    if (req.method === 'GET' && req.accepts(['html', 'json']) === 'html') return notFoundPage(req, res, mount);
     res.status(404).json({ error: { code: 'not_found' } });
   });
 

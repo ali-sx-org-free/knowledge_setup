@@ -289,6 +289,29 @@ export class KnowledgeStore {
     this.lazyDirty.clear();
   }
 
+  /** 還沒寫進檔案的統計和缺口（每 30 秒寫一次）。 */
+  snapshotLazy() {
+    const out = [];
+    for (const key of this.lazyDirty) {
+      const [kind, id] = key.split(':');
+      const doc = key === 'usage' ? this.usage : this[COLLECTION[kind]].get(id);
+      if (doc) out.push([key, structuredClone(doc)]);
+    }
+    return out;
+  }
+
+  /** 事務失敗後重新載入，放回還沒寫進檔案的統計和缺口：它們和這次修改無關，丟了編號還會給別的缺口用。 */
+  restoreLazy(snapshot) {
+    for (const [key, doc] of snapshot) {
+      if (key === 'usage') this.usage = doc;
+      else {
+        this[COLLECTION[key.split(':')[0]]].set(doc.id, doc);
+        this.bumpCounter(doc.id);
+      }
+      this.lazyDirty.add(key);
+    }
+  }
+
   /**
    * 執行一個寫入事務。fn 只修改記憶體並以 t.touch() 標記；成功後寫檔並提交。
    * 任何錯誤都會丟棄記憶體修改並從磁碟重新載入。
@@ -309,11 +332,13 @@ export class KnowledgeStore {
         warn: w => t.warnings.push(w)
       };
       let result;
+      const lazy = this.snapshotLazy();
       this.gen++;
       try {
         result = await fn(t);
       } catch (err) {
         await this.load();
+        this.restoreLazy(lazy);
         throw err;
       } finally {
         this.gen++;
@@ -322,6 +347,7 @@ export class KnowledgeStore {
         await this.persist(t);
       } catch (err) {
         await this.revertWorkingTree();
+        this.restoreLazy(lazy);
         throw err;
       }
       const src = sourceOf(principal);

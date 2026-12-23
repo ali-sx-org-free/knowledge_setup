@@ -92,6 +92,8 @@ export function toast(text, ms = 3200, action = null) {
  */
 export function modal(title, html, action, opts = {}) {
   $('#dialog-title').textContent = title;
+  // 上一個對話框掛在內容容器上的事件不留給下一個
+  for (const k of ['onclick', 'onchange', 'oninput']) $('#dialog-content')[k] = null;
   $('#dialog-content').innerHTML = html;
   $('#dialog').classList.toggle('wide', !!opts.wide);
   const note = $('#dialog-note');

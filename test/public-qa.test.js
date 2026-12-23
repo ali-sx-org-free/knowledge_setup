@@ -305,6 +305,11 @@ test('管理 API 權限：qa:read / qa:manage / qa:confirm、人類負責人自�
     // 四眼：智能體自己單獨加入的主體，不能自己批准
     r = await manager('PATCH', `/api/v1/qa-services/${id}`, { scope: { subjects: { include: ['S-INV-0001'] } }, etag: svc.etag });
     assert.equal(r.status, 200, JSON.stringify(r.body));
+    // 它只有 L1 的知識：沒有能公開的內容，不進待批准；允許用還沒確認的知識後才需要批准
+    assert.equal((await manager('GET', `/api/v1/qa-services/${id}/scope`)).body.data.items.find(i => i.id === 'S-INV-0001').state, '不會用到');
+    svc = (await s.admin('GET', `/api/v1/qa-services/${id}`)).body.data;
+    r = await manager('PATCH', `/api/v1/qa-services/${id}`, { scope: { subjects: { allowL1: true } }, etag: svc.etag });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
     let item = (await manager('GET', `/api/v1/qa-services/${id}/scope`)).body.data.items.find(i => i.id === 'S-INV-0001');
     assert.ok(item, '單獨加入的主體在範圍裡');
     assert.equal(item.state, '待確認', JSON.stringify(item));
