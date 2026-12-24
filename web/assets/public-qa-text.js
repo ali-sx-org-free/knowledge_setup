@@ -29,6 +29,8 @@ export async function pageTab(box, st) {
     ? { ...Object.fromEntries(TEXTS.map(([k]) => [k, svc.page[k]])), ...Object.fromEntries(REPLIES.map(([k]) => [k, svc.prompt[k] || ''])) }
     : svc.page.translations?.[l] || {});
   let edits = {};
+  // 右邊基本設定裡還沒保存的值：切換語言、翻譯都會重畫表單，重畫前由 collect() 記下
+  let basics = null;
   const builtin = {};
   for (const [l] of LANGS) builtin[l] = (await get(`${API}/${st.svc.id}/prompt?lang=${l}`)).defaults;
   const isDef = l => l === st.svc.page.defaultLanguage;
@@ -62,6 +64,7 @@ export async function pageTab(box, st) {
     const p = svc.page;
     const vals = cur(lang);
     const def = isDef(lang);
+    const b = basics || { name: svc.name, slug: svc.slug, color: p.color, languages: p.languages, defaultLanguage: p.defaultLanguage };
     const row = ([k, label, why, rows, max]) => {
       const fb = fallback(lang, k);
       const attrs = `data-text="${k}" placeholder="${esc(fb.value)}" ${ro}`;
@@ -73,11 +76,11 @@ export async function pageTab(box, st) {
       : lang === 'en' ? t('英文要單獨填。可以先按「用模型翻譯」生成一份，看過再保存。頁面上不會拿中文頂替。') : t('這種中文會由預設語言自動轉換，通常不用填；想用不同說法時才填。');
     box.innerHTML = `<form id="qa-page" class="two-col"><div class="stack">${panel(esc(t('外部的人看到的文字')), `<div class="panel-body">${tabs}${lead(tip)}${!def && can('qa:manage') ? `<div class="actions"><button type="button" class="button" id="qa-tr">${esc(lang === 'en' || p.defaultLanguage === 'en' ? t('用模型翻譯') : t('自動轉換成{lang}', { lang: langName(lang) }))}</button></div>` : ''}${TEXTS.map(row).join('')}<details class="qa-more" ${REPLIES.some(([k]) => text(vals[k])) ? 'open' : ''}><summary>${esc(t('固定回覆（通常不用改）'))}</summary><p class="muted">${esc(t('寫 {name} 的地方會換成上面填的聯繫方式。', { name: CONTACT_VAR[locale()] || CONTACT_VAR['zh-TW'] }))}</p>${REPLIES.map(row).join('')}</details></div>`)}</div>
       <div class="stack">${panel(esc(t('手機上的樣子')), `<div class="panel-body"><div class="qa-phone" id="qa-phone"></div></div>`)}${panel(esc(t('基本設定')), `<div class="panel-body">
-        ${field(t('服務名稱（只有後台看得到）'), input('name', svc.name, `required ${ro}`))}
-        ${field(t('鏈接名（網址最後一段）'), input('slug', svc.slug, `required ${ro}`), svc.everLive ? t('已經上線過：改了以後，之前發出去的鏈接會打不開') : t('只能用小寫字母、數字和 -，3～32 字'))}
-        ${field(t('主色'), input('color', p.color, `type="color" ${ro}`))}
-        <fieldset class="field-set"><legend>${esc(t('提供哪些語言'))}</legend>${LANGS.map(([k, n]) => `<label class="check"><input type="checkbox" name="lang" value="${k}" ${p.languages.includes(k) ? 'checked' : ''} ${ro}> ${esc(n)}</label>`).join('')}</fieldset>
-        ${field(t('預設語言'), select('defaultLanguage', LANGS.filter(([k]) => p.languages.includes(k)), p.defaultLanguage, ro), t('對方瀏覽器的語言不在上面幾種裡時，用這一種'))}
+        ${field(t('服務名稱（只有後台看得到）'), input('name', b.name, `required ${ro}`))}
+        ${field(t('鏈接名（網址最後一段）'), input('slug', b.slug, `required ${ro}`), svc.everLive ? t('已經上線過：改了以後，之前發出去的鏈接會打不開') : t('只能用小寫字母、數字和 -，3～32 字'))}
+        ${field(t('主色'), input('color', b.color, `type="color" ${ro}`))}
+        <fieldset class="field-set"><legend>${esc(t('提供哪些語言'))}</legend>${LANGS.map(([k, n]) => `<label class="check"><input type="checkbox" name="lang" value="${k}" ${b.languages.includes(k) ? 'checked' : ''} ${ro}> ${esc(n)}</label>`).join('')}</fieldset>
+        ${field(t('預設語言'), select('defaultLanguage', LANGS.filter(([k]) => p.languages.includes(k)), b.defaultLanguage, ro), t('對方瀏覽器的語言不在上面幾種裡時，用這一種'))}
       </div>`)}</div>
       ${can('qa:manage') ? `<div class="qa-savebar"><button class="button primary">${esc(t('保存'))}</button><span id="qa-dirty"></span></div>` : ''}</form>`;
     preview();
@@ -93,6 +96,7 @@ export async function pageTab(box, st) {
       if (text(v) !== text(base[k])) next[k] = v;
     }
     if (Object.keys(next).length) edits[lang] = next; else delete edits[lang];
+    basics = { ...Object.fromEntries(['name', 'slug', 'color', 'defaultLanguage'].map(k => [k, f.elements[k].value])), languages: $$('input[name=lang]:checked', f).map(x => x.value) };
   };
   const markDirty = () => { const el = $('#qa-dirty'); if (el) el.textContent = dirty() ? t('有還沒保存的修改：{list}', { list: joinList(Object.keys(edits).map(langName)) }) : ''; };
   const preview = () => {
@@ -141,6 +145,7 @@ export async function pageTab(box, st) {
       // 換預設語言放在文字保存之後：這時每段文字都已經歸到自己的語言名下
       if (nextDef !== st.svc.page.defaultLanguage && page.languages.includes(nextDef)) await save(st, { page: { defaultLanguage: nextDef } });
       edits = {};
+      basics = null;
       if (!st.svc.page.languages.includes(lang)) lang = st.svc.page.defaultLanguage;
       draw();
     } catch (err) { showError(err, f); }
