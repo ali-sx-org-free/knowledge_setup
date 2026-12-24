@@ -68,7 +68,7 @@ async function open(t, tab, body = {}) {
 const SAVE = '#qa-prompt .qa-savebar button.primary';
 const value = (page, name, form = '#qa-prompt') => page.locator(`${form} [name="${name}"]`).inputValue();
 /** 左右兩欄的位置；提示插進雙欄表單時會佔掉第一格，這裡就會變。 */
-const columns = page => page.locator('#qa-prompt > .stack').evaluateAll(list => list.map(e => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y + window.scrollY), width: Math.round(r.width) }; }));
+const columns = (page, form = '#qa-prompt') => page.locator(`${form} > .stack`).evaluateAll(list => list.map(e => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y + window.scrollY), width: Math.round(r.width) }; }));
 
 ui('回答設置：短、適中、長都以數字送出並保存；測試問題留空或填了都能存', async t => {
   const p = await open(t, 'answer');
@@ -177,17 +177,62 @@ ui('頁面文字：兩種語言的文字和基本設定一次保存，重新打�
   const zh = { title: '庫存小幫手', welcome: '你好，想問什麼？', suggestions: '可售庫存是什麼意思？\n怎麼補貨？', contact: '客服 400-111-2222', disclaimer: '僅供參考' };
   const en = { title: 'Stock helper', contact: 'Support: 400-111-2222' };
   const base = { name: '改過的名稱', slug: 'ui-renamed', color: '#aa3366' };
-  for (const [k, x] of Object.entries(zh)) await p.page.fill(`#qa-page [name=${k}]`, x);
+  for (const [k, x] of Object.entries({ ...zh, ...base })) await p.page.fill(`#qa-page [name=${k}]`, x);
   await p.page.click('#qa-page [data-lang=en]');
   for (const [k, x] of Object.entries(en)) await p.page.fill(`#qa-page [name=${k}]`, x);
-  // 基本設定最後才填：切換語言會重畫表單，現在不會留住還沒保存的基本設定（已知問題，未在這裡斷言）
-  for (const [k, x] of Object.entries(base)) await p.page.fill(`#qa-page [name=${k}]`, x);
   await p.submit('#qa-page .qa-savebar button.primary');
   await p.goto();
   for (const [k, x] of Object.entries({ ...zh, ...base })) assert.equal(await v(k), x, k);
   await p.page.click('#qa-page [data-lang=en]');
   for (const [k, x] of Object.entries(en)) assert.equal(await v(k), x, `en ${k}`);
   assert.deepEqual(p.errors, []);
+});
+
+ui('頁面文字：沒保存就切換語言，基本設定的修改還在，保存後重新打開也在', async t => {
+  const p = await open(t, 'page');
+  const v = name => value(p.page, name, '#qa-page');
+  const langs = () => p.page.locator('#qa-page [name=lang]:checked').evaluateAll(list => list.map(e => e.value));
+  const base = { name: '改過的名稱', slug: `ui-lang-${n}`, color: '#aa3366' };
+  for (const [k, x] of Object.entries(base)) await p.page.fill(`#qa-page [name=${k}]`, x);
+  await p.page.uncheck('#qa-page [name=lang][value=en]');
+  await p.page.selectOption('#qa-page [name=defaultLanguage]', 'zh-CN');
+  const same = async when => {
+    for (const [k, x] of Object.entries({ ...base, defaultLanguage: 'zh-CN' })) assert.equal(await v(k), x, `${when}：${k}`);
+    assert.deepEqual(await langs(), ['zh-TW', 'zh-CN'], `${when}：語言`);
+  };
+  for (const l of ['zh-CN', 'zh-TW']) { await p.page.click(`#qa-page [data-lang=${l}]`); await same(`切到 ${l}`); }
+  assert.equal(p.sent('PATCH').length, 0, '切換語言不保存');
+  // 換預設語言分兩次保存：等第二次完成、表單重畫後再看
+  await Promise.all([p.page.waitForResponse(async r => r.request().method() === 'PATCH' && !!r.request().postDataJSON().page?.defaultLanguage), p.page.click('#qa-page .qa-savebar button.primary')]);
+  await p.goto();
+  await same('重新打開');
+  const svc = await p.service();
+  assert.deepEqual({ name: svc.name, slug: svc.slug, color: svc.page.color.toLowerCase(), languages: svc.page.languages, defaultLanguage: svc.page.defaultLanguage }, { ...base, languages: ['zh-TW', 'zh-CN'], defaultLanguage: 'zh-CN' });
+  assert.deepEqual(p.errors, []);
+});
+
+ui('保存失敗的提示：在三張雙欄表單裡都橫跨兩欄，左右兩欄的左右位置和寬度不變，已填的還在', async t => {
+  const p = await open(t, 'page');
+  const forms = [
+    ['page', '#qa-page', '.qa-savebar button.primary', f => p.page.fill(`${f} [name=slug]`, 'A'), 'slug', 'A'],
+    ['answer', '#qa-prompt', '.qa-savebar button.primary', async f => { await p.page.click('.qa-adv > summary'); await p.page.fill(`${f} [name=terms]`, '這一行沒有等號'); }, 'terms', '這一行沒有等號'],
+    ['access', '#qa-access', 'button.primary', async f => { await p.page.fill(`${f} [name=dailyCap]`, '77'); await p.page.route(`**${p.url}/access`, r => r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'invalid_input', message: '測試用的錯誤' } }) })); }, 'dailyCap', '77']
+  ];
+  for (const [tab, form, button, spoil, name, kept] of forms) {
+    await p.goto(tab);
+    await spoil(form);
+    const before = await columns(p.page, form);
+    await p.page.click(`${form} ${button}`);
+    const tip = p.page.locator(`${form} > .form-error`);
+    await tip.waitFor();
+    assert.ok((await tip.textContent()).trim(), `${tab}：寫明原因`);
+    const after = await columns(p.page, form);
+    assert.deepEqual(after.map(c => [c.x, c.width]), before.map(c => [c.x, c.width]), `${tab}：兩欄沒有換位置`);
+    assert.equal(after[0].y, after[1].y, `${tab}：兩欄仍然並排`);
+    const box = await tip.boundingBox();
+    assert.ok(Math.abs(box.width - (after[1].x + after[1].width - after[0].x)) <= 2, `${tab}：提示橫跨兩欄`);
+    assert.equal(await value(p.page, name, form), kept, `${tab}：已填的還在`);
+  }
 });
 
 ui('誰能問：公開、次數上限和保留天數保存後重新打開都在；改成要訪問碼時當場給出訪問碼', async t => {

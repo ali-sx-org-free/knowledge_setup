@@ -55,6 +55,8 @@ td .actions{flex-wrap:nowrap}
 .inline-form label.field+label.field{margin-top:0}
 .dialog-body label.field{margin-top:12px}
 .dialog-body label.field:first-child,.dialog-body .form-error+label.field{margin-top:0}
+/* 保存失敗的提示放在雙欄表單最上面時橫跨兩欄，不佔掉左欄的位置 */
+.two-col>.form-error{grid-column:1/-1}
 .dialog-body textarea{min-height:90px}
 .dialog-body textarea.code{min-height:280px}
 label.field small{font-size:11px}
