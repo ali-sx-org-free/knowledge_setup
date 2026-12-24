@@ -626,7 +626,7 @@ POST /api/v1/docs
 
 ¹ 文檔或所在文件夾指定了 `ownerIds` 時，必須是其中之一（與主體的 `ownerIds` 規則相同）。
 
-² 只有疊加了附加權限 `docs:publish` 的「智能體 + 貢獻者」金鑰（授權發布）：兩種模板都能發布，但不能退回、廢止、複審；必須附審閱過的草稿 `etag`，同樣受 ¹ 和四眼限制。其他智能體和管道 403 `agent_cannot_publish`。
+² 只有疊加了附加權限 `docs:publish` 的「智能體 + 貢獻者」金鑰（授權發布）：兩種模板都能發布，但不能退回、廢止、複審（這些要另一項附加權限 `docs:manage`，見 [doc-publish.md §3.5](../api/doc-publish.md#35-整理權限docsmanage)）；必須附審閱過的草稿 `etag`，同樣受 ¹ 和四眼限制。其他智能體和管道 403 `agent_cannot_publish`。
 
 其他：
 
