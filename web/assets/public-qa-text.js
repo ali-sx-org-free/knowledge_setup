@@ -230,14 +230,14 @@ export async function answerTab(box, st) {
         out.innerHTML = `<p class="muted">${esc(t('正在回答…'))}</p>`;
         const r = (await post(`${API}/${svc.id}/trial`, { questions: d.testQuestions.slice(0, 10), prompt: d, compare: true })).data;
         out.innerHTML = r.results.map(x => `<section class="qa-cmp"><h4>${esc(x.question)}</h4><div><div><small>${esc(t('現在'))}</small>${answerCell(x.current)}</div><div><small>${esc(t('改了以後'))}</small>${answerCell(x.draft || x.current)}</div></div></section>`).join('');
-      } catch (err) { out.innerHTML = ''; showError(err, form); }
+      } catch (err) { out.innerHTML = ''; showError(err, out); }
     }
   };
   form.onsubmit = async e => {
     e.preventDefault();
     try {
       const el = form.elements;
-      const r = await save(st, { audience: el.audience.value.trim(), answer: { length: Number(el.length.value), citations: el.citations.value, followUps: Number(el.followUps.value), recordGaps: el.recordGaps.checked }, prompt: draft() });
+      const r = await save(st, { audience: el.audience.value.trim(), answer: { length: Number(el.namedItem('length').value), citations: el.citations.value, followUps: Number(el.followUps.value), recordGaps: el.recordGaps.checked }, prompt: draft() });
       if (r) await answerTab(box, st);
     } catch (err) {
       showError(err, form);

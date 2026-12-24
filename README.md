@@ -305,7 +305,7 @@ curl -s -H 'Accept-Language: zh-CN' http://localhost:8080/api/v1/schema  # 簡�
 
 | 流水綫 | 觸發 | 內容 |
 | --- | --- | --- |
-| `CI` | 每個 PR、推送到 main | 測試（Node 22 / 24，安裝 sshd 跑 SSH 部署金鑰端到端）；構建容器映像並確認能登入；打包發佈包；在 Linux、macOS（系統自帶 bash 3.2）、Windows（PowerShell 5.1）上跑一鍵安裝冒煙測試 |
+| `CI` | 每個 PR、推送到 main | 測試（Node 22 / 24，安裝 sshd 跑 SSH 部署金鑰端到端，安裝 Chromium 跑後台頁面的瀏覽器測試）；構建容器映像並確認能登入；打包發佈包；在 Linux、macOS（系統自帶 bash 3.2）、Windows（PowerShell 5.1）上跑一鍵安裝冒煙測試 |
 | `Release` | 推送 `v*` 標籤 | 測試 → 打包 → 冒煙測試 → 建立 GitHub Release，上傳發佈包（`.tar.gz` / `.zip`，已含依賴）、`install.sh`、`install.ps1`、`SHA256SUMS` |
 
 一鍵安裝的冒煙測試在本機模擬 4 個下載來源（正常、不可達、很慢、發佈包被篡改），確認腳本選最快的來源、拒絕被篡改的包並回退、升級時資料保留；同時真實地從 nodejs.org 下載 Node.js（Windows 另從 GitHub 下載 MinGit）。
@@ -324,6 +324,7 @@ git tag v0.2.0 && git push origin v0.2.0  # 標籤必須與 package.json 一致�
 ```bash
 npm run dev     # 監聽修改自動重啟
 npm test        # 37 項：模型規則 + 端到端（含 OpenRouter 模擬、Git 遠端推送與回拉、經本機 sshd 的 SSH 部署金鑰、多語言；沒有 OpenSSH 時相關項跳過）
+npx playwright-core install --only-shell chromium # 只需一次：後台頁面的瀏覽器測試要用；沒裝時本機跳過、CI 上算失敗
 npm run i18n:check # 檢查簡中、英文字典是否覆蓋全部介面與訊息文字
 npm run seed    # 命令列載入示例資料
 npm run ssh-key # 顯示 SSH 部署金鑰的公鑰（沒有時產生）
