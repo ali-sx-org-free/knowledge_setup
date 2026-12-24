@@ -1,5 +1,5 @@
 // 文檔體檢 D1–D14（設計文件 §9.3；D13 附件見 docs/design/document-attachments.md §6.2；D14 聯審組件見 docs/design/usecase-review.md §8）：讓文檔對智能體和檢索系統友好，人也讀得懂。
-// 用例文檔另加 U1–U12（docs/design/code-knowledge-usecases.md §7.3、docs/design/usecase-nesting.md §7.4）。
+// 用例文檔另加 U1–U14（docs/design/code-knowledge-usecases.md §7.3、docs/design/usecase-nesting.md §7.4、docs/design/usecase-readability.md §6）。
 // 返回 [{ rule, level: error|warning|info, message, section?, line?, field? }]。
 // phase：save 保存時（缺項只提醒）、submit 提交審閱、publish 發布（缺項是錯誤）。錯誤阻止提交和發布；D10 機密阻止保存。
 import { DYNAMIC_RE } from './ask.js';
@@ -117,7 +117,7 @@ export function lintDoc(lib, { id, meta, body, folder }, { phase = 'save', field
     });
     // D12 管理文檔的負責人
     if (tpl.purpose === '管理' && !String(meta.owner || '').trim() && !(meta.ownerIds || []).length) add('D12', strict ? 'error' : 'warning', tr('管理文檔需要負責人（owner）'));
-    // U1–U12 用例的路徑和包含（見 services/usecase.js）
+    // U1–U14 用例的路徑、包含和場景（見 services/usecase.js）
     if (isUsecaseTemplate(tpl)) {
       const parsed = parseUsecase(text);
       for (const p of lintUsecase(lib, { body: text, parsed, phase, id, meta, coPublish })) problems.push({ ...p, ...(p.line ? { section: sectionAt(sections, p.line) } : {}) });

@@ -1,5 +1,6 @@
-// 用例（代碼知識，見 docs/design/code-knowledge-usecases.md）：路徑的解析與生成、體檢 U1–U12、代碼引用索引、
+// 用例（代碼知識，見 docs/design/code-knowledge-usecases.md）：路徑的解析與生成、體檢 U1–U14、代碼引用索引、
 // 用例卡、反查、主體上的「經過它的用例」、發布時「可以沉澱的知識」。
+// 場景（docs/design/usecase-readability.md）：「## 場景」一節寫明一次次請求實際走了哪幾步，體檢 U13、U14。
 // 用例嵌套（docs/design/usecase-nesting.md）：包含步驟「n. [[DOC-…]]：一句話」、包含圖、包含的狀態、循環與層數、展開。
 // 用例是文檔庫裡模板 kind 為 usecase 的文檔；步驟寫在正文的「主路徑」「分支」裡，不是斷言。
 // 代碼引用（code:// 等）只進記憶體索引，不帶有效性；知識依賴它時才升格為「代碼符號」客體。
@@ -8,6 +9,7 @@ import { RuleError } from '../store/validity.js';
 import { isUsecaseTemplate } from '../store/doc-templates.js';
 import { LEVEL_INFO, kindOfId } from '../store/model.js';
 import { tr, tk, currentLocale } from '../i18n/index.js';
+import { callStack, stepKey, stepIndex, isSync, nameLength, SCENARIO_LIMITS } from '../../web/assets/usecase-model.js';
 
 // ---------------------------------------------------------------- 寫法
 /** 章節：鍵 → 三種語言的標題（小寫比對）。順序就是模板的章節順序。 */
@@ -16,6 +18,7 @@ export const UC_SECTIONS = {
   preconditions: ['前置條件', '前置条件', 'Preconditions'],
   main: ['主路徑', '主路径', 'Main path'],
   branches: ['分支', '分支', 'Branches'],
+  scenarios: ['場景', '场景', 'Scenarios'],
   constraints: ['規則與約束', '规则与约束', 'Rules and constraints'],
   unknowns: ['已知未知', '已知未知', 'Known unknowns'],
   changes: ['變更說明', '变更说明', 'Change notes']
@@ -43,6 +46,23 @@ const stepKeyOf = word => {
   for (const [k, names] of Object.entries(STEP_KEYS)) if (names.includes(w)) return k;
   return null;
 };
+
+/** 場景裡一次請求的子項：鍵 → 三種語言的寫法（第一個是繁體，用來生成）。 */
+export const REQUEST_KEYS = {
+  time: ['時間', '时间', 'when', 'time'],
+  via: ['經', '经', 'via'],
+  steps: ['走', '走', 'steps', 'step'],
+  result: ['返回', '返回', 'returns', 'return', 'result', '處理結果', '处理结果'],
+  state: ['狀態', '状态', 'state', 'status'],
+  note: ['說明', '说明', 'note']
+};
+const requestKeyOf = word => {
+  const w = String(word || '').trim().toLowerCase();
+  for (const [k, names] of Object.entries(REQUEST_KEYS)) if (names.includes(w)) return k;
+  return null;
+};
+const DONE_RE = /\s*[（(]\s*(?:完結|完结|done)\s*[)）]\s*$/i;
+const DONE_OUT = ['（完結）', '（完结）', ' (done)'];
 
 /** 句末標記：〈未追蹤〉沒追下去；〈推測〉只憑經驗、沒有代碼引用。 */
 export const MARKS = { untraced: ['未追蹤', '未追踪', 'untraced'], guess: ['推測', '推测', 'inferred'] };
@@ -117,13 +137,14 @@ const plainOf = text => String(text || '').replace(/`/g, '').replace(/\s+/g, ' '
 export function parseUsecase(body) {
   const text = String(body || '').replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?-->/g, m => m.replace(/[^\n]/g, ''));
   const lines = text.split('\n');
-  const out = { paths: [], constraints: [], unknowns: [], sections: {}, issues: [], longCode: [] };
+  const out = { paths: [], scenarios: [], constraints: [], unknowns: [], sections: {}, issues: [], longCode: [] };
   let sec = null;
   let branch = null;
   let path = null;
   let step = null;
   let sub = null;
   let fence = null;
+  const scn = scenarioReader();
   const issue = (rule, level, message, line) => out.issues.push({ rule, level, message, line });
   const newPath = p => { out.paths.push(p); path = p; step = null; sub = null; };
   lines.forEach((line, i) => {
@@ -139,13 +160,15 @@ export function parseUsecase(body) {
       sec = sectionKeyOf(h[2]);
       if (sec) out.sections[sec] ||= { heading: h[2].trim(), line: no };
       branch = null; step = null; sub = null; path = null;
+      if (sec === 'scenarios') { scn.section(no); return; }
       if (sec === 'main') newPath({ key: 'main', id: null, name: h[2].trim(), heading: h[2].trim(), from: null, line: no, steps: [] });
       return;
     }
+    if (sec === 'scenarios') { scn.line(line, no, h); return; }
     if (h && h[1].length === 3 && sec === 'branches') {
       const b = parseBranchHeading(h[2]);
       branch = b;
-      newPath({ key: b.id || `b${out.paths.length}`, id: b.id, name: b.name, heading: h[2].trim(), from: b.from, line: no, steps: [] });
+      newPath({ key: b.id || `b${out.paths.length}`, id: b.id, name: b.name, heading: h[2].trim(), from: b.from, ...(b.then ? { then: b.then } : {}), line: no, steps: [] });
       if (!b.id || !b.from) issue('U2', 'error', tr('分支標題寫成「2a 名稱（從第 2 步）」：{heading}', { heading: h[2].trim() }), no);
       return;
     }
@@ -187,16 +210,161 @@ export function parseUsecase(body) {
     }
   });
   if (fence && lines.length - fence.line > 10) out.longCode.push({ line: fence.line, lines: lines.length - fence.line });
+  const read = scn.finish(out.paths);
+  out.scenarios = read.scenarios;
+  if (read.text) out.scenarioText = read.text;
+  out.issues.push(...read.issues);
   return out;
 }
 
-/** 分支標題：「2a 無倉可用（從第 2 步）」→ { id: '2a', name: '無倉可用', from: 2 }。 */
+/**
+ * 分支標題：「2a 無倉可用（從第 2 步）」→ { id: '2a', name: '無倉可用', from: 2 }。
+ * 走完之後去哪裡可以寫明：「（從第 3 步，結束）」→ then: 'end'；「（從第 2 步，回到第 3 步）」→ then: 3；沒寫就沒有 then。
+ */
 export function parseBranchHeading(heading) {
   const h = String(heading || '').trim();
-  const m = /^(\d+[a-z])\s+(.+?)\s*[（(]\s*(?:從第|从第|from step)\s*(\d+)\s*步?\s*[)）]\s*$/i.exec(h);
-  if (m) return { id: m[1].toLowerCase(), name: m[2].trim(), from: Number(m[3]) };
+  const m = /^(\d+[a-z])\s+(.+?)\s*[（(]\s*(?:從第|从第|from step)\s*(\d+)\s*步?\s*(?:[，,；;]\s*(?:(結束|结束|ends?)|(?:回到第|back to step)\s*(\d+)\s*步?)\s*)?[)）]\s*$/i.exec(h);
+  if (m) return { id: m[1].toLowerCase(), name: m[2].trim(), from: Number(m[3]), ...(m[4] ? { then: 'end' } : m[5] ? { then: Number(m[5]) } : {}) };
   const id = /^(\d+[a-z])\b\s*(.*)$/i.exec(h);
   return { id: id ? id[1].toLowerCase() : null, name: id ? id[2].trim() || h : h, from: id ? Number(id[1].replace(/[a-z]/i, '')) || null : null };
+}
+
+/** 場景的「走」：1、2、3a.1（也收 main.1）。返回 { steps: [編號], check: [待核對的編號], bad: [不認識的寫法] }。 */
+export function parseStepRefs(value) {
+  const out = { steps: [], check: [], bad: [] };
+  const list = Array.isArray(value) ? value : String(value || '').replace(/`/g, '').split(/[、,，;；→\s]+/);
+  for (const x of list) {
+    const raw = String(x ?? '').trim();
+    if (!raw) continue;
+    const m = /^(?:main\.)?(\d+|\d+[a-z]\.\d+)(\?)?$/i.exec(raw);
+    if (!m) { out.bad.push(raw); continue; }
+    const key = m[1].toLowerCase();
+    out.steps.push(key);
+    if (m[2]) out.check.push(key);
+  }
+  return out;
+}
+
+/** 請求的「經」：和步驟的寫法相同，但發起方可以是純文字（參觀者、調度服務），不必是登記過的系統。 */
+export function parseRequestVia(text) {
+  const v = String(text || '').trim();
+  const ref = FROM_WORDS.exec(v);
+  if (ref) { const x = parseVia(v); return { type: x.type, through: x.through, from: x.from ? { id: x.from } : null }; }
+  const m = /^(.*?)(?:[，,;；]\s*|\s+)(?:從|从|from\s)\s*([^，,;；]+)$/i.exec(v) || /^()(?:從|从|from\s)\s*([^，,;；]+)$/i.exec(v);
+  const { type, through } = parseVia(m ? m[1] : v);
+  return { type, through, from: m ? { name: plainOf(m[2]) } : null };
+}
+
+/** 逐行讀「## 場景」一節；沒有一處按寫法寫（老文檔的普通文字）時不當作場景，原樣顯示。 */
+function scenarioReader() {
+  const scenarios = [];
+  const issues = [];
+  let cur = null;
+  let req = null;
+  let sub = null;
+  let start = null;
+  let prose = false;
+  let known = false;
+  const where = () => (req ? tr('場景「{name}」第 {n} 次請求', { name: cur.name || '?', n: cur.requests.length }) : tr('場景「{name}」', { name: cur?.name || '?' }));
+  const bad = (message, line, at = {}) => {
+    const s = at.scenario ?? cur;
+    issues.push({ rule: 'U13', level: 'error', message, line, ...(s ? { scenario: s.name || null } : {}), ...(at.request ?? (req ? cur.requests.length : null) ? { request: at.request ?? cur.requests.length } : {}) });
+    if (s) s.problems.push(message);
+  };
+  const put = (key, value, no, more = false) => {
+    const v = String(value || '').trim();
+    if (key === 'steps') {
+      const r = parseStepRefs(v);
+      req.steps.push(...r.steps.map(k => (r.check.includes(k) ? `${k}?` : k)));
+      for (const x of r.bad) bad(/^\d+[a-z]$/i.test(x) ? tr('{where}：「{ref}」要寫到分支裡的第幾步，例如 {ref}.1', { where: where(), ref: x }) : tr('{where}：「{ref}」不是步驟編號；主路徑寫 3，分支寫 3a.1', { where: where(), ref: x }), no);
+      return;
+    }
+    if (key === 'via') { if (!more) req.via = parseRequestVia(v); return; }
+    if (key === 'state') {
+      const text = more && req.state ? `${req.state} ${v}` : v;
+      req.done = DONE_RE.test(text);
+      req.state = text.replace(DONE_RE, '').trim() || null;
+      return;
+    }
+    req[key] = more && req[key] ? `${req[key]} ${v}` : v || null;
+  };
+  return {
+    section(no) { start ??= no; cur = null; req = null; sub = null; },
+    line(line, no, h) {
+      if (h) {
+        req = null; sub = null;
+        if (h[1].length !== 3) { cur = null; return; }
+        cur = { name: h[2].trim(), note: null, line: no, requests: [], problems: [] };
+        scenarios.push(cur);
+        return;
+      }
+      if (!line.trim()) return;
+      if (!cur) { prose = true; return; }
+      const it = /^ {0,3}(\d+)[.)]\s+(.*)$/.exec(line);
+      if (it) {
+        req = { name: it[2].trim(), line: no, time: null, via: null, steps: [], result: null, state: null, done: false, note: null };
+        cur.requests.push(req);
+        sub = null;
+        return;
+      }
+      const si = /^\s{2,}[-*+]\s+(.*)$/.exec(line);
+      if (si && req) {
+        const kv = /^([^：:`[]{1,12}?)\s*[：:]\s*(.*)$/.exec(si[1]);
+        const key = kv ? requestKeyOf(kv[1]) : null;
+        if (!key) { sub = null; bad(tr('{where}的子項「{key}」不認識：只能是 時間、經、走、返回、狀態、說明', { where: where(), key: kv ? kv[1] : si[1].slice(0, 20) }), no); return; }
+        if (key !== 'note') known = true;
+        sub = key;
+        put(key, kv[2], no);
+        return;
+      }
+      if (/^\s{2,}\S/.test(line) && req && sub) { put(sub, line.trim(), no, true); return; }
+      if (!req) cur.note = cur.note ? `${cur.note} ${line.trim()}` : line.trim();
+    },
+    /** 讀完以後才知道有哪些步驟：檢查必填項、引用、名稱和上限。 */
+    finish(paths) {
+      if (start === null) return { scenarios: [], issues: [] };
+      if (!known) {
+        const text = prose || scenarios.length > 0;
+        return { scenarios: [], text, issues: text ? [{ rule: 'U13', level: 'info', message: tr('「場景」一節沒有按場景的寫法寫，當作普通文字顯示：### 場景名，下面是「1. 第一次請求」，子項寫 經、走、返回、狀態'), line: start }] : [] };
+      }
+      const ix = stepIndex(paths);
+      const L0 = SCENARIO_LIMITS;
+      const names = new Set();
+      let refs = 0;
+      if (scenarios.length > L0.scenarios) { cur = null; req = null; bad(tr('一個用例最多 {n} 個場景（現在 {now} 個）', { n: L0.scenarios, now: scenarios.length }), scenarios[L0.scenarios].line); }
+      for (const s of scenarios) {
+        cur = s; req = null;
+        const at = { scenario: s };
+        const key = s.name.toLowerCase();
+        if (names.has(key)) bad(tr('場景名「{name}」重複：每個場景用不同的名稱', { name: s.name }), s.line, at);
+        names.add(key);
+        if (nameLength(s.name) > L0.name) bad(tr('場景名不超過 {n} 字（英文字母算半個字）：{name}', { n: L0.name, name: s.name }), s.line, at);
+        if (!s.requests.length) bad(tr('場景「{name}」還沒有請求：寫「1. 第一次請求的名稱」', { name: s.name }), s.line, at);
+        if (s.requests.length > L0.requests) bad(tr('場景「{name}」最多 {n} 次請求（現在 {now} 次）', { name: s.name, n: L0.requests, now: s.requests.length }), s.line, at);
+        s.requests.forEach((r, i) => {
+          const n = i + 1;
+          const w = tr('場景「{name}」第 {n} 次請求', { name: s.name, n });
+          const e = (message, line = r.line) => bad(message, line, { scenario: s, request: n });
+          refs += r.steps.length;
+          if (!r.name) e(tr('{where}缺少名稱', { where: w }));
+          else if (nameLength(r.name) > L0.name) e(tr('{where}的名稱不超過 {n} 字（英文字母算半個字）', { where: w, n: L0.name }));
+          if (!r.via) e(tr('{where}缺少「經」：寫明怎麼進來、誰發起，例如「經：http POST /orders，從 顧客」', { where: w }));
+          else if (!r.via.type) e(tr('{where}的「經」要以 http、rpc、mq、job、call 開頭', { where: w }));
+          if (!r.steps.length) e(tr('{where}缺少「走」：按順序列出步驟編號，例如「走：1、2、3a.1」', { where: w }));
+          if (!r.result) e(isSync(r.via?.type) ? tr('{where}缺少「返回」：這次請求返回了什麼', { where: w }) : tr('{where}缺少「返回」：這次處理的結果是什麼', { where: w }));
+          if (!r.state && s.requests.length > 1) e(tr('{where}缺少「狀態」：請求結束後業務停在哪裡；真的結束了加「（完結）」', { where: w }));
+          for (const k of new Set(r.steps)) {
+            const ref = k.replace(/\?$/, '');
+            if (!ix.has(ref)) e(ref.includes('.') ? tr('{where}走的 {ref} 不存在：分支 {id} 沒有這一步', { where: w, ref, id: ref.split('.')[0] }) : tr('{where}走的 {ref} 不存在：主路徑只有 {total} 步', { where: w, ref, total: paths.find(p => p.key === 'main')?.steps.length || 0 }));
+            else if (k.endsWith('?')) e(tr('{where}的 {ref} 要核對：抽出子用例前這裡只走了其中幾步。核對後去掉問號', { where: w, ref: k }));
+          }
+          if (r.done && n < s.requests.length) issues.push({ rule: 'U13', level: 'warning', message: tr('{where}已標「完結」，後面還有請求：確認業務是不是真的結束了', { where: w }), line: r.line, scenario: s.name, request: n });
+        });
+      }
+      if (refs > L0.refs) { cur = null; req = null; bad(tr('一個用例的場景合計最多引用 {n} 步（現在 {now} 步）', { n: L0.refs, now: refs }), scenarios[0].line); }
+      return { scenarios, issues };
+    }
+  };
 }
 
 const INCLUDE_HEAD = /^\[\[(DOC-[A-Za-z0-9]+)\]\]\s*[：:]?\s*/;
@@ -298,19 +466,42 @@ function stepMd(step, n, locale) {
   return out.join('\n');
 }
 
+/** 場景 JSON → 「場景」一節的內容（不含 ## 標題）。 */
+export function renderScenarios(scenarios, locale = currentLocale()) {
+  const li = L(locale);
+  const colon = li === 2 ? ': ' : '：';
+  const comma = li === 2 ? ', ' : '，';
+  return scenarios.map(s => {
+    const reqs = s.requests.map((r, i) => {
+      const out = [`${i + 1}. ${r.name}`];
+      const sub = (key, value) => { if (value) out.push(`   - ${REQUEST_KEYS[key][li]}${colon}${value}`); };
+      const from = r.via?.from ? `${comma}${['從', '从', 'from'][li]} ${r.via.from.id ? `[[${r.via.from.id}]]` : r.via.from.name}` : '';
+      sub('time', r.time);
+      sub('via', `${[r.via?.type, r.via?.through].filter(Boolean).join(' ')}${from}`);
+      sub('steps', r.steps.join(li === 2 ? ', ' : '、'));
+      sub('result', r.result);
+      sub('state', r.state ? `${r.state}${r.done ? DONE_OUT[li] : ''}` : null);
+      sub('note', r.note);
+      return out.join('\n');
+    });
+    return `### ${s.name}\n\n${s.note ? `${s.note}\n\n` : ''}${reqs.join('\n')}`;
+  }).join('\n\n');
+}
+
 /** 路徑 JSON（PUT /usecases/{id}/path 的 paths）→ 主路徑、分支兩節的內容（不含 ## 標題）。 */
 export function renderPaths(paths, locale = currentLocale()) {
   const li = L(locale);
   const main = paths.find(p => p.key === 'main') || paths[0];
   const mainMd = (main?.steps || []).map((s, i) => stepMd(s, i + 1, locale)).join('\n');
   const branches = paths.filter(p => p !== main).map(p => {
-    const from = li === 2 ? `(from step ${p.from})` : li === 1 ? `（从第 ${p.from} 步）` : `（從第 ${p.from} 步）`;
+    const then = p.then === 'end' ? [li === 2 ? ', end' : li === 1 ? '，结束' : '，結束'] : p.then ? [li === 2 ? `, back to step ${p.then}` : `，回到第 ${p.then} 步`] : [''];
+    const from = li === 2 ? `(from step ${p.from}${then[0]})` : li === 1 ? `（从第 ${p.from} 步${then[0]}）` : `（從第 ${p.from} 步${then[0]}）`;
     return `### ${p.id} ${p.name}${li === 2 ? ' ' : ''}${from}\n\n${(p.steps || []).map((s, i) => stepMd(s, i + 1, locale)).join('\n')}`;
   }).join('\n\n');
   return { main: mainMd, branches };
 }
 
-/** 替換正文裡的章節內容（找不到就按模板順序插入）。updates：{ main, branches, constraints, unknowns } 的 Markdown。 */
+/** 替換正文裡的章節內容（找不到就按模板順序插入）。updates：{ main, branches, scenarios, constraints, unknowns } 的 Markdown；null 是整節刪掉。 */
 export function replaceSections(body, updates, locale = currentLocale()) {
   const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
   const found = [];
@@ -325,11 +516,12 @@ export function replaceSections(body, updates, locale = currentLocale()) {
   const order = Object.keys(UC_SECTIONS);
   let out = lines.slice();
   // 從後往前替換，行號不受影響
-  const targets = Object.entries(updates).filter(([, v]) => typeof v === 'string');
+  const targets = Object.entries(updates).filter(([, v]) => typeof v === 'string' || v === null);
   const existing = targets.map(([k, v]) => ({ k, v, at: found.findIndex(x => x.key === k) })).filter(x => x.at >= 0).sort((a, b) => found[b.at].line - found[a.at].line);
   for (const { v, at } of existing) {
-    const start = found[at].line + 1;
+    const start = found[at].line + (v === null ? 0 : 1);
     const end = at + 1 < found.length ? found[at + 1].line : out.length;
+    if (v === null) { out.splice(start, end - start); continue; }
     out.splice(start, end - start, '', ...(v ? [v, ''] : []));
   }
   // 缺少的章節：插在模板順序中下一個已有章節之前，沒有就接在最後
@@ -403,7 +595,7 @@ export function codeUrl(store, loc, repos = codeRepos(store)) {
     .replace(/\{path\}/g, l.scheme === 'code' ? enc(l.path || '') : '');
 }
 
-// ---------------------------------------------------------------- 體檢 U1–U12
+// ---------------------------------------------------------------- 體檢 U1–U14
 /**
  * 用例體檢。parsed 不給時現場解析。返回的問題格式同 lintDoc。
  * id、meta：正在體檢的文檔（循環、層數、U12 要用）；coPublish：發布時一併發布的子用例（當作已發布）。
@@ -421,23 +613,30 @@ export function lintUsecase(lib, { body, parsed = parseUsecase(body), phase = 's
   if (main && main.steps.length > 15) add('U5', 'warning', tr('主路徑有 {n} 步，超過 15 步：考慮拆成幾個用例，或把一段「抽出為子用例」', { n: main.steps.length }), main.line);
   const reported = new Set();
   const sysName = sid => st.subjects.get(sid)?.name || sid;
+  // U6：按調用棧看「換了系統」。被調用方做完、回到調用方不用寫「經」（時序圖會補一條返回線）
+  const after = new Map();
   for (const p of parsed.paths) {
     const label = p.key === 'main' ? '' : `${p.id || p.name} `;
     if (p.key !== 'main' && main && p.from && p.from > main.steps.length) add('U2', 'error', tr('分支 {id} 寫「從第 {n} 步」，主路徑只有 {total} 步', { id: p.id || p.name, n: p.from, total: main.steps.length }), p.line);
     if (p.key !== 'main' && !p.steps.length) add('U1', strict ? 'error' : 'warning', tr('分支 {id} 還沒有步驟', { id: p.id || p.name }), p.line);
-    // 分支從包含步驟分出時，接在子用例主路徑最後一步的系統後面
-    const fromStep = p.key === 'main' ? null : main?.steps[(p.from || 0) - 1] || null;
-    let prev = fromStep ? (fromStep.kind === 'include' ? edgeStepOf(lib, fromStep.usecase, 'last')?.system || null : fromStep.system) : null;
+    if (typeof p.then === 'number' && main && (p.then < 1 || p.then > main.steps.length)) add('U2', 'error', tr('分支 {id} 寫「回到第 {n} 步」，主路徑只有 {total} 步', { id: p.id || p.name, n: p.then, total: main.steps.length }), p.line);
+    // 分支接在分出它的那一步後面
+    let stack = p.key === 'main' ? null : after.get(p.from)?.clone() || null;
+    const reach = (system, via) => {
+      if (!stack) { stack = callStack(system); return null; }
+      const from = stack.top();
+      return stack.reach(system, via).some(e => e.t === 'call' && !e.known) ? from : null;
+    };
     p.steps.forEach(s => {
       const where = `${label}${s.n}`;
       if (!s.text) add('U1', 'error', tr('第 {n} 步缺少一句話說明', { n: where }), s.line);
       if (s.kind === 'include') {
         // U6：進入包含步驟時看子用例第一步的執行系統；子用例第一步自己寫了「經」時不用再寫
         const first = edgeStepOf(lib, s.usecase, 'first');
-        if (prev && first?.system && first.system !== prev && !s.via && !first.via) add('U6', 'warning', tr('第 {n} 步進入子用例時換了系統（{from} → {to}），子用例第一步和這一步都沒寫「經」：怎麼到達子用例？', { n: where, from: sysName(prev), to: sysName(first.system) }), s.line);
+        const lost = first?.system ? reach(first.system, s.via || first.via) : null;
+        if (lost) add('U6', 'warning', tr('第 {n} 步進入子用例時換了系統（{from} → {to}），子用例第一步和這一步都沒寫「經」：怎麼到達子用例？', { n: where, from: sysName(lost), to: sysName(first.system) }), s.line);
         if (s.via && s.via.type === null && s.via.through) add('U2', 'warning', tr('第 {n} 步的「經」要以 http、rpc、mq、job、call 開頭', { n: where }), s.line);
-        const last = edgeStepOf(lib, s.usecase, 'last');
-        if (last?.system) prev = last.system;
+        if (stack) { stack.covers(mainSystemsOf(lib, s.usecase)); if (p.key === 'main') after.set(s.n, stack.clone()); }
         return;
       }
       if (!s.system) add('U1', 'error', tr('第 {n} 步缺少執行系統：寫成「{n}. [[S-…]]：一句話」；走另一個用例時寫「{n}. [[DOC-…]]：一句話」', { n: where }), s.line);
@@ -457,13 +656,62 @@ export function lintUsecase(lib, { body, parsed = parseUsecase(body), phase = 's
       for (const x of [...s.reads, ...s.writes, ...s.config]) if (x.locator) { const l = parseLocator(x.locator); if (l.error) add('U3', 'error', l.error, s.line); }
       if (!s.code.length && !s.mark) add('U4', 'warning', tr('第 {n} 步沒有代碼引用，也沒有標〈推測〉或〈未追蹤〉', { n: where }), s.line);
       if (s.via && s.via.type === null && s.via.through) add('U2', 'warning', tr('第 {n} 步的「經」要以 http、rpc、mq、job、call 開頭', { n: where }), s.line);
-      if (prev && s.system && s.system !== prev && !s.via) add('U6', 'warning', tr('第 {n} 步換了系統（{from} → {to}），沒寫「經」：怎麼到達這一步？', { n: where, from: sysName(prev), to: sysName(s.system) }), s.line);
-      if (s.system) prev = s.system;
+      const lost = s.system ? reach(s.system, s.via) : null;
+      if (lost) add('U6', 'warning', tr('第 {n} 步換了系統（{from} → {to}），沒寫「經」：怎麼到達這一步？', { n: where, from: sysName(lost), to: sysName(s.system) }), s.line);
+      if (stack && p.key === 'main') after.set(s.n, stack.clone());
     });
   }
+  problems.push(...staleScenarioRefs(lib, { parsed, id }));
   for (const c of parsed.longCode) add('U7', 'warning', tr('正文裡貼了 {n} 行代碼：代碼看引用，不複述', { n: c.lines }), c.line);
   problems.push(...lintNesting(lib, { parsed, strict, id, meta, co }));
   return problems;
+}
+
+const bigrams = s => { const t = normText(s); const out = new Set(); for (let i = 0; i + 1 < t.length; i++) out.add(t.slice(i, i + 2)); return out; };
+/** 兩句話像不像（0–1）：改了幾個字還是同一步，換了內容就不是。 */
+function similar(a, b) {
+  if (normText(a) === normText(b)) return 1;
+  const x = bigrams(a);
+  const y = bigrams(b);
+  if (!x.size || !y.size) return 0;
+  return (2 * [...x].filter(k => y.has(k)).length) / (x.size + y.size);
+}
+/**
+ * U14：編號還在、內容變了。對照已發布的版本，場景裡沒跟著改的編號現在指向另一件事時提醒核對；
+ * 原來那一步搬到別的編號時一併寫明（moved），由作者或智能體確認後再改，不自動改寫場景。
+ */
+function staleScenarioRefs(lib, { parsed, id }) {
+  const pub = id ? lib.docs.get(id)?.pub : null;
+  if (!pub || !parsed.scenarios.length) return [];
+  const old = parsedOf(pub);
+  if (!old.scenarios.length) return [];
+  const was = stepIndex(old.paths);
+  const now = stepIndex(parsed.paths);
+  const actor = x => x.s.usecase || x.s.system;
+  const same = (a, b) => actor(a) === actor(b) && similar(a.s.text, b.s.text) >= 0.5;
+  const out = [];
+  for (const s of parsed.scenarios) {
+    const before = old.scenarios.find(x => x.name === s.name);
+    if (!before) continue;
+    s.requests.forEach((r, i) => {
+      const b = before.requests.find(x => x.name === r.name) || before.requests[i];
+      if (!b) return;
+      const moved = {};
+      const changed = [];
+      for (const ref of new Set(r.steps)) {
+        const x = was.get(ref);
+        const y = now.get(ref);
+        if (!b.steps.includes(ref) || !x || !y || same(x, y)) continue;
+        const to = [...now.values()].find(z => normText(z.s.text) === normText(x.s.text) && actor(z) === actor(x))?.key;
+        // 場景已經改走新的編號：作者核對過了
+        if (to && r.steps.includes(to) && !b.steps.includes(to)) continue;
+        if (to) moved[ref] = to;
+        changed.push(to ? tr('{ref} 原來是「{was}」（現在是第 {to} 步），現在是「{now}」', { ref, was: x.s.text, to, now: y.s.text }) : tr('{ref} 原來是「{was}」，現在是「{now}」', { ref, was: x.s.text, now: y.s.text }));
+      }
+      if (changed.length) out.push({ rule: 'U14', level: 'warning', message: tr('場景「{name}」第 {n} 次請求走的步驟編號沒變、內容變了，請核對：{list}', { name: s.name, n: i + 1, list: changed.join(tr('；')) }), line: r.line, scenario: s.name, request: i + 1, ...(Object.keys(moved).length ? { moved } : {}) });
+    });
+  }
+  return out;
 }
 
 /** U8 循環、U9 子用例、U10 層數、U12 沒有被包含的子流程。 */
@@ -561,7 +809,7 @@ export function pathStats(lib, parsed, { docId = null } = {}) {
   const childSteps = id => { const e = readableEntry(lib, id); return e ? (parsedOf(e).paths.find(p => p.key === 'main')?.steps.length || 0) : 0; };
   const expanded = (main?.steps || []).reduce((n, s) => n + (s.kind === 'include' ? Math.max(1, childSteps(s.usecase)) : 1), 0);
   return {
-    steps: main?.steps.length || 0, branches: branches.length, branchSteps: branches.reduce((n, p) => n + p.steps.length, 0),
+    steps: main?.steps.length || 0, branches: branches.length, scenarios: parsed.scenarios.length, requests: parsed.scenarios.reduce((n, s) => n + s.requests.length, 0), branchSteps: branches.reduce((n, p) => n + p.steps.length, 0),
     ...countMarks(parsed), codeRefs: locs.length, reused: reused.length, fresh: locs.length - reused.length,
     reuseRate: locs.length ? Math.round((reused.length / locs.length) * 100) / 100 : null, registered: objects.length, systems,
     includes: incSteps.length, usecases: [...new Set(incSteps.map(s => s.usecase))].length, expandedSteps: expanded, coveredSteps: incSteps.reduce((n, s) => n + childSteps(s.usecase), 0)
@@ -890,7 +1138,7 @@ export function resolvedPaths(lib, parsed, { records = null, drafts = false } = 
   const st = lib.store;
   const repos = codeRepos(st);
   return parsed.paths.map(p => ({
-    key: p.key, id: p.id, name: p.name, heading: p.heading, from: p.from,
+    key: p.key, id: p.id, name: p.name, heading: p.heading, from: p.from, ...(p.then ? { then: p.then } : {}),
     steps: p.steps.map(s => (s.kind === 'include' ? {
       kind: 'include', n: s.n, line: s.line, text: s.text, mark: s.mark, markNote: s.markNote, system: null,
       via: s.via ? { type: s.via.type, through: s.via.through, from: s.via.from ? subjectBrief(st, s.via.from) : null, throughRef: s.via.throughRef ? objectBrief(st, s.via.throughRef) : null } : null,
@@ -907,6 +1155,14 @@ export function resolvedPaths(lib, parsed, { records = null, drafts = false } = 
   }));
 }
 
+/** 場景：發起方帶名稱，步驟仍是編號（對照 paths）；problems 是這個場景寫法上的錯誤，頁面據此提示、改看步驟。 */
+export function resolvedScenarios(lib, parsed) {
+  return parsed.scenarios.map(s => ({
+    name: s.name, note: s.note, line: s.line, problems: s.problems,
+    requests: s.requests.map(r => ({ ...r, via: r.via ? { type: r.via.type, through: r.via.through, from: r.via.from ? (r.via.from.id ? subjectBrief(lib.store, r.via.from.id) : { name: r.via.from.name }) : null } : null }))
+  }));
+}
+
 /**
  * 文檔頁的用例部分（GET /docs/:id 的 usecase）。drafts：讀者能不能看草稿（候選子用例的內容）。
  * records：包含步驟對照的審閱記錄，預設是已發布版本 front matter 的 includes；讀歷史版本時傳該版本的記錄（沒有記錄時傳 null）。
@@ -916,7 +1172,7 @@ export function resolvedPaths(lib, parsed, { records = null, drafts = false } = 
 export function usecaseView(lib, doc, entry, { drafts = false, records, historical = null } = {}) {
   const parsed = parsedOf(entry);
   const recs = records !== undefined ? records : doc.pub?.meta.includes || null;
-  return { paths: resolvedPaths(lib, parsed, { records: recs, drafts }), stats: pathStats(lib, parsed, { docId: doc.id }), constraints: parsed.constraints, unknowns: parsed.unknowns, sections: parsed.sections, ...nestingView(lib, doc, parsed, { drafts, records: recs }), ...(historical ? { historical } : {}) };
+  return { paths: resolvedPaths(lib, parsed, { records: recs, drafts }), scenarios: resolvedScenarios(lib, parsed), ...(parsed.scenarioText ? { scenarioText: true } : {}), stats: pathStats(lib, parsed, { docId: doc.id }), constraints: parsed.constraints, unknowns: parsed.unknowns, sections: parsed.sections, ...nestingView(lib, doc, parsed, { drafts, records: recs }), ...(historical ? { historical } : {}) };
 }
 
 /** 包含本用例的已發布用例（直接），每個帶在哪一步、按哪一版審閱、狀態（從父用例看）。 */
@@ -1038,7 +1294,7 @@ export function traceCard(lib, doc, { depth = 'full', side = 'pub', expand = '0'
     process: f.process ? subjectBrief(st, f.process) : null,
     trust: {
       reviewed: side !== 'draft' && !!pub, version: pub?.version ?? null, publishedBy: pub?.change?.publishedBy?.name || pub?.change?.publishedBy?.id || null, publishedAt: pub?.change?.publishedAt || null,
-      nextReview: pub?.review?.nextAt || null, steps: main?.steps.length || 0, branches: paths.length - (main ? 1 : 0), untraced: marks.untraced, guess: marks.guess,
+      nextReview: pub?.review?.nextAt || null, steps: main?.steps.length || 0, branches: paths.length - (main ? 1 : 0), scenarios: parsed.scenarios.length, untraced: marks.untraced, guess: marks.guess,
       mainUntraced: mainMarks.untraced, mainGuess: mainMarks.guess, branchUntraced: branchMarks.untraced, branchGuess: branchMarks.guess,
       includes: children.length ? { total: children.length, changed: children.filter(c => c.state === 'changed').length, unpublished: children.filter(c => c.state === 'unpublished').length, broken: children.filter(c => ['obsolete', 'missing', 'not_usecase'].includes(c.state)).length, items: children.map(cardChild) } : null
     },
@@ -1062,6 +1318,12 @@ export function traceCard(lib, doc, { depth = 'full', side = 'pub', expand = '0'
     })
   }));
   card.paths = withChildren(depth === 'path' ? (main ? [main] : []) : paths);
+  // 場景：每次請求實際走了哪幾步（步驟帶系統和一句話，不用回頭對照編號）；分支是備選，不是先後順序
+  const ix = stepIndex(paths);
+  card.scenarios = resolvedScenarios(lib, parsed).map(({ line, ...x }) => ({
+    ...x,
+    requests: x.requests.map(({ line: _, ...r }) => ({ ...r, steps: r.steps.map(k => { const hit = ix.get(k.replace(/\?$/, '')); return hit ? { ref: k, system: hit.s.kind === 'include' ? null : hit.s.system ? { id: hit.s.system.id, name: hit.s.system.name || null } : null, ...(hit.s.kind === 'include' ? { usecase: { id: hit.s.usecase.id, title: hit.s.usecase.title } } : {}), text: hit.s.text } : { ref: k, missing: true }; }) }))
+  }));
   if (budget.truncated) card.truncated = true;
   if (depth === 'path') return card;
   const fromChildren = expandedSteps(card.paths);
@@ -1125,6 +1387,25 @@ const STATE_NOTE = {
   not_usecase: () => tr('〈引用的不是用例〉')
 };
 
+/** 場景的文字版：用例卡和試寫的 preview 共用。 */
+export function scenarioLines(scenarios) {
+  const sep = tr('、');
+  const out = [];
+  for (const s of scenarios) {
+    out.push(`### ${s.name}`);
+    if (s.note) out.push(s.note);
+    s.requests.forEach((r, i) => {
+      const via = [r.via?.type, r.via?.through].filter(Boolean).join(' ');
+      out.push(`${i + 1}. ${r.name}${r.time ? `（${r.time}）` : ''} [${r.via?.from ? `${r.via.from.name || r.via.from.id} → ` : ''}${via || '?'}]`);
+      out.push(`   ${tr('走：{v}', { v: r.steps.map(x => (x.missing ? tr('{ref}（不存在）', { ref: x.ref }) : `${x.ref} ${x.system ? `${x.system.name || x.system.id}：` : ''}${x.text}`)).join(' → ') || '—' })}`);
+      out.push(`   ${[isSync(r.via?.type) ? tr('返回：{v}', { v: r.result || '—' }) : tr('處理結果：{v}', { v: r.result || '—' }), r.state ? (r.done ? tr('業務已完結：{v}', { v: r.state }) : tr('請求結束，業務還沒完結：{v}', { v: r.state })) : null].filter(Boolean).join('｜')}`);
+      if (r.note) out.push(`   ${tr('說明：{v}', { v: r.note })}`);
+    });
+    if (s.problems?.length) out.push(tr('這個場景的寫法有問題，只作參考：{v}', { v: s.problems.join(sep) }));
+  }
+  return out;
+}
+
 /** 用例卡的 Markdown（格式見設計稿 §11.2；包含步驟見 usecase-nesting.md §10.1）。 */
 export function traceMarkdown(card) {
   const L1 = [];
@@ -1138,7 +1419,7 @@ export function traceMarkdown(card) {
   const tr0 = card.trust;
   const reviewed = tr0.reviewed ? tr('已發布 v{v}，{who}審閱（{date}）', { v: tr0.version, who: tr0.publishedBy || '—', date: String(tr0.publishedAt || '').slice(0, 10) }) + (tr0.nextReview ? tr('，下次複審 {date}', { date: tr0.nextReview }) : '') : tr('草稿，未經審閱：只作參考');
   const marksText = (u, g) => (u || g ? [u ? tr('未追蹤 {n}', { n: u }) : null, g ? tr('推測 {n}', { n: g }) : null].filter(Boolean).join(sep) : tr('無推測、無未追蹤'));
-  L1.push(tr('可信度：{reviewed}；主路徑 {steps} 步（{marks}）；分支 {branches} 條（{bmarks}）', { reviewed, steps: tr0.steps, marks: marksText(tr0.mainUntraced, tr0.mainGuess), branches: tr0.branches, bmarks: marksText(tr0.branchUntraced, tr0.branchGuess) }));
+  L1.push(tr('可信度：{reviewed}；主路徑 {steps} 步（{marks}）；分支 {branches} 條（{bmarks}）', { reviewed, steps: tr0.steps, marks: marksText(tr0.mainUntraced, tr0.mainGuess), branches: tr0.branches, bmarks: marksText(tr0.branchUntraced, tr0.branchGuess) }) + (tr0.scenarios ? tr('；場景 {n} 個', { n: tr0.scenarios }) : ''));
   const childShort = c => {
     const v = c.state === 'unpublished' ? tr('草稿') : c.version ? `v${c.version}` : '';
     const note = c.state === 'changed' ? (c.reviewed?.version ? tr('〈已變更：本用例按 v{v} 審閱〉', { v: c.reviewed.version }) : tr('〈已變更：本用例發布時它還是候選〉')) : c.state === 'unpublished' ? tr('〈未追蹤〉') : ['obsolete', 'missing', 'not_usecase'].includes(c.state) ? STATE_NOTE[c.state](c) : '';
@@ -1190,12 +1471,13 @@ export function traceMarkdown(card) {
   for (const s of main?.steps || []) L1.push(stepLines(s));
   const branches = card.paths.filter(p => p.key !== 'main');
   if (branches.length) {
-    L1.push('', `## ${tr('分支')}`);
+    L1.push('', `## ${tr('分支')}`, tr('（從同一步分出的分支互斥，按情況只走一條，不是先後順序）'));
     for (const b of branches) {
-      L1.push(tr('{id} {name}（從第 {n} 步）', { id: b.id || '', name: b.name, n: b.from ?? '?' }));
+      L1.push(b.then === 'end' ? tr('{id} {name}（從第 {n} 步，走完結束）', { id: b.id || '', name: b.name, n: b.from ?? '?' }) : b.then ? tr('{id} {name}（從第 {n} 步，走完回到第 {to} 步）', { id: b.id || '', name: b.name, n: b.from ?? '?', to: b.then }) : tr('{id} {name}（從第 {n} 步）', { id: b.id || '', name: b.name, n: b.from ?? '?' }));
       for (const s of b.steps) L1.push(stepLines(s, '   '));
     }
   }
+  if (card.scenarios?.length) L1.push('', `## ${tr('場景')}`, tr('（每一條是一次獨立的請求，按這個順序發生；兩次之間沒有請求在執行）'), ...scenarioLines(card.scenarios));
   const fromTag = x => (x.from ? ` ${tr('〔來自 {id}〕', { id: x.from })}` : '');
   if (card.rules) {
     const rows = [];
@@ -1452,10 +1734,62 @@ const strList = (v, field, n) => {
   return v.map(x => String(x?.id || x?.locator || x || '').trim()).filter(Boolean);
 };
 
-/** 規範化 PUT /usecases/{id}/path 的 JSON。 */
+const SCENARIO_FIELDS = ['name', 'note', 'requests'];
+const REQUEST_FIELDS = ['name', 'time', 'via', 'steps', 'result', 'state', 'done', 'note'];
+const VIA_FIELDS = ['type', 'through', 'from'];
+const oneLine = v => String(v ?? '').replace(/\s+/g, ' ').trim() || null;
+/**
+ * 規範化 JSON 的 scenarios。寫法問題（欄位名寫錯、類型不對、編號格式）一次列全，每條帶 path；
+ * 內容問題（引用的步驟不存在、缺狀態）不在這裡攔，寫入後由體檢 U13 指出，草稿照樣能保存。
+ */
+export function normalizeScenarios(input) {
+  const problems = [];
+  const bad = (path, message) => problems.push({ rule: 'U13', level: 'error', path, message: `${path}：${message}` });
+  const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const unknown = (o, allowed, path) => { for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${path}.${k}`, tr('不認識的欄位；只收 {list}', { list: allowed.join(', ') })); };
+  if (!Array.isArray(input)) throw new RuleError(tr('scenarios 必須是數組；清除場景時傳 []'), 400, 'invalid_input');
+  const out = input.map((s, i) => {
+    const at = `scenarios[${i}]`;
+    if (!isObj(s)) { bad(at, tr('要寫成 {"name": "…", "requests": […]}')); return null; }
+    unknown(s, SCENARIO_FIELDS, at);
+    const name = oneLine(s.name);
+    if (!name) bad(`${at}.name`, tr('必填：這個場景叫什麼，例如「複核逾時，自動取消」'));
+    if (!Array.isArray(s.requests) || !s.requests.length) { bad(`${at}.requests`, tr('必須是非空數組：每一項是一次請求')); return null; }
+    return {
+      name, note: oneLine(s.note),
+      requests: s.requests.map((r, j) => {
+        const p = `${at}.requests[${j}]`;
+        if (!isObj(r)) { bad(p, tr('要寫成 {"name", "via", "steps", "result", "state"}')); return null; }
+        unknown(r, REQUEST_FIELDS, p);
+        if (!oneLine(r.name)) bad(`${p}.name`, tr('必填：這次請求做什麼'));
+        let via = null;
+        if (typeof r.via === 'string') via = parseRequestVia(r.via);
+        else if (isObj(r.via)) {
+          unknown(r.via, VIA_FIELDS, `${p}.via`);
+          const f = isObj(r.via.from) ? r.via.from.id || r.via.from.name : r.via.from;
+          const from = oneLine(f)?.replace(/^\[\[(.+)\]\]$/, '$1') || null;
+          via = { type: r.via.type ? String(r.via.type).toLowerCase() : null, through: oneLine(r.via.through), from: from ? (kindOfId(from) === 'subject' ? { id: from } : { name: from }) : null };
+        } else bad(`${p}.via`, tr('必填：{"type": "http|rpc|mq|job|call", "through": "POST /orders", "from": "顧客"}'));
+        if (via && !VIA_TYPES.includes(via.type)) bad(`${p}.via.type`, tr('必須為 {list}', { list: VIA_TYPES.join(' / ') }));
+        const refs = parseStepRefs(Array.isArray(r.steps) || typeof r.steps === 'string' ? r.steps : []);
+        if (!refs.steps.length && !refs.bad.length) bad(`${p}.steps`, tr('必填：按順序列出步驟編號，例如 ["1", "2", "3a.1"]'));
+        const steps = refs.steps.map(k => (refs.check.includes(k) ? `${k}?` : k));
+        for (const x of refs.bad) bad(`${p}.steps`, /^\d+[a-z]$/i.test(x) ? tr('「{ref}」要寫到分支裡的第幾步，例如 {ref}.1', { ref: x }) : tr('「{ref}」不是步驟編號；主路徑寫 3，分支寫 3a.1', { ref: x }));
+        const state = oneLine(r.state);
+        return { name: oneLine(r.name), time: oneLine(r.time), via, steps, result: oneLine(r.result), state: state?.replace(DONE_RE, '') || null, done: r.done === true || DONE_RE.test(state || ''), note: oneLine(r.note) };
+      })
+    };
+  });
+  if (problems.length) throw Object.assign(new RuleError(tr('scenarios 有 {n} 處寫法不對：{detail}', { n: problems.length, detail: problems.slice(0, 5).map(p => p.message).join(tr('；')) }), 400, 'invalid_scenarios'), { problems });
+  return out;
+}
+
+/** 規範化 PUT /usecases/{id}/path 的 JSON。只給要改的部分：沒給的（undefined）不動；paths、scenarios、constraints 等至少給一項。 */
 export function normalizePathInput(input) {
-  const paths = Array.isArray(input?.paths) ? input.paths : null;
-  if (!paths || !paths.length) throw new RuleError(tr('paths 必須是非空數組：第一條是主路徑'), 400, 'invalid_input');
+  const PARTS = ['scenarios', 'overview', 'preconditions', 'constraints', 'unknowns', 'changes'];
+  const partial = input?.paths === undefined && PARTS.some(k => input?.[k] !== undefined);
+  const paths = Array.isArray(input?.paths) ? input.paths : partial ? [] : null;
+  if (!paths || (!paths.length && !partial)) throw new RuleError(tr('paths 必須是非空數組：第一條是主路徑；只改場景時不傳 paths，只傳 scenarios'), 400, 'invalid_input');
   let total = 0;
   const used = new Set();
   const out = paths.map((p, pi) => {
@@ -1465,6 +1799,8 @@ export function normalizePathInput(input) {
     let id = null;
     let name = String(p?.name || '').trim();
     let from = p?.from === undefined || p?.from === null ? null : Number(p.from);
+    const then = isMain || p?.then === undefined || p?.then === null || p.then === '' ? null : p.then === 'end' ? 'end' : Number(p.then);
+    if (then !== null && then !== 'end' && (!Number.isInteger(then) || then < 1)) throw new RuleError(tr('第 {n} 條路徑的 then 寫 "end"（走完結束）或主路徑的步號（走完回到第幾步）', { n: pi + 1 }), 400, 'invalid_input');
     if (!isMain) {
       id = String(p.id || '').trim().toLowerCase() || null;
       const m = /^(\d+[a-z])\s+(.+)$/i.exec(name);
@@ -1476,7 +1812,7 @@ export function normalizePathInput(input) {
       if (!name) throw new RuleError(tr('分支 {id} 缺少名稱', { id }), 400, 'invalid_input');
     }
     return {
-      key: isMain ? 'main' : id, id, name, from,
+      key: isMain ? 'main' : id, id, name, from, ...(then ? { then } : {}),
       steps: steps.map((s, si) => {
         const n = isMain ? `${si + 1}` : `${id} ${si + 1}`;
         const system = String(s?.system || '').trim();
@@ -1507,13 +1843,25 @@ export function normalizePathInput(input) {
   if (total > MAX_STEPS) throw new RuleError(tr('一個用例最多 {n} 步', { n: MAX_STEPS }), 400, 'invalid_input');
   const lines = key => (input[key] === undefined ? undefined : (Array.isArray(input[key]) ? input[key] : [input[key]]).map(x => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean));
   const overview = input.overview === undefined ? undefined : String(input.overview || '').trim();
-  return { paths: out, overview, preconditions: lines('preconditions'), constraints: lines('constraints'), unknowns: lines('unknowns'), changes: lines('changes') };
+  return { paths: partial ? null : out, scenarios: input.scenarios === undefined ? undefined : normalizeScenarios(input.scenarios), overview, preconditions: lines('preconditions'), constraints: lines('constraints'), unknowns: lines('unknowns'), changes: lines('changes') };
 }
 
-/** JSON → 正文：替換主路徑、分支，以及給了的概述、前置條件、規則與約束、已知未知、變更說明；其他章節不動。 */
+/** 章節在，但只有標題和模板提示（<!-- 提示：… -->），沒有內容。 */
+function isBlankSection(body, key) {
+  const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  const heading = line => /^#{1,2}\s+(.+?)\s*#*\s*$/.exec(line);
+  const at = lines.findIndex(line => { const h = heading(line); return h && sectionKeyOf(h[1]) === key; });
+  if (at < 0) return false;
+  const next = lines.findIndex((line, i) => i > at && heading(line));
+  return !lines.slice(at + 1, next < 0 ? undefined : next).join('\n').replace(/<!--[\s\S]*?-->/g, '').trim();
+}
+
+/** JSON → 正文：替換主路徑、分支，以及給了的場景、概述、前置條件、規則與約束、已知未知、變更說明；沒給的和其他章節不動。 */
 export function bodyWithPath(body, norm, locale = currentLocale()) {
-  const { main, branches } = renderPaths(norm.paths, locale);
-  const updates = { main, branches };
+  const updates = norm.paths ? renderPaths(norm.paths, locale) : {};
+  // 場景：沒給就保留，空數組是整節清除；一次請求就走完的用例不寫場景，模板留下的空章節一併去掉，免得體檢要人刪
+  if (norm.scenarios !== undefined) updates.scenarios = norm.scenarios.length ? renderScenarios(norm.scenarios, locale) : null;
+  else if (norm.paths && isBlankSection(body, 'scenarios')) updates.scenarios = null;
   if (norm.overview !== undefined) updates.overview = norm.overview;
   for (const k of ['preconditions', 'constraints', 'unknowns', 'changes']) if (norm[k] !== undefined) updates[k] = norm[k].map(x => `- ${x}`).join('\n');
   return replaceSections(body, updates, locale);
@@ -1524,17 +1872,23 @@ export function pathJson(parsed) {
   const item = x => x.id || x.locator;
   return {
     paths: parsed.paths.map(p => ({
-      ...(p.key === 'main' ? { name: p.name } : { id: p.id, name: p.name, from: p.from }),
+      ...(p.key === 'main' ? { name: p.name } : { id: p.id, name: p.name, from: p.from, ...(p.then ? { then: p.then } : {}) }),
       steps: p.steps.map(s => {
-        const common = { text: s.text, ...(s.mark ? { mark: MARK_OUT[s.mark][0] } : {}), ...(s.markNote ? { markNote: s.markNote } : {}), ...(s.via ? { via: { type: s.via.type, through: s.via.through, from: s.via.from } } : {}) };
+        const common = { ref: stepKey(p, s.n), text: s.text, ...(s.mark ? { mark: MARK_OUT[s.mark][0] } : {}), ...(s.markNote ? { markNote: s.markNote } : {}), ...(s.via ? { via: { type: s.via.type, through: s.via.through, from: s.via.from } } : {}) };
         if (s.kind === 'include') return { usecase: s.usecase, ...common, ...(s.notes.length ? { notes: s.notes } : {}) };
         return { system: s.system, ...common, code: s.code, reads: s.reads.map(item), writes: s.writes.map(item), rules: s.rules, config: s.config.map(item), ...(s.notes.length ? { notes: s.notes } : {}) };
       })
     })),
+    // 「場景」一節是普通文字時不給 scenarios：原樣寫回也不會把它清掉
+    ...(parsed.scenarioText ? {} : { scenarios: parsed.scenarios.map(scenarioJson) }),
     constraints: parsed.constraints.map(c => c.text),
     unknowns: parsed.unknowns.map(u => u.text)
   };
 }
+const scenarioJson = s => ({
+  name: s.name, ...(s.note ? { note: s.note } : {}),
+  requests: s.requests.map(r => ({ name: r.name, ...(r.time ? { time: r.time } : {}), via: r.via ? { type: r.via.type, through: r.via.through, from: r.via.from ? r.via.from.id || r.via.from.name : null } : null, steps: r.steps, result: r.result, state: r.state, done: r.done, ...(r.note ? { note: r.note } : {}) }))
+});
 
 /**
  * 寫入前的包含檢查（PUT /usecases/{id}/path 的 dryRun、編輯器的路徑解析）：每個子用例的狀態、會不會成環、包含鏈幾層。
@@ -1606,6 +1960,41 @@ const renumberBranch = (id, from, used) => {
 };
 
 /**
+ * 抽出以後，場景裡的步驟編號跟著改。走了整段的換成包含步驟；只走了其中幾步（或搬走的分支）的，子用例的主路徑和它實際走的不一樣，
+ * 換成帶問號的編號（2?）：體檢 U13 報錯，作者核對並去掉問號以後才能發布。review 列出這些地方。
+ */
+function remapScenarios(scenarios, { pathId, from, to, moved, renamed }) {
+  const review = [];
+  const inc = pathId ? `${pathId}.${from}` : String(from);
+  const whole = Array.from({ length: to - from + 1 }, (_, i) => (pathId ? `${pathId}.${from + i}` : String(from + i)));
+  const at = ref => { const m = /^(?:(\d+[a-z])\.)?(\d+)$/.exec(ref); return { branch: m?.[1] || null, n: Number(m?.[2]) }; };
+  const taken = ref => { const { branch, n } = at(ref); return branch === pathId ? n >= from && n <= to : !pathId && moved.has(branch); };
+  const keep = ref => {
+    const { branch, n } = at(ref);
+    if (branch === pathId) return n > to ? (pathId ? `${pathId}.${n - (to - from)}` : String(n - (to - from))) : ref;
+    return branch && renamed.has(branch) ? `${renamed.get(branch)}.${n}` : ref;
+  };
+  const out = scenarios.map(s => ({
+    ...s,
+    requests: s.requests.map((r, ri) => {
+      const refs = r.steps.map(x => x.replace(/\?$/, ''));
+      const steps = [];
+      for (let i = 0; i < refs.length;) {
+        if (!taken(refs[i])) { steps.push(keep(refs[i]) + (r.steps[i].endsWith('?') ? '?' : '')); i++; continue; }
+        // 一段裡可能把抽出的步驟完整走了好幾遍
+        if (whole.every((k, j) => refs[i + j] === k)) { steps.push(inc); i += whole.length; continue; }
+        const run = [];
+        while (i < refs.length && taken(refs[i]) && !(run.length && whole.every((k, j) => refs[i + j] === k))) run.push(refs[i++]);
+        steps.push(`${inc}?`);
+        review.push({ scenario: s.name, request: ri + 1, was: run, now: `${inc}?` });
+      }
+      return { ...r, steps };
+    })
+  }));
+  return { scenarios: out, review };
+}
+
+/**
  * 抽出計劃：選中路徑上連續的幾步（sel：{ path: 'main' | 分支編號, from, to }）。
  * 返回 { picked, moved, child(…)：子用例的路徑 JSON 和欄位，parent(childId, text)：父用例的新路徑 JSON }。
  * 從選中的主路徑步驟分出的分支一起搬到子用例，「從第 n 步」改成新編號；父用例後面的分支跟著改編號。
@@ -1626,7 +2015,9 @@ export function extractPlan(lib, doc, entry, sel = {}) {
   const branches = json.paths.slice(1);
   const moved = pi === 0 ? branches.filter(b => b.from >= from && b.from <= to) : [];
   const usedChild = new Set();
-  const childBranches = moved.map(b => ({ ...b, from: b.from - from + 1, id: renumberBranch(b.id, b.from - from + 1, usedChild) }));
+  // 分支走完回到第幾步：還在抽出的範圍內就換成新編號，不在的話子用例裡沒有那一步，不寫
+  const childThen = t => (t === 'end' ? { then: 'end' } : t >= from && t <= to ? { then: t - from + 1 } : {});
+  const childBranches = moved.map(({ then, ...b }) => ({ ...b, ...childThen(then), from: b.from - from + 1, id: renumberBranch(b.id, b.from - from + 1, usedChild) }));
   // 調用方：選中的第一步之前那一步的執行系統；從分支第一步抽時，是分出這條分支的主路徑步驟
   const before = from > 1 ? steps[from - 2] : pi > 0 ? json.paths[0].steps[(json.paths[pi].from || 1) - 1] : null;
   const callerId = before ? (before.usecase ? edgeStepOf(lib, before.usecase, 'last')?.system : before.system) : null;
@@ -1654,14 +2045,26 @@ export function extractPlan(lib, doc, entry, sel = {}) {
       const shift = to - from;
       const include = { usecase: childId, text, mark: MARK_OUT.untraced[0] };
       const used = new Set();
+      // 主路徑步號的新編號：抽出範圍內的都落在包含步驟上
+      const shifted = n => (pi !== 0 || n < from ? n : n <= to ? from : n - shift);
+      const renamed = new Map();
       const newPaths = json.paths.map((p, i) => {
         if (i === pi) return { ...p, steps: [...steps.slice(0, from - 1), include, ...steps.slice(to)] };
         return p;
       }).filter(p => !moved.includes(p)).map((p, i) => {
-        if (i === 0 || pi !== 0 || p.from <= to) { if (i > 0) used.add(p.id); return p; }
-        return { ...p, from: p.from - shift, _renumber: true };
-      }).map(p => (p._renumber ? (({ _renumber, ...rest }) => ({ ...rest, id: renumberBranch(rest.id, rest.from, used) }))(p) : p));
-      return { paths: newPaths };
+        const then = typeof p.then === 'number' ? { then: shifted(p.then) } : {};
+        if (i === 0 || pi !== 0 || p.from <= to) { if (i > 0) used.add(p.id); return { ...p, ...then }; }
+        return { ...p, ...then, from: p.from - shift, _renumber: true };
+      }).map(p => {
+        if (!p._renumber) return p;
+        const { _renumber, ...rest } = p;
+        const id = renumberBranch(rest.id, rest.from, used);
+        renamed.set(rest.id, id);
+        return { ...rest, id };
+      });
+      if (!json.scenarios?.length) return { paths: newPaths, review: [] };
+      const r = remapScenarios(json.scenarios, { pathId: pi === 0 ? null : json.paths[pi].id, from, to, moved: new Set(moved.map(b => b.id)), renamed });
+      return { paths: newPaths, scenarios: r.scenarios, review: r.review };
     }
   };
 }
