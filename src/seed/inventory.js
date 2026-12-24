@@ -2,7 +2,7 @@
 // 走真實流程：先以人身份提交（寫入上限 L1/L2），再由 Action 校驗（→ L0 自動）與負責人確認（→ L0 人工）晉升。
 import { RuleError } from '../store/validity.js';
 import { docMessages } from '../store/docs.js';
-import { settleCandidates } from '../services/usecase.js';
+import { settleCandidates, normalizePathInput, bodyWithPath } from '../services/usecase.js';
 import { isUsecaseTemplate } from '../store/doc-templates.js';
 import { prepareCsv, fileMessages } from '../store/files.js';
 import { tr } from '../i18n/index.js';
@@ -387,6 +387,10 @@ const CODE_REPOS = [
 const CHILD_TITLE = '為訂單選倉並預佔庫存';
 const PARENT_TITLE = '客服代客下單';
 
+// 用例場景示例（docs/design/usecase-readability.md）：單獨載入（POST /admin/api/seed/usecases/scenarios），不改上面兩個示例的編號。
+// 一筆訂單要好幾次請求才走完：下單、付款通知、支付到期檢查。用 API 的 JSON 寫法生成正文，和智能體寫的一樣。
+const SCENARIO_TITLE = '等待支付：付款或逾時取消';
+
 /** 載入用例示例。要先載入示例資料；已經有這篇用例時不重複寫入。返回 { id, created, settled }。 */
 export const seedUsecaseSample = (ctx, principal) => seedMainUsecase(ctx, principal);
 
@@ -400,6 +404,14 @@ export async function seedUsecaseNesting(ctx, principal) {
   const parent = findUsecase(lib, PARENT_TITLE);
   if (parent) return { child: findUsecase(lib, CHILD_TITLE)?.id || null, parent: parent.id, created: false, withUsecases: [] };
   return { ...(await seedNestingSample(ctx, principal)), created: true };
+}
+
+/** 載入用例場景示例。要先載入示例資料；還沒有用例示例時先載入它。已經有這篇用例時不重複寫入。返回 { id, created }。 */
+export async function seedUsecaseScenarios(ctx, principal) {
+  await seedMainUsecase(ctx, principal);
+  const existing = findUsecase(ctx.store.docs, SCENARIO_TITLE);
+  if (existing) return { id: existing.id, created: false };
+  return { id: await seedScenarioSample(ctx, principal), created: true };
 }
 
 /** 示例資料裡的主體：按名稱、類型、領域找到 ID；缺少時要求先載入示例資料。 */
@@ -607,4 +619,50 @@ async function seedNestingSample(ctx, principal) {
   const withUsecases = childPublished ? [] : [child.id];
   const { result: pub } = await store.tx(principal, docMessages.publish, t => lib.publish(t, result.id, { note: '第一版', ...(withUsecases.length ? { withUsecases } : {}) }, principal));
   return { child: child.id, parent: result.id, withUsecases: (pub.withUsecases || []).map(x => x.id) };
+}
+
+async function seedScenarioSample(ctx, principal) {
+  const store = ctx.store;
+  const lib = store.docs;
+  const S = sampleSubjects(store);
+  const tpl = lib.usecaseTemplate();
+  const code = (repo, file, symbol) => [`code://${repo}/src/main/java/com/example/${file}#${symbol}`];
+  const order = (text, symbol, extra = {}) => ({ system: S['order-center'], text, code: code('order-center', `order/pay/${symbol.split('.')[0]}.java`, symbol), ...extra });
+  const submit = { name: '提交訂單', via: { type: 'http', through: 'POST /order/v1/orders', from: '顧客' }, steps: ['1'], result: '訂單號和應付金額', state: '等待支付' };
+  const norm = normalizePathInput({
+    overview: `訂單預佔庫存後等顧客付款。[[${S['order-center']}]] 收到支付結果就轉為待發貨；30 分鐘內沒有付款，由定時任務取消訂單，並請 [[${S['inv-center']}]] 釋放已預佔的庫存。`,
+    preconditions: ['選倉和預佔庫存已經成功，見《顧客提交訂單：預佔庫存並分倉》'],
+    paths: [
+      { steps: [
+        order('把訂單置為「待支付」，登記 30 分鐘後的支付到期檢查', 'PayWaitService.open', { writes: [S['sales-order']] }),
+        order('讀取訂單，核對現在的狀態', 'PayWaitService.load', { reads: [S['sales-order']], notes: ['付款通知和到期檢查都從這一步開始，按訂單狀態決定走哪一條'] }),
+        order('仍是「待支付」：把訂單置為「已取消」', 'PayWaitService.cancel', { writes: [S['sales-order']] }),
+        { system: S['inv-center'], text: '釋放這筆訂單預佔的庫存', via: { type: 'http', through: 'POST /inventory/v1/releases', from: S['order-center'] }, code: code('inventory-center', 'inv/reserve/ReserveService.java', 'ReserveService.release'), writes: [S.reserved] }
+      ] },
+      { id: '2a', name: '收到付款', from: 2, then: 'end', steps: [order('記錄支付結果，把訂單置為「待發貨」', 'PayWaitService.paid', { writes: [S['sales-order']] })] },
+      { id: '2b', name: '訂單已經付款或取消', from: 2, then: 'end', steps: [order('忽略這次檢查，狀態不變', 'PayWaitService.ignore')] }
+    ],
+    scenarios: [
+      { name: '逾時未付，自動取消', note: '顧客下單後沒有付款', requests: [
+        submit,
+        { name: '支付到期檢查', time: '30 分鐘後', via: { type: 'job', through: 'checkPayDeadline', from: '定時任務平台' }, steps: ['2', '3', '4'], result: '已釋放預佔庫存', state: '已取消', done: true }
+      ] },
+      { name: '準時付款', note: '付款以後，到期檢查照樣會來，但什麼都不改', requests: [
+        submit,
+        { name: '支付結果通知', time: '30 分鐘內', via: { type: 'http', through: 'POST /order/v1/payments/callback', from: '支付平台' }, steps: ['2', '2a.1'], result: '已收到', state: '待發貨' },
+        { name: '支付到期檢查', time: '下單滿 30 分鐘', via: { type: 'job', through: 'checkPayDeadline', from: '定時任務平台' }, steps: ['2', '2b.1'], result: '不用處理', state: '待發貨', done: true }
+      ] }
+    ],
+    constraints: ['取消和付款同時發生時，以先寫入的狀態為準。'],
+    unknowns: ['取消以後才到的付款如何退款：未收錄。'],
+    changes: ['第一版：主路徑是逾時取消，付款和重複檢查是分支。']
+  });
+  const { result } = await store.tx(principal, docMessages.usecaseCreate, t => lib.create(t, {
+    template: tpl.id, title: SCENARIO_TITLE, folder: '訂單/用例', owner: '訂單域架構師',
+    summary: '訂單預佔庫存後等待支付：準時付款轉為待發貨；30 分鐘未支付由定時任務取消，並釋放已預佔的庫存。',
+    tags: [], fields: { actor: '顧客、支付平台、定時任務平台', entry: '接口', trigger: 'POST /order/v1/orders', goal: '在期限內收到付款；收不到就取消訂單、放回庫存', result: '訂單為「待發貨」；或「已取消」，預佔的庫存已釋放', process: S.fulfil },
+    body: bodyWithPath('', norm, 'zh-TW')
+  }, principal));
+  await store.tx(principal, docMessages.publish, t => lib.publish(t, result.id, { note: '第一版' }, principal));
+  return result.id;
 }

@@ -1,11 +1,12 @@
 # 經 API 寫用例、讀用例卡、反查代碼
 
-狀態：已實作（第一期）。設計見 [代碼知識：從用例出發，按路徑積纍](../design/code-knowledge-usecases.md)。示例用「載入示例資料」再「載入用例示例」後的 `DOC-0004`（見 §7 末尾）；金鑰、`DOC-0005` 和其中的代碼路徑是虛構的。
+狀態：已實作。設計見 [代碼知識：從用例出發，按路徑積纍](../design/code-knowledge-usecases.md)；場景和頁面見 [用例可讀性](../design/usecase-readability.md)。示例用「載入示例資料」再「載入用例示例」後的 `DOC-0004`（見 §7 末尾）；金鑰、`DOC-0005` 和其中的代碼路徑是虛構的。
 
 ## 1. 結論
 
-- **用例是文檔庫裡的一種文檔**（模板 TPL-0008「用例」），發布後登記為制度客體（種類「用例」）。讀寫和發布的權限全部沿用文檔庫：讀已發布的 consumer 起，讀草稿和寫 contributor 起；用例模板允許人類貢獻者直接發布，智能體只能寫草稿、提交審閱，持有 `docs:publish` 時可以在用戶同意後代為發布（見 [經 API 發布文檔](doc-publish.md)）。
+- **用例是文檔庫裡的一種文檔**（模板 TPL-0008「用例」），發布後登記為制度客體（種類「用例」）。讀寫和發布的權限全部沿用文檔庫：讀已發布的 consumer 起，讀草稿和寫 contributor 起；用例模板允許人類貢獻者直接發布，智能體只能寫草稿、提交審閱，持有 `docs:publish` 時可以在用戶同意後代為發布，持有 `docs:manage` 時可以做退回、廢止、移動、文件夾和代碼倉庫登記（見 [經 API 發布文檔](doc-publish.md)）。
 - **路徑寫在正文裡**：`## 主路徑` 是有序列表，每步一行「`N. [[S-…]]：一句話`」，下面是子項 經、代碼、讀、寫、規則、配置、說明；分支寫 `### 2a 名稱（從第 2 步）`。智能體不必拼 Markdown：`PUT /usecases/{id}/path` 收 JSON，服務端生成正文。
+- **場景**（可選）寫一次次請求各走了哪幾步、返回什麼、業務停在哪裡，見 §9。一件事要好幾次請求才走完時寫；頁面和用例卡都按它顯示，否則讀者會把互斥的分支看成先後順序。
 - **代碼引用**寫 `code://倉庫/路徑#類名.方法名`、`job://倉庫/任務名`、`page://應用/頁面#操作`、`mq://主題`，**不帶行號**。引用只進記憶體裡的索引，不登記為客體、不帶有效性；只有發布時沉澱成知識的證據，才升格為「代碼符號」客體。
 - **讀**：`GET /usecases/{id}/trace` 是給智能體的用例卡（Markdown 或 JSON，三種深度）；`GET /code/lookup` 從代碼反查經過它的用例、步驟和規則。
 - **沉澱**：發布時可以把路徑裡長期有效的知識寫進知識層：系統依賴、規則的代碼證據、新約束、產出關係。已有的只補證據，沒有的才新增（最高 L1）。
@@ -18,14 +19,16 @@
 | 方法 | 路徑 | 角色 | 用途 |
 | --- | --- | --- | --- |
 | GET | `/usecases?q=&folder=&subjectId=&includes=&state=&limit=&cursor=` | consumer | 用例列表，等於 `GET /docs?template=TPL-0008`，每項多一個 `usecase`（步數、分支數、未追蹤和推測的步數、經過的系統，和 `includes`、`changed`、`includedBy` 三個計數）。`state` 是 `untraced`（主路徑還沒有步驟或有〈未追蹤〉的步驟）、`includes-changed`（子用例已變更）、`orphan-subflows`（沒有被包含的子流程）、`草稿`、`待審`、`已發布`；`includes=DOC-…` 只列包含它的用例；contributor 起包含草稿 |
-| POST | `/usecases` | contributor | 建立用例草稿：`POST /docs` 的簡寫，模板固定為用例。多一個 `domain`：給了就放在那個領域文件夾下的 `用例`（例如 `PUR` → `採購/用例`）；領域文件夾和 `用例` 子文件夾不存在時自動建立 |
+| POST | `/usecases` | contributor | 建立用例草稿：`POST /docs` 的簡寫，模板固定為用例。可以同時帶 `paths`、`scenarios`、`overview` 等一次寫完整篇（見 §3.1）；`dryRun: true` 只試寫，不建立。多一個 `domain`：給了就放在那個領域文件夾下的 `用例`（例如 `PUR` → `採購/用例`）；領域文件夾和 `用例` 子文件夾不存在時自動建立 |
 | GET | `/usecases/{id}/trace?depth=summary\|path\|full&format=json\|md&expand=0\|1\|all&draft=1` | consumer（`draft` 要 contributor） | 用例卡；`expand` 是子用例展開幾層（默認 0），見 §8.3 |
-| GET | `/usecases/{id}/path?draft=1` | consumer（`draft` 要 contributor） | 路徑的 JSON（和 PUT 的格式相同）、`etag`、`stats`；還沒發布的用例，contributor 默認讀草稿 |
-| PUT | `/usecases/{id}/path` | contributor | JSON → 草稿的路徑章節；必須帶 `etag`；`dryRun: true` 只返回生成的 Markdown、體檢和改動的章節 |
-| POST | `/usecases/preview` | contributor | `{ body }` → 解析好的路徑和概況（編輯器的「路徑解析」用），不寫入 |
+| GET | `/usecases/{id}/path?draft=1` | consumer（`draft` 要 contributor） | 路徑和場景的 JSON（和 PUT 的格式相同）、標題、摘要、欄位、`etag`、`stats`；還沒發布的用例，contributor 默認讀草稿 |
+| PUT | `/usecases/{id}/path` | contributor | JSON → 草稿。只改給了的部分：`paths`、`scenarios`、`overview`、`preconditions`、`constraints`、`unknowns`、`changes`、`title`、`summary`、`fields`；必須帶 `etag`；`dryRun: true` 只返回生成的 Markdown、體檢、改動的章節和 `preview` |
+| GET | `/usecases/{id}/sequence?way=&format=json\|mermaid\|svg&draft=1&expand=1&width=&ids=1` | consumer（`draft` 要 contributor） | 頁面上的同一張時序圖。見 §9.4 |
+| POST | `/usecases/preview` | contributor | `{ body }` → 解析好的路徑、場景和概況（編輯器的預覽和「路徑解析」用），不寫入 |
 | GET | `/usecases/{id}/settle?side=draft\|pub` | contributor | 發布時可以沉澱的知識（候選），不寫入 |
 | GET | `/code/lookup?locator=` / `?repo=&path=` / `?q=` | consumer（`drafts=1` 要 contributor） | 反查：一個引用、一個文件或目錄、或按名稱搜索 |
 | GET | `/code/repos` | consumer | 登記的代碼倉庫、各自被多少用例引用；`unregistered` 是被引用了但沒有登記的倉庫名 |
+| PUT | `/code/repos/{name}` | 負責人（人），或持 `docs:manage` 的智能體金鑰 | 登記或修改一個代碼倉庫，只改傳入的欄位。見 §7 |
 | GET | `/code/object?locator=` | consumer | 這個引用是否已升格為代碼符號客體 |
 | GET | `/usecases/{id}/includes?direction=down\|up\|both&depth=` | consumer | 包含樹：`down` 本用例包含的（遞迴），`up` 包含本用例的（遞迴），每條帶狀態和審閱時的版本；`levels`、`warnAt: 3`、`maxLevels: 5`。見 §8 |
 | POST | `/usecases/{id}/includes/confirm` | contributor（人或智能體，管道不行） | 子用例變了，本用例的假設仍然成立：記下新版本和確認人，不改本用例的版本號。見 §8.4 |
@@ -33,7 +36,7 @@
 
 現有端點只加欄位：
 
-- `GET /docs/{id}`：用例文檔多一個 `usecase`（解析好的路徑，步驟上的主體、客體、代碼引用已展開）。
+- `GET /docs/{id}`：用例文檔多一個 `usecase`（解析好的路徑和場景 `scenarios`，步驟上的主體、客體、代碼引用已展開）。
 - `GET /subjects/{id}`、`GET /subjects/{id}/context`：多一個 `usecases`，經過這個主體的用例（哪一步、什麼角色：執行、調用方、讀、寫、規則、配置、所屬流程）。
 - `GET /resolve?text=`：多一個 `code`，文字裡的類名、方法名對到已升格的代碼符號、表字段、數據表客體和綁定它們的主體。
 - `POST /docs/{id}/publish`：多一個 `settle`（要沉澱的候選 `key` 數組）；`dryRun` 的回應多一個 `settleCandidates`，發布回應多一個 `settled`。
@@ -59,6 +62,8 @@ curl -s -X POST "$BASE/api/v1/usecases" -H "Authorization: Bearer $KEY" -H "Cont
 
 舊的知識倉庫沒有用例模板時，第一次建立會自動補上。
 
+**一次寫完**：同一個請求帶上 `paths`（和 `scenarios`、`overview`、`constraints` 等，格式見 §3.2、§9），直接建立寫好正文的草稿，回應多一個 `stats`。先加 `"dryRun": true` 試寫：回應是 `markdown`、`stats`、`paths`、`scenarios`、`preview`、放在哪個 `folder` 和 `problems`，不建立文檔、文件夾或模板。`paths` 和 `body`（整篇 Markdown）只能給一種（400 `invalid_input`）。
+
 ### 3.2 寫路徑
 
 先讀 `etag`：
@@ -67,7 +72,7 @@ curl -s -X POST "$BASE/api/v1/usecases" -H "Authorization: Bearer $KEY" -H "Cont
 curl -s "$BASE/api/v1/usecases/DOC-0005/path" -H "Authorization: Bearer $KEY"   # 記下 data.etag
 ```
 
-再寫。`paths` 的第一條是主路徑，其餘是分支（要寫 `from`：從主路徑第幾步分出；`id` 不寫時自動編成 `3a`、`3b`）。給了的 `overview`、`preconditions`、`constraints`、`unknowns`、`changes` 整節替換，沒給的章節不動。
+再寫。`paths` 的第一條是主路徑，其餘是分支（要寫 `from`：從主路徑第幾步分出；`id` 不寫時自動編成 `3a`、`3b`；`then` 可選，走完去哪裡：`"end"` 結束，數字是回到主路徑第幾步）。給了的 `scenarios`、`overview`、`preconditions`、`constraints`、`unknowns`、`changes` 整節替換，沒給的章節不動。只改一部分時不用傳 `paths`：例如只傳 `scenarios`，或只傳 `fields: { "result": "…" }`（欄位按鍵合併）。
 
 ```json
 {
@@ -109,7 +114,7 @@ curl -s "$BASE/api/v1/usecases/DOC-0005/path" -H "Authorization: Bearer $KEY"   
 | `mark`、`markNote` | `未追蹤` 或 `推測`，和一句說明 |
 | `notes` | 補充說明 |
 
-`dryRun` 的回應：`markdown`（生成的正文）、`stats`（步數、分支數、代碼引用數 `codeRefs`、也出現在其他用例裡的 `reused` 和複用率 `reuseRate`、已登記為客體的 `registered`）、`changedSections`、`paths`（解析結果）和 `problems`（按提交的標準體檢）。去掉 `dryRun` 再發一次就寫入草稿，回應帶新的 `etag`。
+`dryRun` 的回應：`markdown`（生成的正文）、`stats`（步數、分支數、代碼引用數 `codeRefs`、也出現在其他用例裡的 `reused` 和複用率 `reuseRate`、已登記為客體的 `registered`）、`changedSections`、`paths` 和 `scenarios`（解析結果）、`preview`（頁面會怎麼顯示：`ways` 是走法清單，`text` 是場景的文字版）和 `problems`（按提交的標準體檢）。去掉 `dryRun` 再發一次就寫入草稿，回應帶新的 `etag`。
 
 步驟裡出現的主體自動加進文檔的關聯主體，執行系統另記在 `fields.systems`。
 
@@ -128,12 +133,14 @@ curl -s -X POST "$BASE/api/v1/docs/DOC-0005/submit" -H "Authorization: Bearer $K
 | 規則 | 檢查 | 級別 |
 | --- | --- | --- |
 | U1 | 主路徑是有序列表；每步有執行系統（系統類主體）和一句話；主路徑、分支至少一步 | 錯誤 |
-| U2 | 分支標題寫成「2a 名稱（從第 2 步）」且第 2 步存在；子項的鍵認識；「經」以 http、rpc、mq、job、call 開頭 | 錯誤（「經」是提醒） |
+| U2 | 分支標題寫成「2a 名稱（從第 2 步）」且第 2 步存在，寫了「回到第 3 步」時第 3 步也存在；子項的鍵認識；「經」以 http、rpc、mq、job、call 開頭 | 錯誤（「經」是提醒） |
 | U3 | 代碼引用格式正確、不帶行號；倉庫已在 `codeRepos` 登記（一個都沒有登記時只提醒一次） | 錯誤 |
 | U4 | 每步有代碼引用，或標〈推測〉〈未追蹤〉 | 提醒 |
 | U5 | 主路徑超過 15 步 | 提醒 |
-| U6 | 換了執行系統卻沒寫「經」 | 提醒 |
+| U6 | 換了執行系統卻沒寫「經」；回到還在等返回的上層系統不算 | 提醒 |
 | U7 | 正文裡貼了大段代碼 | 提醒 |
+
+U8–U12（子用例）見 §8.7，U13、U14（場景）見 §9.5。
 
 ## 4. 讀用例卡
 
@@ -144,7 +151,7 @@ curl -s "$BASE/api/v1/usecases/DOC-0004/trace?format=md" -H "Authorization: Bear
 | `depth` | 內容 |
 | --- | --- |
 | `summary` | 名稱、參與者、入口、目標、結果、所屬流程、可信度（版本、審閱人、下次複審、步數、未追蹤和推測的數量）、引用寫法 `cite` |
-| `path` | 加上 `paths`：每一步的系統、經、代碼引用（帶網頁鏈接、升格的客體）、讀寫、規則、配置 |
+| `path` | 加上 `paths`：每一步的系統、經、代碼引用（帶網頁鏈接、升格的客體）、讀寫、規則、配置；和 `scenarios`：每次請求走的步驟（帶系統和一句話）、返回、業務狀態 |
 | `full`（默認） | 加上 `rules`（規則的斷言和層級）、`constraints`（規則與約束；已沉澱的帶 `assertion`）、`glossary`（讀寫的業務對象和指標的定義、綁定的代碼符號）、`related`（相關用例：`related` 欄位裡的，和共用代碼引用的）、`unknowns`、`settled` |
 
 `format=md` 的示例（發布後的 `DOC-0005`）：
@@ -169,6 +176,7 @@ curl -s "$BASE/api/v1/usecases/DOC-0004/trace?format=md" -H "Authorization: Bear
    寫：銷售訂單（S-ORD-0002）
 
 ## 分支
+（從同一步分出的分支互斥，按情況只走一條，不是先後順序）
 3a 訂單已支付（從第 3 步）
    1. [訂單中心] 支付和釋放同時發生時以支付為準，重新預佔〈未追蹤〉
 
@@ -264,7 +272,14 @@ curl -s -X POST "$BASE/api/v1/docs/DOC-0005/publish" -H "Authorization: Bearer $
 
 ## 7. 登記代碼倉庫
 
-管理員在後台 **規則參數 › 代碼倉庫** 登記，或 `PUT /api/v1/config`（限管理員）：
+沒登記的倉庫會讓用例發布不了（U3）。一次登記或修改一個（負責人，或持 `docs:manage` 的智能體金鑰）：
+
+```http
+PUT /api/v1/code/repos/inventory-center
+{ "system": "S-INV-0001", "branch": "main", "service": "inventory-center", "web": "https://gitlab.internal/scm/inventory-center/-/blob/{branch}/{path}" }
+```
+
+新登記返回 201、`created: true`；已有的返回 200，只改傳入的欄位。管理員也可以在後台 **規則參數 › 代碼倉庫** 整體編輯，或 `PUT /api/v1/config`（限管理員，整個列表一起替換）：
 
 ```json
 {
@@ -344,7 +359,7 @@ POST /api/v1/usecases/DOC-0004/extract
 
 - 一個提交裡：新建子用例草稿（同一文件夾、同樣的標籤，入口種類「子流程」，入口取第一步的第一個代碼引用，參與者「上層用例（…）」），選中的步驟原樣搬過去並重新編號，從這幾步分出的分支一起搬；本用例的草稿把它們換成一個包含步驟，標〈未追蹤〉。
 - `etag` 是本用例草稿（沒有草稿時是已發布版本）的 `etag`，不符 409 `stale_draft`；`path` 是 `main` 或分支的編號；`title` 默認是第一步的一句話；`summary`、`actor`、`trigger`、`goal`、`text`（包含步驟的一句話，默認是標題）可選。子用例發布前要補上摘要。
-- 回應：`child`（`id`、`etag`、`fields`、`problems`）、`parent`（`etag`、`problems`）、`where`（「主路徑第 2–3 步」）、`moved`（搬走的分支）。
+- 回應：`child`（`id`、`etag`、`fields`、`problems`）、`parent`（`etag`、`problems`）、`where`（「主路徑第 2–3 步」）、`moved`（搬走的分支）。場景裡的步驟編號一併改寫；某次請求只走了被抽出的其中幾步時，編號標上問號（`2?`），列在 `scenarioReview` 裡，核對並去掉問號以後才能發布（U13）。
 
 ### 8.6 一併發布
 
@@ -389,7 +404,78 @@ U6（換系統要寫「經」）在包含步驟上看子用例第一步的執行
 
 圍欄裡的 `DOC-…` 不算正文引用：D6 不檢查，也不加進 `related`。
 
-## 9. 錯誤碼
+## 9. 場景
+
+一件事要好幾次請求才走完（提交、確認、到期檢查……）時，用場景寫明每次請求實際走了哪幾步。設計見 [用例可讀性](../design/usecase-readability.md)。
+
+### 9.1 JSON
+
+```json
+{
+  "scenarios": [
+    { "name": "複核逾時，自動取消", "note": "參觀者確認以後，沒有人在期限內複核。",
+      "requests": [
+        { "name": "提交預約", "via": { "type": "http", "through": "POST /booking/v1/requests", "from": "參觀者" },
+          "steps": ["1", "2"], "result": "已受理", "state": "等待參觀者確認" },
+        { "name": "複核期限到了", "time": "20 分鐘後", "via": { "type": "job", "through": "checkDeadline", "from": "調度服務" },
+          "steps": ["3", "3b.1", "3b.2"], "result": "名額已釋放", "state": "已取消", "done": true }
+      ] }
+  ]
+}
+```
+
+| 欄位 | 必填 | 寫法 |
+| --- | --- | --- |
+| `name` | 是 | 場景名（同一用例裡不重複）、請求名；40 字以內，英文字母算半個字 |
+| `time` | 否 | 什麼時候發生，例如「5 分鐘後」；原樣顯示 |
+| `via` | 是 | `type`：http、rpc、mq、job、call；`through`：接口、任務或主題；`from`：誰發起，主體 ID 或純文字 |
+| `steps` | 是 | 步驟編號，按順序：`"3"` 是主路徑第 3 步，`"3a.1"` 是分支 3a 的第 1 步；可以重複 |
+| `result` | 是 | 這次請求返回了什麼；job、mq 寫處理結果 |
+| `state` | 兩次以上請求時 | 請求結束後業務停在哪裡 |
+| `done` | 否 | `true`：業務到此完結 |
+| `note` | 否 | 補充說明 |
+
+上限：10 個場景，每個 20 次請求，步驟引用合計 300 個。
+
+### 9.2 什麼時候寫、什麼時候不寫
+
+- 一次請求就走完的用例不用寫場景，頁面自動列出「主路徑」和每條分支。
+- 先寫最能說明這個用例的場景：頁面預設顯示第一個。
+- 場景只列步驟編號，步驟的內容寫在主路徑和分支裡。增刪步驟後，同一次 `PUT` 帶上改好的 `scenarios`。
+
+### 9.3 只改場景
+
+```bash
+curl -s -X PUT "$BASE/api/v1/usecases/DOC-0005/path" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{ "etag": "…", "dryRun": true, "scenarios": [ … ] }'
+```
+
+沒傳 `scenarios` 時保留原來的，`"scenarios": []` 整節清除。`GET /usecases/{id}/path` 返回的 `scenarios` 可以原樣寫回；「場景」一節是普通文字時不返回 `scenarios`，原樣寫回也不會清掉它。
+
+### 9.4 同一張時序圖：`GET /usecases/{id}/sequence`
+
+| 參數 | 說明 |
+| --- | --- |
+| `way` | 看哪種走法。有場景時是 `s1`、`s2`…；沒有場景時是 `main`、`2a`…；兩種情況都有 `all`（只有主路徑、沒有分支時除外）。不給時取第一種；不存在時 404，訊息列出可用的 |
+| `format` | `json`（默認）：`ways`、`lanes`、`requests`（每次請求的事件）和 `mermaid`；`mermaid`：純文字，可以貼進 Markdown；`svg`：獨立的圖片檔 |
+| `expand=1` | 子用例展開到底，默認收起成一框 |
+| `width`、`ids=1` | 只用於 SVG：寬度 480–2400（默認 960）；顯示主體編號 |
+| `draft=1` | 看草稿（contributor）；從未發布的用例，contributor 默認就是草稿 |
+
+### 9.5 體檢 U13、U14
+
+| 規則 | 檢查 | 級別 |
+| --- | --- | --- |
+| U13 | 請求缺名稱、經、走、返回，或兩次以上請求時缺狀態；引用的步驟不存在；場景重名；超過上限；抽出子用例後還有帶問號的編號。每條帶 `scenario`、`request`、`line` | 保存時提醒；提交、發布時錯誤。標了「完結」之後還有請求，只提醒 |
+| U14 | 和已發布的版本對照：場景裡的編號沒改，那一步的內容變了；原來那一步搬到別的編號時帶 `moved` | 提醒 |
+
+欄位名、類型、編號的寫法不對時不寫入：400 `invalid_scenarios`，`error.problems` 一次列全，每條帶 `path`（例如 `scenarios[0].requests[1].steps`）。
+
+### 9.6 示例資料
+
+管理員在 **設定 › 知識倉庫 › 載入用例場景示例**，或管理員會話 `POST /admin/api/seed/usecases/scenarios`：沒有用例示例時先載入它（DOC-0004），再建《等待支付：付款或逾時取消》（DOC-0005），4 步主路徑、2 條分支、2 個場景。第一次 201，已經存在時 200（`created: false`）。
+
+## 10. 錯誤碼
 
 | 錯誤碼 | 狀態 | 含義 |
 | --- | --- | --- |
@@ -397,9 +483,10 @@ U6（換系統要寫「經」）在包含步驟上看子用例第一步的執行
 | `etag_required` | 400 | `PUT /usecases/{id}/path` 沒帶 `etag` |
 | `stale_draft` | 409 | 讀取後草稿被改過；`error.current` 帶最新的 `etag`、修改人、時間，重新讀取、合併後再寫 |
 | `invalid_locator` | 400 | `PUT /path` 的代碼引用格式不對（例如帶了行號） |
-| `invalid_input` | 400 / 422 | `paths` 為空、分支沒寫 `from`、`system` 不是主體 ID、`mark` 不認識；包含步驟同時寫了 `system` 或代碼、讀寫；`expand` 不是 0 / 1 / all；`withUsecases` 不在本版包含裡；`POST /usecases` 的 `domain` 不在規則參數的領域裡；`codeRepos` 格式不對 |
+| `invalid_scenarios` | 400 | `scenarios` 的欄位名、類型或步驟編號寫法不對；`error.problems` 一次列全 |
+| `invalid_input` | 400 / 422 | `paths` 為空、分支沒寫 `from`、`then` 不是 `end` 或步號、`body` 和 `paths` 同時給、`system` 不是主體 ID、`mark` 不認識；包含步驟同時寫了 `system` 或代碼、讀寫；`expand` 不是 0 / 1 / all；`withUsecases` 不在本版包含裡；`POST /usecases` 的 `domain` 不在規則參數的領域裡；`codeRepos` 格式不對 |
 | `doc_obsolete` | 409 | 用例已廢止，不能再寫路徑 |
-| `lint_failed` | 422 | 提交或發布時體檢有錯誤（含 U1–U12），`error.problems` 列出原因；一併發布的子用例體檢不過時 `error.usecase` 是它的 ID |
+| `lint_failed` | 422 | 提交或發布時體檢有錯誤（含 U1–U14），`error.problems` 列出原因；一併發布的子用例體檢不過時 `error.usecase` 是它的 ID |
 | `invalid_settle` | 400 | `settle` 用在不是用例的文檔上，或 `key` 不在候選裡（或已經沉澱過） |
 | `secret_detected` | 400 | `codeRepos` 的地址帶密碼 |
 | `unknown_subject` | 422 | `codeRepos` 的 `system` 不存在 |

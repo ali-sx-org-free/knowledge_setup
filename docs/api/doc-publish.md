@@ -1,4 +1,4 @@
-# 經 API 發布文檔：人員金鑰與授權發布（`docs:publish`）
+# 經 API 發布和整理文檔：人員金鑰、授權發布（`docs:publish`）與整理權限（`docs:manage`）
 
 狀態：已實作。本文中的金鑰、編號和請求內容都是虛構示例。
 
@@ -10,6 +10,8 @@
 - **授權發布**：管理員在「智能體 + 貢獻者」金鑰上疊加附加權限 **`docs:publish`**，這把智能體金鑰就可以在用戶審閱並明確同意之後代為發布。規則和[授權確認 L0](assertion-confirm.md) 相同：單獨授予、隨時收回；必須附審閱過的版本（草稿的 `etag`），內容變了就拒絕；受指定審閱人和四眼限制；審計記為這把金鑰。
 
 沒有 `docs:publish` 的智能體金鑰和所有管道金鑰仍然不能發布（403 `agent_cannot_publish`），「智能體寫草稿，人來發布」仍是默認。確認權限（`assertions:confirm` 等）不包含發布。
+
+發布以外、原本只有人能做的操作（退回、廢止、確認複審、改審閱人、移動、文件夾、標籤、模板、登記檔案和代碼倉庫），由另一項附加權限 **`docs:manage`** 開放給智能體，見 §3.5。兩項都授予時（生成手冊要兩項都有），智能體在文檔庫裡能做負責人能做的操作，只有管理員能做的除外。
 
 不新增金鑰類型或角色。兩條路共用的機制：
 
@@ -34,7 +36,7 @@
 - **四眼審閱**：模板設了 `requireOtherApprover: true` 時，參與編寫這一版的人或金鑰不能自己發布（403 `four_eyes_required`）。智能體自己寫的草稿，用同一把金鑰發布不了這類模板。
 - **體檢**：有錯誤時不能發布（422 `lint_failed`，`error.problems` 列出原因）。
 
-退回（`/reject`）、廢止（`/obsolete`）、確認複審（`/review`）、改指定審閱人只限負責人和管理員：人員金鑰經 API 調用即可；`docs:publish` 不包含這些操作，智能體調用返回 403 `agent_cannot_publish`。
+退回（`/reject`）、廢止（`/obsolete`）、確認複審（`/review`）、改指定審閱人只限負責人和管理員，以及持 `docs:manage` 的智能體金鑰（§3.5）：人員金鑰經 API 調用即可；`docs:publish` 不包含這些操作，沒有 `docs:manage` 的智能體調用返回 403 `agent_cannot_publish`。
 
 ## 3. 授權發布（`docs:publish`）
 
@@ -54,7 +56,7 @@
 
 ### 3.2 授予權限
 
-**後台**：用管理員密碼登入 › **接入 › API 金鑰**。發放新金鑰時選「智能體」「貢獻者」，勾選「附加權限：允許發布文檔」裡的 **發布文檔（docs:publish）**；已有的「智能體 + 貢獻者」金鑰在操作欄點 **發布權限**，勾選或取消後保存（其他附加權限不受影響）。列表的「附加權限」欄顯示目前的權限和授予時間。
+**後台**：用管理員密碼登入 › **接入 › API 金鑰**。發放新金鑰時選「智能體」「貢獻者」，勾選「附加權限：文檔庫」裡的 **發布文檔（docs:publish）** 和需要的 **整理文檔庫（docs:manage）**；已有的「智能體 + 貢獻者」金鑰在操作欄點 **文檔權限**，勾選或取消後保存（其他附加權限不受影響）。列表的「附加權限」欄顯示目前的權限和授予時間。
 
 **命令列**（管理員介面只接受管理員密碼登入的會話）：
 
@@ -77,6 +79,30 @@ curl -s -b /tmp/kb.cookie -X PATCH -H 'Content-Type: application/json' \
 - **文檔的 `change`**：`publishedBy`、`approvedBy` 是智能體金鑰 `{ kind: agent, id, name }`；`method: delegated`、`scope: docs:publish`、`reviewedEtag`（用戶審閱的草稿版本）、`via: api`；`authors` 仍是寫草稿的人或智能體。
 - **Git 提交**：作者是金鑰名稱，郵箱 `<金鑰 ID>@agent.knowledge`；說明帶「授權金鑰 名稱（金鑰 ID，docs:publish）」，例如 `[文檔] 發布 DOC-0001 v5（重大修訂，1 條知識降為 L1，1 條排入重驗，授權金鑰 發布助手（agent-5b8e2f10，docs:publish））：用戶已審閱並同意：口徑調整`。
 - **文檔歷史**（`GET /docs/{id}/history` 的發布事件 `method`、`scope`；後台文檔頁的歷史和標題下的資訊行）：這一版標「授權發布（docs:publish）」。
+
+### 3.5 整理權限：`docs:manage`
+
+持有它的「智能體 + 貢獻者」金鑰，在文檔庫裡能做負責人（人）能做的其他操作：
+
+| 操作 | 端點 | 沒有權限時 |
+| --- | --- | --- |
+| 退回、廢止、確認複審、補做依據遷移 | `POST /docs/{id}/reject`、`/obsolete`、`/review`、`/migrate-basis` | 403 `agent_cannot_publish` |
+| 廢止附件 | `POST /files/{id}/obsolete` | 403 `forbidden` |
+| 改指定審閱人（`ownerIds`） | `PATCH /docs/{id}`，或建立文檔時 | 403 `agent_cannot_publish`；建立時忽略並警告 |
+| 移動文檔、批量移動 | `PATCH /docs/{id}`、`POST /docs/bulk`，`folder` | 403 `forbidden` |
+| 附件改名、移動 | `PATCH /files/{id}` | 403 `forbidden` |
+| 文件夾：新建、改設定、改名、刪除空的 | `POST`、`PATCH`、`DELETE /doc-folders` | 403 `forbidden` |
+| 標籤改名、合併；模板新增、修改 | `PUT /doc-tags/{name}`、`POST /doc-tags/merge`；`POST /doc-templates`、`PUT /doc-templates/{id}` | 403 `forbidden` |
+| 登記 Git 裡直接放進 `docs/` 的檔案 | `POST /docs/register`、`/files/register` | 403 `forbidden` |
+| 刪除別人建的、從未發布過的草稿 | `DELETE /docs/{id}/draft` | 403 `forbidden` |
+| 登記、修改代碼倉庫 | `PUT /code/repos/{name}` | 403 `forbidden` |
+| 從知識生成手冊（直接發布） | `POST /docs/generate` | 要同時持有 `docs:manage` 和 `docs:publish`，否則 403 `forbidden` |
+
+- **不包含**：發布（要 `docs:publish`）；刪除已發布的文檔和附件、改其他規則參數、發放金鑰（只限管理員）。
+- **審閱人名單照常**：文檔或文件夾指定了審閱人時，不在名單裡的金鑰不能退回、廢止、複審或改名單，也不能把自己加進去。
+- 只能疊加在 `kind: agent`、`role: contributor` 的金鑰上，否則 400 `invalid_scope`；授予、收回立即生效。預設不開。
+- 審計：Git 提交的作者是這把金鑰，不會記成負責人。
+- 命令列授予：§3.2 的 `scopes` 裡加上 `"docs:manage"`。
 
 ## 4. 發放人員金鑰
 
@@ -178,7 +204,7 @@ curl -s -X POST "$BASE/api/v1/docs/DOC-0001/publish" -H "Authorization: Bearer $
 | 400 | `etag_required` | 授權發布沒有附 `etag` |
 | 400 | `invalid_affect` | `affect` 裡有不以本文檔為依據的條目 |
 | 403 | `forbidden` | 消費者金鑰；或不是文檔的指定審閱人 |
-| 403 | `agent_cannot_publish` | 沒有 `docs:publish` 的智能體金鑰、管道金鑰；或智能體調用退回、廢止、複審 |
+| 403 | `agent_cannot_publish` | 沒有 `docs:publish` 的智能體金鑰、管道金鑰；或沒有 `docs:manage` 的智能體調用退回、廢止、複審、改審閱人 |
 | 403 | `approval_required` | 模板要負責人審閱，人員金鑰是貢獻者 |
 | 403 | `four_eyes_required` | 四眼模板，這一版有你參與編寫 |
 | 404 | `not_found` | 文檔不存在 |
@@ -192,3 +218,4 @@ curl -s -X POST "$BASE/api/v1/docs/DOC-0001/publish" -H "Authorization: Bearer $
 
 - 第一版：人員金鑰經 API 發布、`dryRun`、`change.via`。
 - 第二版：新增附加權限 `docs:publish`（授權發布）；`etag` 欄位（人員金鑰可選、授權發布必填）；`stale_draft`、`etag_required`；`change.method`、`scope`、`reviewedEtag`；後台金鑰頁的「發布權限」。智能體被拒時的訊息改為指出可以授予 `docs:publish`；退回、廢止、複審的拒絕訊息單獨說明。
+- 第三版：新增附加權限 `docs:manage`（§3.5），智能體可以做退回、廢止、複審、移動、文件夾、標籤、模板、登記檔案；新端點 `PUT /code/repos/{name}`；後台金鑰頁的「發布權限」改名「文檔權限」，兩項一起設。

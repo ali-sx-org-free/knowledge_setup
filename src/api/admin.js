@@ -2,7 +2,7 @@
 import express from 'express';
 import { requireAdmin, HttpError } from './auth.js';
 import { GitRepo } from '../git/repo.js';
-import { seedInventory, seedUsecaseSample, seedUsecaseNesting } from '../seed/inventory.js';
+import { seedInventory, seedUsecaseSample, seedUsecaseNesting, seedUsecaseScenarios } from '../seed/inventory.js';
 import { tr } from '../i18n/index.js';
 import { isMaskedSecret } from '../config.js';
 
@@ -164,6 +164,11 @@ export function adminRouter(ctx) {
   // 用例嵌套示例：子用例和包含它的父用例；還沒有用例示例時先載入它
   r.post('/seed/usecases/nesting', requireAdmin, async (req, res) => {
     const data = await seedUsecaseNesting(ctx, req.principal);
+    res.status(data.created ? 201 : 200).json({ data });
+  });
+  // 用例場景示例：一筆訂單好幾次請求才走完；還沒有用例示例時先載入它
+  r.post('/seed/usecases/scenarios', requireAdmin, async (req, res) => {
+    const data = await seedUsecaseScenarios(ctx, req.principal);
     res.status(data.created ? 201 : 200).json({ data });
   });
   r.post('/maintenance/expiry', requireAdmin, async (req, res) => res.json({ data: await ctx.runExpirySweep() }));

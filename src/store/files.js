@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
 import { RuleError, sourceOf } from './validity.js';
-import { kindOfId, ID_PREFIX, FILE_STATUS, SCOPE_PUBLISH_DOCS, canDelegatePublish } from './model.js';
+import { kindOfId, ID_PREFIX, FILE_STATUS, SCOPE_PUBLISH_DOCS, canDelegatePublish, isDocOwner } from './model.js';
 import { analyzeCsv, parseCsv, columnName } from '../../web/assets/csv.js';
 import { extractRefs } from '../../web/assets/markdown.js';
 import { findSecrets } from '../services/doc-lint.js';
@@ -42,7 +42,6 @@ export const sha256Of = buf => crypto.createHash('sha256').update(buf).digest('h
 export const gitBlobId = buf => crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
 const etagOfSha = sha => (sha ? String(sha).slice(0, 16) : null);
 export const fileRefIds = body => uniq(extractRefs(body).map(r => r.id).filter(id => kindOfId(id) === 'file'));
-const isOwnerHuman = p => !!p && p.kind === 'human' && (p.isAdmin || p.role === 'owner');
 const lineList = list => list.slice(0, 5).join(tr('、')) + (list.length > 5 ? tr(' 等') : '');
 
 // ---------------------------------------------------------------- 名稱、編碼、檢查
@@ -577,7 +576,7 @@ export class FileLibrary {
     const f = this.get(id);
     const m = f.meta;
     if (!m.pending) throw fail(409, 'no_pending', tr('{id} 沒有待發布的版本', { id }));
-    if (!isOwnerHuman(principal) && m.pending.uploadedBy?.id !== principal.id) throw fail(403, 'forbidden', tr('只有上傳者本人或負責人可以丟棄待發布版本'));
+    if (!isDocOwner(principal) && m.pending.uploadedBy?.id !== principal.id) throw fail(403, 'forbidden', tr('只有上傳者本人或負責人可以丟棄待發布版本'));
     return this.dropPending(t, f, principal);
   }
 

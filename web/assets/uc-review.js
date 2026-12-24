@@ -4,12 +4,11 @@
 import { esc, api, pill } from './core.js';
 import { t } from './i18n.js';
 import { parseReviewConfig, reviewStats, locateCall, parentRows, childRows, executorOf, usecaseIdOf } from './uc-review-core.js';
+import { colorer } from './usecase-model.js';
 import { stepRows, stateBadge } from './usecases.js';
 
 const enc = encodeURIComponent;
 const MORE_AFTER = 4;
-// 執行系統的顏色：按在組件裡第一次出現的順序取（文字色、底色）
-const PALETTE = [['#1768ab', '#edf5ff'], ['#9a4b16', '#fdf0e6'], ['#257455', '#e9f7f0'], ['#6b46c1', '#f2edfd'], ['#0f6f7a', '#e6f6f7'], ['#a23b5a', '#fcecf1']];
 
 /** 配置錯誤的說明（服務端體檢 D14 在 src/services/uc-review.js 有自己的一份）。 */
 export function configErrorText(e) {
@@ -222,7 +221,7 @@ class Review {
     const sc = this.scene();
     const sel = focus || this.refocus;
     const active = sel && (this.refocus || (document.activeElement && this.root.contains(document.activeElement)));
-    this.colors = new Map();
+    this.colors = colorer();
     this.root.innerHTML = `${this.headHtml(sc)}<div class="ucr-body" aria-live="polite" aria-busy="${!this.parent || !this.child}">${this.bodyHtml(sc)}</div>`;
     if (active) this.root.querySelector(sel)?.focus({ preventScroll: true });
     if (this.parent && this.child) this.refocus = null;
@@ -295,8 +294,7 @@ class Review {
 
   color(sys) {
     if (!sys?.id) return '';
-    if (!this.colors.has(sys.id)) this.colors.set(sys.id, PALETTE[this.colors.size % PALETTE.length]);
-    const [c, bg] = this.colors.get(sys.id);
+    const [c, bg] = this.colors(sys.id);
     return ` style="--ucr-c:${c};--ucr-bg:${bg}"`;
   }
 

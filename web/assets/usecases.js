@@ -1,8 +1,9 @@
-// 用例（代碼知識，docs/design/code-knowledge-usecases.md §15）：文檔頁的步驟與時序圖、可信度、經過的主體、用例卡，
+// 用例（代碼知識，docs/design/code-knowledge-usecases.md §15）：可信度、用例層級、經過的主體、用例卡，
 // 發布時沉澱、編輯器的步驟工具與路徑解析、主體頁的「經過它的用例」、代碼反查頁、規則參數的代碼倉庫。
 // 路徑由服務端解析（GET /docs/{id} 的 usecase、POST /usecases/preview），這裡只負責顯示。
+// 文檔頁的「怎麼走」（選走法、步驟、時序圖）在 usecase-view.js。
 import { $, $$, esc, setHeading, toast, modal, closeModal, showError, copy, api, get, post, panel, table, field, input, select, textarea, pill, level, fmtTime } from './core.js';
-import { t, tk, tv } from './i18n.js';
+import { t, tk, tv, locale } from './i18n.js';
 
 let ctx = null;
 const enc = encodeURIComponent;
@@ -64,14 +65,8 @@ export function stateBadge(b) {
     default: return '';
   }
 }
-const versionPill = b => (b.state === 'unpublished' ? pill(t('草稿 · 候選'), 'amber') : b.version ? pill(t('已發布 v{v}', { v: b.version }), b.state === 'obsolete' ? 'red' : 'green') : '');
-const confirmedNote = b => (b.recorded?.confirmedBy && b.state === 'ok' ? `<span class="muted small">${esc(t('{who} 於 {date} 確認仍適用', { who: confirmer(b.recorded.confirmedBy), date: day(b.recorded.confirmedAt) }))}</span>` : '');
-
-/** 展開狀態：none 全部收起、one 展開一層、all 全部展開；點單個子用例時另記。文檔頁預設展開一層（§8.1）。 */
-const EXPAND_KEY = 'usecase.expand';
-const expandMode = () => (['none', 'one', 'all'].includes(localStorage.getItem(EXPAND_KEY)) ? localStorage.getItem(EXPAND_KEY) : 'one');
-let openOverrides = new Map();
-const isOpen = (key, depth) => (openOverrides.has(key) ? openOverrides.get(key) : expandMode() === 'all' ? true : expandMode() === 'one' ? depth <= 1 : false);
+export const versionPill = b => (b.state === 'unpublished' ? pill(t('草稿 · 候選'), 'amber') : b.version ? pill(t('已發布 v{v}', { v: b.version }), b.state === 'obsolete' ? 'red' : 'green') : '');
+export const confirmedNote = b => (b.recorded?.confirmedBy && b.state === 'ok' ? `<span class="muted small">${esc(t('{who} 於 {date} 確認仍適用', { who: confirmer(b.recorded.confirmedBy), date: day(b.recorded.confirmedAt) }))}</span>` : '');
 
 /** 一步的詳情：經、代碼、讀、寫、規則、配置、說明（聯審組件 uc-review.js 也用）。 */
 export function stepRows(s) {
@@ -86,263 +81,6 @@ export function stepRows(s) {
   for (const n of s.notes || []) row(tk('說明'), esc(n));
   return rows.join('');
 }
-/** 一步；o：{ label 顯示編號, depth 第幾層子用例, stack 上層展開過的子用例, children 子用例的路徑 }。 */
-function stepHtml(s, key, o = {}) {
-  const label = o.label ?? String(s.n);
-  if (s.kind === 'include') return includeHtml(s, key, { ...o, label });
-  return `<li class="uc-step${s.mark ? ` mark-${esc(s.mark)}` : ''}" id="uc-step-${esc(key)}-${esc(label)}"><span class="uc-n">${esc(label)}</span><div class="uc-body"><div class="uc-head">${s.system ? itemChip(s.system) : `<span class="badge red">${t('缺少執行系統')}</span>`}<span class="uc-text">${esc(s.text)}</span>${markBadge(s)}</div>${stepRows(s)}</div></li>`;
-}
-/** 包含步驟：卡片（子用例、版本和狀態、經過的系統、結果），展開時子用例的主路徑放進框裡，編號 2.1、2.2。 */
-function includeHtml(s, key, { label, depth = 0, stack = [], children = {} }) {
-  const b = s.usecase;
-  const incKey = `${key}:${label}`;
-  const child = children[b.id];
-  const cyc = stack.includes(b.id);
-  const can = !!child && !cyc;
-  const open = can && isOpen(incKey, depth + 1);
-  const rows = [];
-  const row = (k, html) => { if (html) rows.push(`<div class="uc-row"><span class="uc-k">${esc(k)}</span><span class="uc-v">${html}</span></div>`); };
-  row(t('版本'), [versionPill(b), stateBadge(b), confirmedNote(b)].filter(Boolean).join(' '));
-  if (b.systems?.length) row(t('系統'), b.systems.map(itemChip).join(''));
-  if (b.result) row(t('結果'), esc(b.result));
-  if (s.via) row(t('經'), viaHtml(s.via));
-  for (const n of s.notes || []) row(t('說明'), esc(n));
-  if (cyc) row(t('展開'), `<span class="uc-mark changed">${esc(t('〈循環：{id} 已在上層展開〉', { id: b.id }))}</span>`);
-  const main = child?.paths.find(p => p.key === 'main');
-  const cite = `〔${b.id}§${child?.sections?.main?.heading || t('主路徑')}·n${child?.version ? `·v${child.version}` : ''}〕`;
-  const box = can ? `<div class="uc-inc-box"${open ? '' : ' hidden'}><div class="uc-inc-head"><span class="grow">${esc(t('{id} {v} 的主路徑 · {n} 步（編號 {label}.1、{label}.2 只用於顯示，引用寫{cite}）', { id: b.id, v: child.version ? `v${child.version}` : t('草稿'), n: main?.steps.length || 0, label, cite }))}</span><a class="text-btn" href="#doc/${esc(b.id)}">${t('打開子用例')}</a></div>
-      <ol class="uc-steps">${(main?.steps || []).map(cs => stepHtml(cs, 'inc', { label: `${label}.${cs.n}`, depth: depth + 1, stack: [...stack, b.id], children })).join('')}</ol>
-      ${b.branchList?.length ? `<div class="uc-inc-foot">${esc(t('子用例的分支：'))}${b.branchList.map(x => `<span class="uc-mark ${x.untraced ? 'untraced' : 'ok'}">${esc(`${x.id || ''} ${x.name}`)}${x.untraced ? esc(t('〈未追蹤〉')) : ''}</span>`).join('')}<span>${t('在子用例裡看')}</span></div>` : ''}</div>` : '';
-  const toggle = can ? `<button type="button" class="uc-toggle" data-uc-inc-toggle="${esc(incKey)}" data-depth="${depth + 1}" aria-expanded="${open}">${open ? t('收起 ▴') : t('展開 ▾')}</button>` : '';
-  return `<li class="uc-step uc-inc${s.mark ? ` mark-${esc(s.mark)}` : ''}${b.state === 'unpublished' ? ' candidate' : ''}" id="uc-step-${esc(key)}-${esc(label)}"><span class="uc-n">${esc(label)}</span><div class="uc-body"><div class="uc-head"><span class="uc-inc-tag">⤵ ${esc(t('子用例'))}</span>${docChip(b)}<span class="uc-text">${esc(s.text)}</span>${markBadge(s)}${toggle}</div>${rows.join('')}${box}</div></li>`;
-}
-function branchesHtml(paths, o = {}) {
-  const branches = paths.filter(p => p.key !== 'main');
-  if (!branches.length) return '';
-  return `<h2 class="uc-h">${t('分支')}</h2>${branches.map(b => `<section class="uc-branch"><h3>${esc(b.id || '')} ${esc(b.name)} <small class="muted">${esc(t('從第 {n} 步', { n: b.from ?? '?' }))}</small></h3><ol class="uc-steps">${b.steps.map(s => stepHtml(s, b.key, { ...o, label: s.kind === 'include' ? `${b.id || b.key}·${s.n}` : String(s.n) })).join('')}</ol></section>`).join('')}`;
-}
-
-// ------------------------------------------------------------------ 時序圖
-const LANE = 190;
-const BOX_W = 168;
-/** 按顯示寬度折行：中文約 13px，英數約 7px；超過 lines 行加省略號。 */
-function wrap(text, maxW = 120, lines = 2) {
-  const out = [];
-  let cur = '';
-  let w = 0;
-  let cut = false;
-  for (const ch of String(text || '')) {
-    const cw = /[\u0000-ÿ]/.test(ch) ? 7 : 13;
-    if (w + cw > maxW) {
-      out.push(cur);
-      cur = '';
-      w = 0;
-      if (out.length === lines) { cut = true; break; }
-    }
-    cur += ch;
-    w += cw;
-  }
-  if (!cut && cur) out.push(cur);
-  if (cut) out[lines - 1] = `${out[lines - 1].slice(0, -1)}…`;
-  return out;
-}
-const textW = s => [...String(s || '')].reduce((w, ch) => w + (/[\u0000-ÿ]/.test(ch) ? 7 : 12), 0);
-/**
- * 主路徑和分支畫成時序圖：泳道是參與者和經過的系統，箭頭來自步驟的「經」。
- * 包含步驟畫成 UML 的 ref 框（§8.2）：收起時框跨過子用例經過的系統，展開時框裡是子用例的步驟（編號 2.1、2.2）。
- * 泳道按全部展開時第一次出現的順序排，展開、收起時不跳動。
- */
-export function sequenceSvg(view, fields = {}) {
-  const lanes = [];
-  const laneOf = id => { let i = lanes.findIndex(l => l.id === id); if (i < 0) { i = lanes.length; lanes.push({ id }); } return i; };
-  const actor = fields.actor ? '@actor' : null;
-  if (actor) lanes.push({ id: actor, name: wrap(fields.actor, 150, 1)[0], actor: true });
-  const children = view.children || {};
-  const named = new Map();
-  const note = s => { if (s?.id) named.set(s.id, s); };
-  const visit = (paths, stack) => {
-    for (const p of paths) for (const s of p.steps) {
-      if (s.via?.from) note(s.via.from);
-      if (s.kind === 'include') {
-        const c = children[s.usecase.id];
-        if (c && !stack.includes(s.usecase.id)) visit(c.paths, [...stack, s.usecase.id]);
-        for (const x of s.usecase.systems || []) { note(x); laneOf(x.id); }
-      } else if (s.system) { note(s.system); laneOf(s.system.id); }
-    }
-    for (const p of paths) for (const s of p.steps) if (s.via?.from && !lanes.some(l => l.id === s.via.from.id)) laneOf(s.via.from.id);
-  };
-  visit(view.paths, []);
-  for (const l of lanes) if (!l.actor) { const s = named.get(l.id); l.name = s?.name || l.id; }
-  if (!lanes.length) return `<p class="muted">${t('還沒有步驟')}</p>`;
-  const cx = i => 20 + i * LANE + LANE / 2;
-  const parts = [];
-  const frames = [];
-  const tracks = [];
-  const use = lane => { for (const tr of tracks) tr.add(lane); };
-  let y = 84;
-  const arrow = (from, to, label, cls) => {
-    const x1 = cx(from);
-    const x2 = cx(to);
-    const dir = x2 > x1 ? 1 : -1;
-    use(from); use(to);
-    y += 12;
-    parts.push(`<g class="seq-arrow ${cls}"><line x1="${x1}" y1="${y}" x2="${x2 - dir * 8}" y2="${y}"/><path d="M${x2},${y} l${-dir * 9},-5 v10 z"/>${label ? `<text x="${(x1 + x2) / 2}" y="${y - 7}" text-anchor="middle">${esc(wrap(label, Math.max(Math.abs(x2 - x1) - 10, 210), 1)[0] || '')}</text>` : ''}</g>`);
-    y += 18;
-  };
-  const box = (lane, s, label, gotoKey, cls) => {
-    const lines = wrap(s.text, BOX_W - 46 - Math.max(0, String(label).length - 3) * 6, 2);
-    const h = 16 + lines.length * 15;
-    const x = cx(lane) - BOX_W / 2;
-    const r = String(label).length > 3 ? 13 : 10;
-    use(lane);
-    parts.push(`<g class="seq-box ${cls}${s.mark ? ` mark-${s.mark}` : ''}" data-goto="${esc(gotoKey)}" tabindex="0" role="button" aria-label="${esc(`${label} ${s.text}`)}"><rect x="${x}" y="${y}" width="${BOX_W}" height="${h}" rx="7"/><circle cx="${x + 17 + (r - 10)}" cy="${y + h / 2}" r="${r}"/><text class="seq-n" x="${x + 17 + (r - 10)}" y="${y + h / 2 + 4}" text-anchor="middle">${esc(label)}</text>${lines.map((l, i) => `<text x="${x + 34 + (r - 10) * 2}" y="${y + 20 + i * 15}">${esc(l)}</text>`).join('')}${s.mark ? `<title>${esc(s.mark === 'untraced' ? t('〈未追蹤〉') : t('〈推測〉'))}</title>` : ''}</g>`);
-    y += h + 10;
-  };
-  const frame = (used, y1, y2, s, label, incKey, { collapsed, depth }) => {
-    const ls = [...used];
-    if (!ls.length) return;
-    const lo = Math.min(...ls);
-    const hi = Math.max(...ls);
-    const b = s.usecase;
-    const x1 = cx(lo) - BOX_W / 2 - 12 + depth * 3;
-    const x2 = cx(hi) + BOX_W / 2 + 12 - depth * 3;
-    const title = `${label} ⤵ ${t('子用例')}`;
-    const tw = 14 + textW(title);
-    const sub = `${b.id} ${b.state === 'unpublished' ? t('草稿') : b.version ? `v${b.version}` : ''} · ${collapsed ? t('點擊展開') : t('點擊收起')}`;
-    const changed = b.state === 'changed' ? t('〈已變更〉') : BROKEN.includes(b.state) ? t('〈失效〉') : '';
-    const cls = `${collapsed ? 'collapsed' : ''}${b.state === 'unpublished' || s.mark === 'untraced' ? ' untraced' : ''}`;
-    const body = collapsed ? `<text class="fr-t" x="${(x1 + x2) / 2}" y="${y1 + 42}" text-anchor="middle">${esc(wrap(`${b.title || b.id}${b.steps !== undefined && b.steps !== null ? t('（{n} 步 · 分支 {b} 條）', { n: b.steps, b: b.branches ?? 0 }) : ''}`, Math.max(x2 - x1 - 20, 150), 1)[0] || '')}</text>` : '';
-    frames.push({ depth, svg: `<g class="seq-frame ${cls}" data-uc-inc-toggle="${esc(incKey)}" data-depth="${depth + 1}" tabindex="0" role="button" aria-label="${esc(`${title} ${b.title || b.id}`)}"><rect class="fr" x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="4"/><path class="tab" d="M${x1},${y1} h${tw} v12 l-8,8 h${-(tw - 8)} z"/><text class="tab-t" x="${x1 + 6}" y="${y1 + 14}">${esc(title)}</text><text class="tab-s" x="${x1 + tw + 8}" y="${y1 + 14}">${esc(sub)}</text>${changed ? `<text class="changed" x="${x2 - 8}" y="${y1 + 14}" text-anchor="end">${esc(changed)}</text>` : ''}${body}</g>` });
-  };
-  // 一段步驟（主路徑、分支或展開的子用例）；返回最後一步所在的泳道
-  const run = (steps, { key, prefix, prev, depth, stack, branches = [], branchKey }) => {
-    steps.forEach((s, i) => {
-      const label = prefix ? `${prefix}.${s.n}` : String(s.n);
-      if (s.kind === 'include') prev = include(s, label, key, { prev, depth, stack, first: i === 0 && !prefix && depth === 0 });
-      else {
-        let lane;
-        if (i === 0 && depth === 0 && !prefix && actor && s.system && key === 'main') { lane = laneOf(s.system.id); arrow(0, lane, fields.trigger || '', 'sync'); }
-        else lane = viaArrow(s, prev);
-        if (lane === null) return;
-        box(lane, s, label, `${key}-${label}`, depth ? 'main inner' : 'main');
-        prev = lane;
-      }
-      for (const b of branches.filter(x => x.from === s.n)) {
-        const bl = prefix ? `${prefix}.${b.id}` : b.id || '?';
-        let bp = prev;
-        b.steps.forEach((bs, j) => {
-          const lab = j ? `${bl}${bs.n}` : bl;
-          if (bs.kind === 'include') { bp = include(bs, `${bl}·${bs.n}`, branchKey ? `${branchKey}` : b.key, { prev: bp, depth, stack }); return; }
-          const blane = viaArrow(bs, bp);
-          if (blane === null) return;
-          box(blane, bs, lab, depth ? `inc-${lab}` : `${b.key}-${bs.n}`, 'branch');
-          bp = blane;
-        });
-      }
-    });
-    return prev;
-  };
-  const include = (s, label, key, { prev, depth, stack, first }) => {
-    const b = s.usecase;
-    const c = children[b.id];
-    const incKey = `${key}:${label}`;
-    const open = !!c && !stack.includes(b.id) && isOpen(incKey, depth + 1);
-    const sys = (b.systems || []).map(x => laneOf(x.id));
-    if (first && actor && sys.length) arrow(0, sys[0], fields.trigger || '', 'sync');
-    else if (s.via?.from && sys.length && laneOf(s.via.from.id) !== sys[0]) arrow(laneOf(s.via.from.id), sys[0], [s.via.type, s.via.through].filter(Boolean).join(' '), s.via.type === 'mq' ? 'async' : 'sync');
-    const used = new Set(sys.length ? sys : prev !== null ? [prev] : [0]);
-    tracks.push(used);
-    const y1 = y;
-    if (open) {
-      y += 26;
-      const main = c.paths.find(p => p.key === 'main');
-      const last = run(main?.steps || [], { key: 'inc', prefix: label, prev, depth: depth + 1, stack: [...stack, b.id], branches: c.paths.filter(p => p.key !== 'main'), branchKey: 'inc' });
-      y += 6;
-      tracks.pop();
-      frame(used, y1, y, s, label, incKey, { collapsed: false, depth });
-      y += 12;
-      return last ?? prev;
-    }
-    y += 58;
-    tracks.pop();
-    for (const tr of tracks) for (const l of used) tr.add(l);
-    frame(used, y1, y, s, label, incKey, { collapsed: true, depth });
-    y += 12;
-    return sys.length ? sys[sys.length - 1] : prev;
-  };
-  const viaArrow = (s, prevLane) => {
-    const to = s.system ? laneOf(s.system.id) : null;
-    if (to === null) return to;
-    const from = s.via?.from ? laneOf(s.via.from.id) : null;
-    const label = s.via ? [s.via.type, s.via.through].filter(Boolean).join(' ') : '';
-    const cls = s.mark === 'untraced' ? 'untraced' : s.via?.type === 'mq' ? 'async' : 'sync';
-    if (from !== null && from !== to) arrow(from, to, label, cls);
-    else if (s.via && prevLane !== null && prevLane !== to) arrow(prevLane, to, label, cls);
-    return to;
-  };
-  const main = view.paths.find(p => p.key === 'main');
-  const branches = view.paths.filter(p => p.key !== 'main');
-  run(main?.steps || [], { key: 'main', prefix: '', prev: actor ? 0 : null, depth: 0, stack: [], branches });
-  // 從不存在的步驟分出的分支，畫在最後
-  for (const b of branches.filter(x => !main?.steps.some(s => s.n === x.from))) b.steps.forEach((bs, j) => { if (bs.kind === 'include') return; const bl = viaArrow(bs, null); if (bl !== null) box(bl, bs, j ? `${b.id}${bs.n}` : b.id || '?', `${b.key}-${bs.n}`, 'branch'); });
-  const height = y + 16;
-  const width = 40 + lanes.length * LANE;
-  const heads = lanes.map((l, i) => `<g class="seq-lane${l.actor ? ' actor' : ''}"><line x1="${cx(i)}" y1="56" x2="${cx(i)}" y2="${height - 6}"/><rect x="${cx(i) - 82}" y="10" width="164" height="${l.actor ? 40 : 44}" rx="7"/><text class="seq-lane-name" x="${cx(i)}" y="${l.actor ? 35 : 30}" text-anchor="middle">${esc(wrap(l.name, 150, 1)[0] || '')}</text>${l.actor ? '' : `<text class="seq-lane-id" x="${cx(i)}" y="46" text-anchor="middle">${esc(l.id)}</text>`}</g>`).join('');
-  const frameSvg = frames.sort((a, b) => a.depth - b.depth).map(f => f.svg).join('');
-  const hasInc = Object.keys(children).length || view.paths.some(p => p.steps.some(s => s.kind === 'include'));
-  return `<div class="seq-wrap"><svg class="seq" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${esc(t('時序圖'))}">${heads}${frameSvg}${parts.join('')}</svg></div><div class="seq-legend"><span class="lg sync"></span>${t('同步調用')}<span class="lg async"></span>${t('消息（從步驟的「經」生成）')}<span class="lg untraced"></span>${t('未追蹤')}${hasInc ? `<span class="lg frame"></span>${t('子用例（ref 框，點擊展開或收起）')}` : ''}<span class="muted">${t('點擊編號跳到該步驟的代碼和讀寫')}</span></div>`;
-}
-
-// ------------------------------------------------------------------ 文檔頁
-/** 正文拆成三段：主路徑之前、主路徑和分支（結構化顯示）、之後。返回 { before, after }。 */
-export function splitUsecaseBody(body, view) {
-  const skip = new Set([view.sections?.main?.heading, view.sections?.branches?.heading].filter(Boolean).map(x => x.toLowerCase()));
-  const before = [];
-  const after = [];
-  let target = before;
-  let skipping = false;
-  let fence = null;
-  for (const line of String(body || '').split('\n')) {
-    const f = /^\s*(```|~~~)/.exec(line);
-    if (fence) { if (f && f[1] === fence) fence = null; if (!skipping) target.push(line); continue; }
-    if (f) { fence = f[1]; if (!skipping) target.push(line); continue; }
-    const h = /^##\s+(.+?)\s*#*\s*$/.exec(line);
-    if (h) {
-      skipping = skip.has(h[1].trim().toLowerCase());
-      if (skipping) target = after;
-    }
-    if (!skipping) target.push(line);
-  }
-  return { before: before.join('\n'), after: after.join('\n') };
-}
-
-const hasIncludes = view => view.paths.some(p => p.steps.some(s => s.kind === 'include'));
-/** 步驟 / 時序圖兩種顯示的內容（展開、收起子用例時重畫）。 */
-function ucViewInner(d) {
-  const view = d.usecase;
-  const f = d.fields || {};
-  const main = view.paths.find(p => p.key === 'main');
-  const o = { depth: 0, stack: [d.id], children: view.children || {} };
-  const steps = main?.steps.length ? `<ol class="uc-steps">${main.steps.map(s => stepHtml(s, 'main', o)).join('')}</ol>` : `<p class="notice warn">${t('主路徑還沒有步驟。')}</p>`;
-  const truncated = view.truncated ? `<p class="muted small">${esc(t('子用例太多：展開到 200 步為止，其餘只給摘要，打開子用例看。'))}</p>` : '';
-  return `<div class="uc-steps-view">${steps}${branchesHtml(view.paths, o)}${truncated}</div><div class="uc-seq-view">${sequenceSvg(view, f)}${branchesHtml(view.paths, o)}</div>`;
-}
-
-/** 文檔頁的用例部分：欄位卡、主路徑（步驟 / 時序圖）、分支。renderMd 把 Markdown 渲染成 HTML（沿用文檔頁的引用解析）。 */
-export function usecaseArticleHtml(d, renderMd) {
-  const view = d.usecase;
-  const f = d.fields || {};
-  openOverrides = new Map();
-  const { before, after } = splitUsecaseBody(d.body, view);
-  const mode = localStorage.getItem('usecase.view') === 'sequence' ? 'sequence' : 'steps';
-  const entry = f.entry ? `${t('入口')} · ${tv(f.entry)}` : t('入口');
-  const facts = `<div class="uc-facts"><div><span>${t('參與者')}</span><p>${esc(f.actor || '—')}</p></div><div><span>${esc(entry)}</span><p>${f.trigger ? `<code>${esc(f.trigger)}</code>` : '—'}</p></div><div><span>${t('目標')}</span><p>${esc(f.goal || '—')}</p></div><div><span>${t('結果')}</span><p>${esc(f.result || '—')}</p></div></div>`;
-  const ex = expandMode();
-  const expandCtl = hasIncludes(view) ? `<div class="segmented uc-expand-ctl" role="group" aria-label="${esc(t('子用例'))}">${[['none', t('全部收起')], ['one', t('展開一層')], ['all', t('全部展開')]].map(([k, l]) => `<button type="button" data-uc-expand="${k}" class="${ex === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '';
-  const mainHead = `<div class="uc-main-head"><h2 class="uc-h">${esc(view.sections?.main?.heading || t('主路徑'))}</h2>${expandCtl}<div class="segmented" role="group" aria-label="${esc(t('顯示方式'))}"><button type="button" data-uc-view="steps" class="${mode === 'steps' ? 'active' : ''}">${t('步驟')}</button><button type="button" data-uc-view="sequence" class="${mode === 'sequence' ? 'active' : ''}">${t('時序圖')}</button></div></div>`;
-  return `${facts}${renderMd(before)}${mainHead}<div class="uc-view" data-mode="${mode}">${ucViewInner(d)}</div>${renderMd(after)}`;
-}
-
 /** 子用例從審閱時的版本到當前版本的差異（沒有記下版本時看最新一版的改動）。 */
 const diffHref = x => `#doc/${esc(x.id)}?diff=${esc(x.version)}${x.recorded?.version ? `&from=${esc(x.recorded.version)}` : ''}`;
 
@@ -362,13 +100,13 @@ export function usecaseNotes(d, { canEdit = false } = {}) {
   return out.join('');
 }
 
-/** 文檔頁右欄：可信度。 */
-export function trustPanel(d) {
+/** 文檔頁右欄：可信度。reviewHtml 是「下次複審」一格（文檔頁給：日期和「確認複審」）。 */
+export function trustPanel(d, { reviewHtml = '' } = {}) {
   const st = d.usecase.stats;
   const view = d.usecase;
   const pubBy = d.change?.publishedBy;
   const version = d.version ? `${pill(t('已發布 v{v}', { v: d.version }), 'green')} ${esc(pubBy?.name || pubBy?.id || '')} ${esc(day(d.change?.publishedAt))}` : pill(tv(d.status), 'amber');
-  const marks = [st.untraced ? `<span class="uc-mark untraced">${esc(t('〈未追蹤 {n}〉', { n: st.untraced }))}</span>` : '', st.guess ? `<span class="uc-mark guess">${esc(t('〈推測 {n}〉', { n: st.guess }))}</span>` : ''].join(' ') || `<span class="muted">${t('無')}</span>`;
+  const marks = [st.untraced ? `<span class="uc-mark untraced">${esc(t('〈未追蹤 {n}〉', { n: st.untraced }))}</span>` : '', st.guess ? `<span class="uc-mark guess">${esc(t('〈推測 {n}〉', { n: st.guess }))}</span>` : ''].filter(Boolean).join(' ') || esc(st.steps ? t('無，每一步都有代碼依據') : t('無'));
   const kids = new Map((view.includes || []).map(x => [x.id, x]));
   const kidStates = [...kids.values()];
   const changed = kidStates.filter(x => x.state === 'changed').length;
@@ -376,13 +114,13 @@ export function trustPanel(d) {
   const parents = view.includedBy || [];
   const pending = parents.filter(x => x.state === 'changed').length;
   const rows = [
-    [t('版本'), version],
-    [t('路徑'), esc(st.includes ? t('主路徑 {n} 步，其中 {i} 步是子用例（展開後 {e} 步）；分支 {b} 條', { n: st.steps, i: (view.paths.find(p => p.key === 'main')?.steps || []).filter(s => s.kind === 'include').length, e: st.expandedSteps, b: st.branches }) : t('主路徑 {n} 步，分支 {b} 條', { n: st.steps, b: st.branches }))],
+    [t('審閱'), version],
+    [t('路徑'), esc([st.includes ? t('主路徑 {n} 步，其中 {i} 步是子用例（展開後 {e} 步）；分支 {b} 條', { n: st.steps, i: (view.paths.find(p => p.key === 'main')?.steps || []).filter(s => s.kind === 'include').length, e: st.expandedSteps, b: st.branches }) : t('主路徑 {n} 步，分支 {b} 條', { n: st.steps, b: st.branches }), st.scenarios ? t('場景 {n} 個', { n: st.scenarios }) : ''].filter(Boolean).join(t('；')))],
     ...(kids.size ? [[t('子用例'), `${esc(t('{n} 個', { n: kids.size }))}${changed ? ` <span class="uc-mark changed">${esc(t('已變更 {n}', { n: changed }))}</span>` : ''}${unpub ? ` <span class="uc-mark untraced">${esc(t('未發布 {n}', { n: unpub }))}</span>` : ''}`]] : []),
     ...(parents.length ? [[t('被包含'), esc(pending ? t('{n} 個用例（{p} 個待複核）', { n: parents.length, p: pending }) : t('{n} 個用例', { n: parents.length }))]] : []),
     [t('步驟標記'), marks],
     [t('代碼引用'), `${esc(t('{n} 個，其中 {r} 個已登記為客體', { n: st.codeRefs, r: st.registered }))}${st.codeRefs ? `<span class="cell-sub">${esc(t('{n} 個也出現在其他用例', { n: st.reused }))}</span>` : ''}${kids.size ? `<span class="cell-sub">${esc(t('子用例裡的代碼引用在子用例裡算，不重複計算'))}</span>` : ''}`],
-    ...(d.review ? [[t('下次複審'), esc(`${day(d.review.nextAt)}${d.review.everyDays ? t('（每 {n} 天）', { n: d.review.everyDays }) : ''}`)]] : [])
+    ...(reviewHtml ? [[t('下次複審'), reviewHtml]] : [])
   ];
   return panel(t('可信度'), `<div class="panel-body"><dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl></div>`, `<button type="button" class="text-btn" data-uc-card="1">${t('用例卡')}</button>`);
 }
@@ -433,48 +171,13 @@ export function pathSubjectsPanel(d) {
   return panel(nested ? t('經過的主體（{n} + {m}）', { n: own, m: nested }) : t('經過的主體（{n}）', { n: own }), `<div class="panel-body doc-links">${block(t('執行系統'), [...groups.system.values()])}${block(t('讀寫'), [...groups.io.values()])}${block(t('規則'), [...groups.rules.values()])}${process ? block(t('所屬流程'), [process]) : ''}${block(t('經子用例（不寫進本文檔的關聯）'), [...groups.nested.values()], 'muted-chips')}${own || nested ? '' : `<p class="muted">—</p>`}</div>`, `<small class="muted">${t('保存時從路徑收集')}</small>`);
 }
 
-/** 文檔頁綁定：步驟 / 時序圖切換，點時序圖的框跳到步驟，用例卡，展開和收起子用例，確認仍適用，影響範圍。 */
-export function bindUsecaseArticle(root, d, { reload = null } = {}) {
-  const redraw = () => {
-    const v = $('.uc-view', root);
-    if (v) v.innerHTML = ucViewInner(d);
-  };
+/** 文檔頁綁定：用例卡、確認仍適用、影響範圍（「怎麼走」的互動在 usecase-view.js）。 */
+export function bindUsecaseActions(root, d, { reload = null } = {}) {
   root.addEventListener('click', e => {
-    const v = e.target.closest('[data-uc-view]');
-    if (v) {
-      localStorage.setItem('usecase.view', v.dataset.ucView);
-      $('.uc-view', root).dataset.mode = v.dataset.ucView;
-      $$('[data-uc-view]', root).forEach(x => x.classList.toggle('active', x === v));
-      return;
-    }
-    const ex = e.target.closest('[data-uc-expand]');
-    if (ex) {
-      localStorage.setItem(EXPAND_KEY, ex.dataset.ucExpand);
-      openOverrides = new Map();
-      $$('[data-uc-expand]', root).forEach(x => x.classList.toggle('active', x === ex));
-      return redraw();
-    }
-    const tg = e.target.closest('[data-uc-inc-toggle]');
-    if (tg) {
-      const key = tg.dataset.ucIncToggle;
-      openOverrides.set(key, !isOpen(key, Number(tg.dataset.depth) || 1));
-      return redraw();
-    }
-    const g = e.target.closest('[data-goto]');
-    if (g) {
-      $('.uc-view', root).dataset.mode = 'steps';
-      $$('[data-uc-view]', root).forEach(x => x.classList.toggle('active', x.dataset.ucView === 'steps'));
-      const el = document.getElementById(`uc-step-${g.dataset.goto}`);
-      if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1500); }
-      return;
-    }
     if (e.target.closest('[data-uc-card]')) return traceCardDialog(d.id, { draft: d.side === 'draft' && !d.version }).catch(showError);
     if (e.target.closest('[data-uc-confirm]')) return confirmIncludesDialog(d, reload).catch(showError);
     if (e.target.closest('[data-uc-tree]')) return includeTreeDialog(d.id).catch(showError);
-  });
-  root.addEventListener('keydown', e => {
-    const el = e.target.closest('[data-goto], .seq-frame[data-uc-inc-toggle]');
-    if ((e.key === 'Enter' || e.key === ' ') && el) { e.preventDefault(); el.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+    return null;
   });
 }
 
@@ -566,7 +269,7 @@ export const withUsecasesPicked = root => $$('[name=with-uc]:checked', root).map
 export const loadSettle = id => get(`/api/v1/usecases/${enc(id)}/settle`).then(r => r.candidates).catch(() => []);
 
 // ------------------------------------------------------------------ 編輯器
-export const USECASE_TOOLS = [['uc-step', tk('+ 步驟'), tk('在游標處插入一步：1. [[系統]]：一句話')], ['uc-include', tk('+ 子用例'), tk('插入包含步驟：這一步走另一個用例的整條主路徑')], ['uc-branch', tk('+ 分支'), tk('插入分支：2a 名稱（從第 2 步）')], ['uc-code', tk('代碼引用'), tk('搜索已引用的代碼，或按倉庫、路徑、符號寫一個代碼引用')], ['uc-extract', tk('抽出為子用例'), tk('把連續的幾步抽成一個子用例，本用例改為包含它')]];
+export const USECASE_TOOLS = [['uc-step', tk('+ 步驟'), tk('在游標處插入一步：1. [[系統]]：一句話')], ['uc-include', tk('+ 子用例'), tk('插入包含步驟：這一步走另一個用例的整條主路徑')], ['uc-branch', tk('+ 分支'), tk('插入分支：2a 名稱（從第 2 步）')], ['uc-scenario', tk('+ 場景'), tk('寫一種實際走法：每次請求由誰發起、走了哪幾步、返回什麼、業務停在什麼狀態')], ['uc-code', tk('代碼引用'), tk('搜索已引用的代碼，或按倉庫、路徑、符號寫一個代碼引用')], ['uc-extract', tk('抽出為子用例'), tk('把連續的幾步抽成一個子用例，本用例改為包含它')]];
 
 /** 游標所在的有序列表的下一個序號。 */
 function nextNumber(ta) {
@@ -622,6 +325,10 @@ export function usecaseTool(ta, kind, insert, ed = {}) {
         insert(`\n${hasSection ? '' : `## ${t('分支')}\n\n`}### ${from}${String.fromCharCode(c)} ${name}${t('（從第 {n} 步）', { n: from })}\n\n1. [[S-]]：\n`, { s, e });
       }
     });
+    return true;
+  }
+  if (kind === 'uc-scenario') {
+    scenarioDialog(ta, insert, ed).catch(showError);
     return true;
   }
   if (kind === 'uc-code') {
@@ -720,6 +427,70 @@ async function extractDialog(ta, ed) {
   show();
 }
 
+// 正文裡「場景」的寫法（和 src/services/usecase.js 的 REQUEST_KEYS 一致，三種語言都認得）：按介面語言寫
+const SCENARIO_WORDS = {
+  'zh-TW': { title: '場景', time: '時間', via: '經', from: '，從', steps: '走', result: '返回', state: '狀態', done: '（完結）', colon: '：' },
+  'zh-CN': { title: '场景', time: '时间', via: '经', from: '，从', steps: '走', result: '返回', state: '状态', done: '（完结）', colon: '：' },
+  en: { title: 'Scenarios', time: 'time', via: 'via', from: ', from', steps: 'steps', result: 'result', state: 'state', done: ' (done)', colon: ': ' }
+};
+/** 「場景」一節在哪一行結束（新場景接在後面）；沒有這一節時放在分支之後，沒有分支就在主路徑之後。 */
+function scenarioSpot(text) {
+  const lines = text.split('\n');
+  const heads = [];
+  let fence = null;
+  lines.forEach((l, i) => { const f = /^\s*(```|~~~)/.exec(l); if (f) fence = fence ? (f[1] === fence ? null : fence) : f[1]; const h = fence ? null : /^#{1,2}\s+(.+?)\s*#*\s*$/.exec(l); if (h) heads.push({ i, name: h[1] }); });
+  const at = re => heads.findIndex(h => re.test(h.name));
+  const own = at(/^(場景|场景|Scenarios)$/i);
+  const k = own >= 0 ? own : Math.max(at(/^(主路徑|主路径|Main path)$/i), at(/^(分支|Branches)$/i));
+  let end = k >= 0 && heads[k + 1] ? heads[k + 1].i : lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  return { has: own >= 0, pos: lines.slice(0, end).join('\n').length };
+}
+/**
+ * 插入場景：每行一次請求，經、走、返回、狀態分開填；步驟從已寫的路徑裡勾選順序（寫編號）。
+ * 第一次請求預填本用例的入口；填不全也能插入，體檢 U13 會指出缺什麼。
+ */
+async function scenarioDialog(ta, insert, ed) {
+  const r = await previewUsecase(ed.id, ta.value);
+  const main = r.paths.find(p => p.key === 'main');
+  const f = name => $(`#doc-editor [name="f:${name}"]`)?.value || '';
+  const actor = f('actor').replace(/\s*[（(].*$/, '').trim();
+  const refs = r.paths.flatMap(p => p.steps.map(s => [p.key === 'main' ? String(s.n) : `${p.id || p.key}.${s.n}`, s.kind === 'include' ? s.usecase?.title || s.usecase?.id : s.system?.name || '', s.text]));
+  let rows = [{ name: '', time: '', type: 'http', through: /^[A-Z]+\s+\//.test(f('trigger')) ? f('trigger') : '', from: actor, steps: (main?.steps || []).map(s => s.n).join('、'), result: '', state: '', done: true }];
+  const text = (k, v, ph, extra = '') => `<input data-k="${k}" value="${esc(v)}" placeholder="${esc(ph)}" ${extra}>`;
+  const rowHtml = (x, i) => `<fieldset class="scn-row" data-i="${i}"><legend>${esc(t('第 {n} 次請求', { n: i + 1 }))}${rows.length > 1 ? ` <button type="button" class="text-btn danger-text" data-scn-del="${i}">${esc(t('刪除'))}</button>` : ''}</legend>
+    <div class="scn-grid">${field(t('做什麼'), text('name', x.name, t('例如：顧客提交')))}${i ? field(t('隔多久'), text('time', x.time, t('例如：15 分鐘後'))) : ''}${field(t('誰發起'), text('from', x.from, t('例如：顧客、定時任務平台')))}
+    ${field(t('經'), `<span class="scn-via"><select data-k="type">${['http', 'rpc', 'mq', 'job', 'call'].map(v => `<option${v === x.type ? ' selected' : ''}>${v}</option>`).join('')}</select>${text('through', x.through, 'POST /orders')}</span>`)}
+    ${field(t('走哪幾步（按順序）'), text('steps', x.steps, '1、2、3a.1'))}${field(['mq', 'job'].includes(x.type) ? t('處理結果') : t('返回什麼'), text('result', x.result, t('例如：訂單號')))}
+    ${field(t('業務停在什麼狀態'), text('state', x.state, t('例如：等待支付')))}<label class="chk scn-done"><input type="checkbox" data-k="done"${x.done ? ' checked' : ''}> ${esc(t('業務到此完結'))}</label></div></fieldset>`;
+  const draw = () => { $('#scn-rows').innerHTML = rows.map(rowHtml).join(''); };
+  modal(t('插入場景'), `<div id="scn-root" class="stack-sm"><p class="muted small">${esc(t('一個場景是一種真實發生的走法。中間要等人或等時間的，拆成幾次請求：每次請求從頭畫起，兩次之間不會連成一條線。'))}</p>
+    ${field(t('場景名稱'), input('scn-name', '', `maxlength="40" placeholder="${esc(t('例如：庫存足，下單成功'))}"`))}<div id="scn-rows"></div><button type="button" class="button" id="scn-add">${esc(t('再加一次請求'))}</button>
+    <details><summary>${esc(t('步驟編號（{n}）', { n: refs.length }))}</summary><ol class="uc-parse">${refs.map(([k, who, tx]) => `<li><span class="uc-n">${esc(k)}</span><span class="grow"><b>${esc(who)}</b> ${esc(tx)}</span></li>`).join('')}</ol></details></div>`, {
+    label: t('插入'),
+    run: async () => {
+      const name = $('[name=scn-name]').value.trim();
+      if (!name) throw new Error(t('寫上場景名稱'));
+      const w = SCENARIO_WORDS[locale()] || SCENARIO_WORDS['zh-TW'];
+      const sub = (k, v) => (v ? `   - ${w[k]}${w.colon}${v}` : '');
+      const reqs = rows.map((x, i) => [`${i + 1}. ${x.name || t('第 {n} 次請求', { n: i + 1 })}`, sub('time', i ? x.time : ''), sub('via', `${x.type} ${x.through}${x.from ? `${w.from} ${x.from}` : ''}`), sub('steps', x.steps || '?'), sub('result', x.result), sub('state', x.state && `${x.state}${x.done ? w.done : ''}`)].filter(Boolean).join('\n')).join('\n');
+      const { has, pos } = scenarioSpot(ta.value);
+      insert(`\n\n${has ? '' : `## ${w.title}\n\n`}### ${name}\n\n${reqs}\n`, { s: pos, e: pos });
+    }
+  }, { wide: true });
+  draw();
+  const root = $('#scn-root');
+  const sync = e => { const i = e.target.closest('[data-i]')?.dataset.i; const k = e.target.dataset?.k; if (i !== undefined && k) rows[i][k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim(); };
+  root.addEventListener('input', sync);
+  root.addEventListener('change', e => { sync(e); if (e.target.dataset?.k === 'type') draw(); });
+  root.addEventListener('click', e => {
+    const del = e.target.closest('[data-scn-del]');
+    if (del) { rows.splice(Number(del.dataset.scnDel), 1); return draw(); }
+    if (e.target.closest('#scn-add')) { rows[rows.length - 1].done = false; rows.push({ name: '', time: '', type: 'http', through: '', from: actor, steps: '', result: '', state: '', done: true }); draw(); $(`[data-i="${rows.length - 1}"] [data-k=name]`, root)?.focus(); }
+    return null;
+  });
+}
+
 /** 代碼引用對話框：先搜已經引用過的代碼（重用同一個寫法），沒有就按倉庫、路徑、符號寫一個。 */
 export async function codeRefDialog(onPick) {
   const repos = await get('/api/v1/code/repos').catch(() => ({ repos: [] }));
@@ -789,6 +560,7 @@ export function parsePanelHtml(r) {
   return `<p class="small">${esc(inc ? t('主路徑 {n} 步（{i} 步是子用例，展開後 {e} 步） · 分支 {b} 條 · 代碼引用 {c} 個', { n: st.steps, i: inc, e: st.expandedSteps, b: st.branches, c: st.codeRefs }) : t('主路徑 {n} 步 · 分支 {b} 條 · 代碼引用 {c} 個（{r} 個也在其他用例）', { n: st.steps, b: st.branches, c: st.codeRefs, r: st.reused }))}${st.untraced ? ` · <span class="uc-mark untraced">${esc(t('〈未追蹤 {n}〉', { n: st.untraced }))}</span>` : ''}${st.guess ? ` <span class="uc-mark guess">${esc(t('〈推測 {n}〉', { n: st.guess }))}</span>` : ''}</p>${cycleText}
     <ol class="uc-parse">${(main?.steps || []).map(line).join('') || `<li class="muted">${t('主路徑還沒有步驟。')}</li>`}</ol>
     ${r.paths.filter(p => p.key !== 'main').map(b => `<p class="small"><b>${esc(b.id || '?')} ${esc(b.name)}</b> <span class="muted">${esc(t('從第 {n} 步', { n: b.from ?? '?' }))}</span></p><ol class="uc-parse">${b.steps.map(line).join('')}</ol>`).join('')}
+    ${r.scenarios?.length ? `<p class="small"><b>${esc(t('場景（{n}）', { n: r.scenarios.length }))}</b></p><ol class="uc-parse">${r.scenarios.map(x => `<li><span class="uc-n">${x.requests.length}</span><span class="grow"><b>${esc(x.name)}</b> <small class="muted">${esc(x.requests.map(q => q.steps.join('、')).join(' ┊ '))}</small>${x.problems.length ? `<br><span class="uc-mark changed">${esc(x.problems.join(t('；')))}</span>` : ''}</span></li>`).join('')}</ol>` : ''}
     <p class="muted small">${esc(t('規則與約束 {n} 條 · 已知未知 {u} 條', { n: r.constraints.length, u: r.unknowns.length }))}</p>${chainText}`;
 }
 export const previewUsecase = (id, body) => post('/api/v1/usecases/preview', { id, body }).then(r => r.data);
@@ -865,7 +637,7 @@ export async function newUsecaseDialog(preset = {}) {
     <div class="field-pair">${field(t('領域'), select('domain', [['', t('（放在「通用/用例」）')], ...domains], preset.domain || ''), t('放在該領域文件夾下的「用例」'))}${field(t('入口種類'), select('entry', ENTRY_KINDS.map(k => [k, tv(k)])))}</div>
     ${field(t('參與者'), input('actor', '', `placeholder="${esc(t('例如：顧客（經商城 App）'))}"`))}
     ${field(t('入口'), input('trigger', '', 'placeholder="POST /order/v1/orders"'))}
-    ${field(t('目標'), textarea('goal', '', 'rows="2"'))}
+    ${field(t('uc|目標'), textarea('goal', '', 'rows="2"'))}
     ${field(t('結果'), textarea('result', '', 'rows="2"'))}
   </form>`, {
     label: t('建立並編輯'),

@@ -7,6 +7,8 @@ const E = (method, path, summary, role, { body, query, tag, scopes, conflict, ra
 const CONFIRM_SCOPES = ['assertions:confirm', 'relations:confirm', 'bindings:confirm'];
 // 發布端點：人按模板規則；疊加了 docs:publish 的智能體金鑰代為發布（必須附審閱過的草稿 etag）
 const PUBLISH_SCOPES = ['docs:publish'];
+// 整理文檔庫：負責人；疊加了 docs:manage 的智能體金鑰也可以（刪除已發布的文檔仍只限管理員）
+const MANAGE_SCOPES = ['docs:manage'];
 // 註冊 Action（讀場景、預覽、審閱計劃、註冊、修改、採用新版本）：負責人；疊加了 actions:register 的智能體金鑰代為註冊（必須附 reviewVersion）
 const REGISTER_SCOPES = ['actions:register'];
 // 對外問答：讀與試問、管理、批准公開分開授予；人類負責人自帶 qa:read、qa:confirm
@@ -14,6 +16,9 @@ const QA_READ = ['qa:read'];
 const QA_MANAGE = ['qa:manage'];
 const QA_CONFIRM = ['qa:confirm'];
 const REGISTER_CONFLICT = tk('Action 或場景在審閱後已變更（stale_action、revision_not_published、content_hash_mismatch、archived、not_published）');
+// 用例的路徑和場景（POST /usecases、PUT /usecases/{id}/path 共用）
+const PATHS_BODY = '[{id?,name?,from?,then?:"end"|integer,steps:[{system,text,via:{type,through,from},code,reads,writes,rules,config,notes,mark,markNote} | {usecase,text,via,notes,mark,markNote}]}]';
+const SCENARIOS_BODY = '[{name,note?,requests:[{name,time?,via:{type,through,from},steps:["1","2a.1"],result,state,done?,note?}]}]';
 
 const ENDPOINTS = [
   E('get', '/prompt', tk('拉取智能體教程（Markdown）；?role=producer|consumer|tracer&format=json（tracer 是代碼追蹤教程：怎麼寫用例）'), 'public', { tag: tk('教程'), query: ['role', 'format'] }),
@@ -97,26 +102,26 @@ const ENDPOINTS = [
   E('post', '/docs/convert', tk('Word（.docx）、PDF 轉 Markdown，不寫入：請求體是檔案本身（20 MB 以內）'), 'contributor', { tag: tk('文檔'), query: ['name'] }),
   E('post', '/docs/import', tk('導入 Word、PDF：轉成 Markdown 後建立草稿'), 'contributor', { tag: tk('文檔'), query: ['name', 'title', 'folder', 'template', 'tags'] }),
   E('post', '/docs/ai-draft', tk('AI 起草：按模板與選中主體的 L0、L1 知識生成草稿，標記「AI 起草」，必須由人發布；preview=true 只返回內容'), 'contributor', { tag: tk('文檔'), body: { template: 'string', title: 'string', folder: 'string', instruction: 'string', subjectIds: 'string[]', compose: 'auto|llm|template', preview: 'boolean' } }),
-  E('post', '/docs/generate', tk('從知識生成主體手冊（subjectId）或領域手冊（domain）；正文只讀，已有時重新生成（限人）'), 'contributor', { tag: tk('文檔'), body: { subjectId: 'string', domain: 'string', folder: 'string' } }),
-  E('post', '/docs/{id}/regenerate', tk('知識變化後重新生成手冊；沒有變化時不產生新版本'), 'contributor', { tag: tk('文檔') }),
+  E('post', '/docs/generate', tk('從知識生成主體手冊（subjectId）或領域手冊（domain）；正文只讀，已有時重新生成。直接發布：限人，或同時持有 docs:manage 和 docs:publish 的金鑰'), 'contributor', { tag: tk('文檔'), scopes: [...MANAGE_SCOPES, ...PUBLISH_SCOPES], body: { subjectId: 'string', domain: 'string', folder: 'string' } }),
+  E('post', '/docs/{id}/regenerate', tk('知識變化後重新生成手冊；沒有變化時不產生新版本'), 'contributor', { tag: tk('文檔'), scopes: [...MANAGE_SCOPES, ...PUBLISH_SCOPES] }),
   E('post', '/docs/{id}/extract', tk('從已發布的文檔提取斷言：證據是文檔客體，sourceRef 寫章節與版本，最高 L1'), 'contributor', { tag: tk('文檔'), body: { items: '[{ subjectId, type, content, anchor }]' } }),
   E('post', '/docs/{id}/extract-suggestions', tk('按章節建議可提取的斷言（不寫入）；compose=llm 用模型'), 'contributor', { tag: tk('文檔'), body: { anchor: 'string', compose: 'auto|llm|template' } }),
-  E('post', '/docs/{id}/migrate-basis', tk('已廢止的文檔：把依據遷移到替代文檔（為受影響的主體綁定替代文檔的客體，L1）'), 'owner', { tag: tk('文檔') }),
+  E('post', '/docs/{id}/migrate-basis', tk('已廢止的文檔：把依據遷移到替代文檔（為受影響的主體綁定替代文檔的客體，L1）'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES }),
   E('post', '/docs', tk('新建草稿；回應帶 problems（體檢結果）'), 'contributor', { tag: tk('文檔'), body: { template: 'string', title: 'string', folder: 'string', summary: 'string', fields: 'object', tags: 'string[]', subjects: 'string[]', objects: 'string[]', related: 'string[]', owner: 'string', body: 'string', takeOverObjectId: 'string', startVersion: 'integer' } }),
   E('put', '/docs/{id}/draft', tk('保存草稿（整篇），帶上次讀到的 etag；已發布文檔第一次保存即開始修訂'), 'contributor', { tag: tk('文檔'), body: { etag: 'string', title: 'string', summary: 'string', fields: 'object', tags: 'string[]', subjects: 'string[]', objects: 'string[]', owner: 'string', body: 'string' } }),
   E('delete', '/docs/{id}/draft', tk('放棄草稿或修訂'), 'contributor', { tag: tk('文檔') }),
-  E('patch', '/docs/{id}', tk('整理：標籤、關聯、負責人、移動（移動限人）'), 'contributor', { tag: tk('文檔'), body: { tags: 'string[]', subjects: 'string[]', objects: 'string[]', related: 'string[]', folder: 'string', owner: 'string', ownerIds: 'string[]' } }),
+  E('patch', '/docs/{id}', tk('整理：標籤、關聯、負責人、移動。改負責人、審閱人要負責人；移動限人；持 docs:manage 的金鑰都可以'), 'contributor', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { tags: 'string[]', subjects: 'string[]', objects: 'string[]', related: 'string[]', folder: 'string', owner: 'string', ownerIds: 'string[]' } }),
   E('post', '/docs/{id}/submit', tk('提交審閱（體檢有錯誤時返回 422 lint_failed）'), 'contributor', { tag: tk('文檔') }),
   E('post', '/docs/{id}/publish', tk('發布或審閱通過：人（後台或人員金鑰經 API）按模板規則發布（approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單）；疊加了 docs:publish 的智能體金鑰可在用戶審閱並同意後代為發布，必須附審閱過的草稿 etag，同樣受指定審閱人限制；四眼模板不能發布自己參與編寫的版本；其他智能體和管道返回 403 agent_cannot_publish。經 API 發布記 change.via = api，授權發布另記 method = delegated；引用的從未發布的附件、在本文檔上傳的附件新版本同一提交一起發布（回應 attachments）；dryRun 只做全部檢查並返回會發生什麼（含 etag），不寫入'), 'contributor', { tag: tk('文檔'), scopes: PUBLISH_SCOPES, conflict: tk('草稿狀態不符或已變更（no_draft、stale_draft、stale_attachment、doc_obsolete、duplicate_title）'), body: { etag: 'draft.etag', major: 'boolean', note: 'string', affect: 'string[]', bindSubjects: 'string[]', settle: 'string[]', withUsecases: '[DOC-…] | [{id,etag}]', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
-  E('post', '/docs/{id}/reject', tk('退回待審的文檔'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
-  E('post', '/docs/{id}/obsolete', tk('廢止：文檔客體下線並級聯；migrate=true 時把依據遷移到替代文檔'), 'owner', { tag: tk('文檔'), body: { reason: 'string', replacedBy: 'string', migrate: 'boolean' } }),
-  E('post', '/docs/{id}/review', tk('確認複審（不改版本）'), 'owner', { tag: tk('文檔'), body: { note: 'string' } }),
+  E('post', '/docs/{id}/reject', tk('退回待審的文檔'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { note: 'string' } }),
+  E('post', '/docs/{id}/obsolete', tk('廢止：文檔客體下線並級聯；migrate=true 時把依據遷移到替代文檔'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { reason: 'string', replacedBy: 'string', migrate: 'boolean' } }),
+  E('post', '/docs/{id}/review', tk('確認複審（不改版本）'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { note: 'string' } }),
   E('post', '/docs/{id}/assets', tk('上傳圖片：請求體是圖片本身（PNG、JPEG、GIF、WebP，單張 2 MB）'), 'contributor', { tag: tk('文檔'), query: ['name'] }),
   E('post', '/docs/lint', tk('只體檢、不保存'), 'contributor', { tag: tk('文檔'), body: { id: 'string', template: 'string', title: 'string', summary: 'string', fields: 'object', body: 'string', folder: 'string', phase: 'save|submit|publish' } }),
-  E('post', '/docs/bulk', tk('批量整理：移動、加或去標籤、關聯主體、改負責人（一次提交）'), 'contributor', { tag: tk('文檔'), body: { ids: 'string[]', folder: 'string', addTags: 'string[]', removeTags: 'string[]', addSubjects: 'string[]', owner: 'string' } }),
+  E('post', '/docs/bulk', tk('批量整理：移動、加或去標籤、關聯主體、改負責人（一次提交）'), 'contributor', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { ids: 'string[]', folder: 'string', addTags: 'string[]', removeTags: 'string[]', addSubjects: 'string[]', owner: 'string' } }),
   E('get', '/files', tk('附件列表（CSV）：讀者只看到已發布的；view=pending 有待發布版本、view=unreferenced 沒被引用；docId= 某篇文檔引用的附件'), 'consumer', { tag: tk('附件'), query: ['q', 'folder', 'sub', 'status', 'tags', 'subjectId', 'docId', 'view', 'obsolete', 'sort', 'limit', 'cursor'] }),
   E('post', '/files', tk('上傳 CSV 附件：請求體是 CSV 檔案本身（預設 5 MB、10 萬行、500 列以內）；name 或請求頭 X-File-Name 給檔名；docId 表示在這篇文檔裡上傳（隨它發布）。存為 UTF-8 帶 BOM，GBK 自動轉換；同名同內容返回已有的附件（200，duplicate），同名不同內容返回 409 duplicate_name；回應帶 markdown 引用寫法 [[FILE-…]]'), 'contributor', { tag: tk('附件'), query: ['name', 'folder', 'docId', 'summary'], raw: 'text/csv' }),
-  E('post', '/files/register', tk('登記在 Git 裡直接放進 docs/ 的 CSV（限人）：轉成附件並改成帶編號的檔名'), 'contributor', { tag: tk('附件'), body: { path: 'string', name: 'string', folder: 'string', summary: 'string', tags: 'string[]', subjects: 'string[]' } }),
+  E('post', '/files/register', tk('登記在 Git 裡直接放進 docs/ 的 CSV（限人，或持 docs:manage 的金鑰）：轉成附件並改成帶編號的檔名'), 'contributor', { tag: tk('附件'), scopes: MANAGE_SCOPES, body: { path: 'string', name: 'string', folder: 'string', summary: 'string', tags: 'string[]', subjects: 'string[]' } }),
   E('get', '/files/{id}', tk('附件詳情：列名、行數、版本、待發布版本（contributor）、被哪些文檔引用（linkedBy）、etag'), 'consumer', { tag: tk('附件') }),
   E('get', '/files/{id}/download', tk('下載 CSV 原檔（UTF-8 帶 BOM）；version= 下載舊版本，pending=1 下載待發布版本（contributor）'), 'consumer', { tag: tk('附件'), query: ['version', 'pending'] }),
   E('get', '/files/{id}/rows', tk('按行讀取 CSV（解析後的儲存格）：offset、limit（最多 5000），header=0 不把第一行當表頭'), 'consumer', { tag: tk('附件'), query: ['offset', 'limit', 'header', 'version', 'pending'] }),
@@ -125,20 +130,25 @@ const ENDPOINTS = [
   E('post', '/files/{id}/versions', tk('上傳新版本（待發布）：請求體是 CSV 本身；base 帶讀到的 etag 防止覆蓋別人的上傳（409 file_conflict）；docId 表示在這篇文檔裡上傳（隨它發布）'), 'contributor', { tag: tk('附件'), query: ['base', 'docId', 'note'], raw: 'text/csv' }),
   E('delete', '/files/{id}/pending', tk('丟棄待發布版本（上傳者本人或負責人）；從未發布的附件整個刪除'), 'contributor', { tag: tk('附件') }),
   E('post', '/files/{id}/publish', tk('單獨發布待發布版本：等於修改引用它的每一篇已發布文檔，需要能發布每一篇（模板審閱規則、指定審閱人、四眼）；沒有文檔引用時人類貢獻者即可。疊加了 docs:publish 的智能體金鑰必須附審閱過的附件 etag。dryRun 返回 alsoUpdates 與 etag'), 'contributor', { tag: tk('附件'), scopes: PUBLISH_SCOPES, conflict: tk('附件狀態不符或已變更（no_pending、stale_attachment、file_obsolete）'), body: { etag: 'string', note: 'string', confirmGitEdit: 'boolean', dryRun: 'boolean' } }),
-  E('patch', '/files/{id}', tk('整理附件：說明、標籤、關聯主體；改名稱、移動文件夾限人'), 'contributor', { tag: tk('附件'), body: { summary: 'string', tags: 'string[]', subjects: 'string[]', name: 'string', folder: 'string' } }),
-  E('post', '/files/{id}/obsolete', tk('廢止附件（負責人）：仍可下載，引用它的文檔體檢給出提醒'), 'owner', { tag: tk('附件'), body: { reason: 'string', replacedBy: 'string' } }),
+  E('patch', '/files/{id}', tk('整理附件：說明、標籤、關聯主體；改名稱、移動文件夾限人，或持 docs:manage 的金鑰'), 'contributor', { tag: tk('附件'), scopes: MANAGE_SCOPES, body: { summary: 'string', tags: 'string[]', subjects: 'string[]', name: 'string', folder: 'string' } }),
+  E('post', '/files/{id}/obsolete', tk('廢止附件（負責人）：仍可下載，引用它的文檔體檢給出提醒'), 'owner', { tag: tk('附件'), scopes: MANAGE_SCOPES, body: { reason: 'string', replacedBy: 'string' } }),
   E('get', '/doc-folders', tk('文件夾樹與數量、智能視圖數量'), 'consumer', { tag: tk('文檔') }),
-  E('post', '/doc-folders', tk('新建文件夾（限人）'), 'contributor', { tag: tk('文檔'), body: { path: 'string', description: 'string', defaultTemplate: 'string', defaultTags: 'string[]', ownerIds: 'string[]' } }),
-  E('patch', '/doc-folders', tk('文件夾設定，或重命名、移動（newPath；裡面的文檔一起移動）'), 'contributor', { tag: tk('文檔'), body: { path: 'string', newPath: 'string', description: 'string', defaultTemplate: 'string', defaultTags: 'string[]', ownerIds: 'string[]' } }),
+  E('post', '/doc-folders', tk('新建文件夾（限人，或持 docs:manage 的金鑰）'), 'contributor', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { path: 'string', description: 'string', defaultTemplate: 'string', defaultTags: 'string[]', ownerIds: 'string[]' } }),
+  E('patch', '/doc-folders', tk('文件夾設定，或重命名、移動（newPath；裡面的文檔一起移動）'), 'contributor', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { path: 'string', newPath: 'string', description: 'string', defaultTemplate: 'string', defaultTags: 'string[]', ownerIds: 'string[]' } }),
+  E('delete', '/doc-folders', tk('刪除空文件夾'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, query: ['path'] }),
   E('get', '/doc-tags', tk('標籤字典與使用數'), 'consumer', { tag: tk('文檔') }),
-  E('post', '/doc-tags/merge', tk('合併標籤（改寫所有文檔，一次提交）'), 'owner', { tag: tk('文檔'), body: { from: 'string[]', to: 'string' } }),
+  E('post', '/doc-tags/merge', tk('合併標籤（改寫所有文檔，一次提交）'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { from: 'string[]', to: 'string' } }),
+  E('put', '/doc-tags/{name}', tk('標籤設定或改名（newName；改寫所有文檔，一次提交）'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { newName: 'string', group: 'string', color: 'string', description: 'string' } }),
   E('get', '/doc-templates', tk('文檔模板（欄位、章節、審閱與複審規則）'), 'consumer', { tag: tk('文檔') }),
   E('post', '/doc-templates/{id}/render', tk('按模板生成正文骨架與欄位說明'), 'contributor', { tag: tk('文檔'), body: { fields: 'object' } }),
+  E('post', '/doc-templates', tk('新增模板；修改用 PUT /doc-templates/{id}'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { name: 'string', purpose: '知識|管理', approval: 'contributor|owner', fields: 'object[]', sections: '[{heading,required?,guidance?}]' } }),
+  E('put', '/doc-templates/{id}', tk('修改模板：只改傳入的欄位'), 'owner', { tag: tk('文檔'), scopes: MANAGE_SCOPES, body: { name: 'string', description: 'string', approval: 'contributor|owner', fields: 'object[]', sections: '[{heading,required?,guidance?}]' } }),
   E('get', '/usecases', tk('用例列表：state=untraced 只列有〈未追蹤〉或還沒有步驟的，state=includes-changed（子用例已變更）、orphan-subflows（沒有被包含的子流程）；includes=DOC-… 列包含它的用例，includedBy=DOC-… 列它包含的用例；每項的 usecase 是步驟數、分支數、未追蹤和推測數、含幾個子用例、被幾個用例包含'), 'consumer', { tag: tk('代碼知識'), query: ['q', 'folder', 'subjectId', 'state', 'includes', 'includedBy', 'sort', 'limit', 'cursor'] }),
-  E('post', '/usecases', tk('新建用例草稿（模板 kind 為 usecase）：給 domain 時放在該領域文件夾下的「用例」（沒有時自動建立）'), 'contributor', { tag: tk('代碼知識'), body: { title: 'string', domain: 'string', folder: 'string', summary: 'string', fields: '{actor,entry,trigger,goal,result,process}', tags: 'string[]', owner: 'string', body: 'string' } }),
+  E('post', '/usecases', tk('新建用例草稿（模板 kind 為 usecase）：給 domain 時放在該領域文件夾下的「用例」（沒有時自動建立）。可以一次寫完：帶 paths、scenarios、overview 等（格式同 PUT /usecases/{id}/path，和 body 二選一），寫法不對時不建立；dryRun 返回生成的 Markdown、體檢和頁面會有的走法（preview），不寫入'), 'contributor', { tag: tk('代碼知識'), body: { title: 'string', domain: 'string', folder: 'string', summary: 'string', fields: '{actor,entry,trigger,goal,result,process}', tags: 'string[]', owner: 'string', body: 'string', paths: PATHS_BODY, scenarios: SCENARIOS_BODY, overview: 'string', preconditions: 'string[]', constraints: 'string[]', unknowns: 'string[]', dryRun: 'boolean' } }),
   E('get', '/usecases/{id}/trace', tk('用例卡：概況與可信度、路徑（帶系統名、代碼鏈接、升格的客體）、規則與約束（帶層級）、詞彙、相關用例、用例層級、已知未知；depth=summary|path|full，format=md 返回 Markdown，draft=1 讀草稿（contributor）；expand=0|1|all 控制包含的子用例：0 只給摘要和讀卡地址（預設），1 內聯一層，all 展開到底（最多 5 層、200 步）'), 'consumer', { tag: tk('代碼知識'), query: ['depth', 'format', 'draft', 'expand'] }),
-  E('get', '/usecases/{id}/path', tk('路徑的 JSON（和寫入的格式一致）、etag 與概況；draft=1 讀草稿'), 'consumer', { tag: tk('代碼知識'), query: ['draft'] }),
-  E('put', '/usecases/{id}/path', tk('用 JSON 寫路徑：替換草稿的主路徑、分支（以及給了的規則與約束、已知未知），其他章節不動；必須附讀到的 etag（400 etag_required、409 stale_draft 帶 current）；步驟寫 system（普通步驟）或 usecase（包含子用例，只收 text、via、notes、mark），二選一；dryRun 返回生成的 Markdown、體檢、概況、改動的章節和包含檢查（nesting），不寫入'), 'contributor', { tag: tk('代碼知識'), conflict: tk('草稿在讀取後已變更（stale_draft）'), body: { etag: 'string', paths: '[{id?,name?,from?,steps:[{system,text,via:{type,through,from},code,reads,writes,rules,config,notes,mark,markNote} | {usecase,text,via,notes,mark,markNote}]}]', constraints: 'string[]', unknowns: 'string[]', dryRun: 'boolean' } }),
+  E('get', '/usecases/{id}/path', tk('路徑和場景的 JSON（和寫入的格式一致，每步的 ref 是場景 steps 用的編號）、標題、摘要、欄位、etag 與概況；draft=1 讀草稿'), 'consumer', { tag: tk('代碼知識'), query: ['draft'] }),
+  E('put', '/usecases/{id}/path', tk('用 JSON 修改用例草稿：只給要改的部分，沒給的不動（paths 是主路徑和分支整組替換，scenarios 是場景整組替換，[] 刪掉整節，fields 按鍵合併）；必須附讀到的 etag（400 etag_required、409 stale_draft 帶 current）；步驟寫 system（普通步驟）或 usecase（包含子用例，只收 text、via、notes、mark），二選一；場景的寫法不對返回 400 invalid_scenarios，problems 逐條帶 path；dryRun 返回生成的 Markdown、體檢、概況、改動的章節、包含檢查（nesting）和頁面會有的走法（preview），不寫入'), 'contributor', { tag: tk('代碼知識'), conflict: tk('草稿在讀取後已變更（stale_draft）'), body: { etag: 'string', paths: PATHS_BODY, scenarios: SCENARIOS_BODY, overview: 'string', preconditions: 'string[]', constraints: 'string[]', unknowns: 'string[]', changes: 'string[]', title: 'string', summary: 'string', fields: 'object', dryRun: 'boolean' } }),
+  E('get', '/usecases/{id}/sequence', tk('時序圖，和頁面上同一張：format=json（預設；ways 可選的走法，requests 每次請求的調用、執行、寫入、返回，mermaid 文字）、mermaid、svg；way 選走法（寫了場景時是 s1、s2…，沒寫場景時是 main 和各個分支 2a，all 是全部路徑；不給時取第一種）；expand=1 展開子用例，ids=1 顯示步驟編號，width 是 SVG 寬度，draft=1 讀草稿（contributor）'), 'consumer', { tag: tk('代碼知識'), query: ['way', 'format', 'expand', 'ids', 'width', 'draft'] }),
   E('get', '/usecases/{id}/includes', tk('包含樹：down 本用例包含的子用例（每條在哪一步、狀態、記下的版本），up 包含本用例的用例（影響範圍）；direction=down|up|both，depth 最多 5'), 'consumer', { tag: tk('代碼知識'), query: ['direction', 'depth'] }),
   E('post', '/usecases/{id}/includes/confirm', tk('確認仍適用：子用例重大修訂或入口、結果變了以後，確認本用例對它的假設仍然成立；更新已發布版本記下的子用例版本，記下確認人，不改版本號；usecases 不給時確認全部已變更的。人和智能體（貢獻者）都可以確認，管道不行'), 'contributor', { tag: tk('代碼知識'), conflict: tk('沒有需要確認的子用例（nothing_to_confirm），或子用例已廢止、不存在、還沒有發布（include_broken）'), body: { usecases: 'string[]', note: 'string' } }),
   E('post', '/usecases/{id}/extract', tk('抽出為子用例：選中路徑上連續的幾步，一次提交裡新建子用例的草稿（入口種類「子流程」），本用例的草稿把這幾步換成包含它的一步（標〈未追蹤〉）；從這幾步分出的分支一起搬；必須附讀到的 etag'), 'contributor', { tag: tk('代碼知識'), conflict: tk('草稿在讀取後已變更（stale_draft）'), body: { etag: 'string', path: 'main|2a', from: 'integer', to: 'integer', title: 'string', text: 'string', summary: 'string', actor: 'string', trigger: 'string', goal: 'string', result: 'string' } }),
@@ -146,6 +156,7 @@ const ENDPOINTS = [
   E('post', '/usecases/preview', tk('路徑解析（不寫入）：正文 → 解析好的步驟、概況、規則與約束、已知未知'), 'contributor', { tag: tk('代碼知識'), body: { id: 'string', body: 'string' } }),
   E('get', '/code/lookup', tk('代碼反查：locator 精確、repo + path 前綴或 q 關鍵詞；返回經過它的用例和步驟、經子用例間接經過它的用例（indirect，帶經過的鏈）、步驟執行的規則（帶層級）、綁定它的主體、以它為證據的知識'), 'consumer', { tag: tk('代碼知識'), query: ['locator', 'repo', 'path', 'q', 'drafts', 'limit'] }),
   E('get', '/code/repos', tk('登記的代碼倉庫與被引用的次數；unregistered 是引用了但沒有登記的倉庫'), 'consumer', { tag: tk('代碼知識') }),
+  E('put', '/code/repos/{name}', tk('登記或修改一個代碼倉庫：只改傳入的欄位；沒登記的倉庫會讓用例的體檢報錯（U3）。web 是網頁鏈接模板，可用 {repo} {branch} {path}；地址不能帶密碼'), 'owner', { tag: tk('代碼知識'), scopes: MANAGE_SCOPES, body: { system: 'S-…', service: 'string', branch: 'string', web: 'string', url: 'string' } }),
   E('get', '/code/object', tk('代碼引用對應的已升格客體（代碼符號、定時任務、頁面）；沒有時返回 null'), 'consumer', { tag: tk('代碼知識'), query: ['locator'] }),
   // 對外問答（docs/design/public-qa.md §10）：管理員全部可用；人類負責人自帶 qa:read、qa:confirm；其他金鑰按附加權限
   E('get', '/qa-services', tk('對外問答服務列表：狀態、鏈接、今天和近 7 天的提問、回答率、有用率、範圍計數'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),

@@ -9,7 +9,8 @@ import { savedViews, saveViews } from './workspace.js';
 import { setPageKeys, kbd } from './keys.js';
 import { parseSort, sortDocs, groupDocs, GROUP_KEYS, statusGroupOf, waitingDays, clip, queuePosition, uniqueIds } from './docs-list-core.js';
 import { mountUcReviews, reviewCache, reviewLinksHtml } from './uc-review.js';
-import { isUsecaseTpl, usecaseArticleHtml, trustPanel, pathSubjectsPanel, hierarchyPanel, usecaseNotes, bindUsecaseArticle, traceCardDialog, settleHtml, settleKeys, loadSettle, nestingPublishHtml, withUsecasesPicked, usecaseListBrief, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
+import { usecaseArticleHtml, usecasePrintHtml, mountUsecaseView } from './usecase-view.js';
+import { isUsecaseTpl, trustPanel, pathSubjectsPanel, hierarchyPanel, usecaseNotes, bindUsecaseActions, traceCardDialog, settleHtml, settleKeys, loadSettle, nestingPublishHtml, withUsecasesPicked, usecaseListBrief, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
 import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, filePreviewHtml, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
 
 let ctx = null;
@@ -864,21 +865,23 @@ async function pageLibrary() {
         <h2 class="preview-title">${esc(d.title)}</h2>
         ${d.summary ? `<p class="muted preview-summary">${esc(d.summary)}</p>` : ''}
         ${reviewBoxHtml(d)}
+        ${d.usecase ? `<div data-ucv></div>` : ''}
         ${d.subjectInfo?.length ? `<div><h3>${t('關聯主體（{n}）', { n: d.subjectInfo.length })}</h3><div class="preview-subjects">${d.subjectInfo.map(x => (x.missing ? `<span class="muted mono">${esc(x.id)}</span>` : `<button type="button" class="subj-chip" data-subject-filter="${esc(x.id)}" title="${esc(t('只看關聯了「{name}」的文檔', { name: x.name }))}">${esc(x.name)}</button>`)).join('')}</div></div>` : ''}
         ${d.tags?.length ? `<div><h3>${t('標籤')}</h3><div class="chip-row">${tagsHtml(d.tags)}</div></div>` : ''}
         <dl class="kv">
           <dt>${t('模板')}</dt><dd>${esc(tpl?.label || d.template)}${tpl ? `（${esc(tv(tpl.purpose))}）` : ''}</dd>
-          ${(tpl?.fields || []).filter(f => !isEmpty(d.fields?.[f.key])).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields[f.key])}</dd>`).join('')}
+          ${(tpl?.fields || []).filter(f => !isEmpty(d.fields?.[f.key]) && !(d.usecase && f.key === 'systems')).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields[f.key])}</dd>`).join('')}
           ${d.review?.nextAt ? `<dt>${t('下次複審')}</dt><dd>${reviewCell(d)}</dd>` : ''}
           <dt>${t('負責人')}</dt><dd>${esc(d.owner || '—')}</dd>
           <dt>${t('文件夾')}</dt><dd>${esc(d.folder)}</dd>
         </dl>
         ${d.object ? `<h3>${t('以本文檔為依據')}</h3><a class="impact-box" href="#doc/${esc(d.id)}">${impactBar(d.impact)}</a>` : ''}
         ${toc.length && !d.body?.trim() ? `<h3>${t('目錄')}</h3><ol class="toc">${toc.map(s => `<li class="toc-${s.level}"><a href="${hrefOfDoc(d.id, s.anchor)}" data-open-doc>${esc(s.heading)}</a></li>`).join('')}</ol>` : ''}
-        ${d.body?.trim() ? `<details class="preview-text"${bodyOpen ? ' open' : ''}><summary>${t('正文')}${d.revision ? ` <small class="muted">${esc(t('（已發布版本；修訂看差異）'))}</small>` : ''}</summary><div class="prose preview-prose">${renderMarkdown(d.body, { resolveRef: refResolver(d.refs), assetUrl: assetUrlOf(d.id) }).html}</div></details>` : ''}
+        ${d.body?.trim() && !d.usecase ? `<details class="preview-text"${bodyOpen ? ' open' : ''}><summary>${t('正文')}${d.revision ? ` <small class="muted">${esc(t('（已發布版本；修訂看差異）'))}</small>` : ''}</summary><div class="prose preview-prose">${renderMarkdown(d.body, { resolveRef: refResolver(d.refs), assetUrl: assetUrlOf(d.id) }).html}</div></details>` : ''}
         <div class="actions"><a class="button${reviewable(d) ? '' : ' primary'}" href="#doc/${esc(d.id)}" data-open-doc>${t('打開')}</a>${d.revision ? `<a class="button" href="#doc/${esc(d.id)}?diff=draft" data-open-doc>${t('查看修訂差異')}</a>` : ''}</div>
       </div>`;
       $('.preview-text', box)?.addEventListener('toggle', e => local.set('docs.previewBody', e.target.open));
+      if (d.usecase) mountUsecaseView($('[data-ucv]', box), { view: d.usecase, fields: d.fields, id: d.id, title: d.title, compact: true });
     } catch (err) { box.innerHTML = `<div class="panel-body"><p class="notice warn">${esc(err.message)}</p></div>`; }
   }
 
@@ -1523,9 +1526,11 @@ function printDoc(d, html) {
   const w = window.open('', '_blank');
   if (!w) return toast(t('瀏覽器攔截了新視窗，請允許彈出視窗後重試'));
   const meta = [d.id, tplLabel(d.template), d.version ? `v${d.version}` : tv(d.status), d.change?.publishedAt ? day(d.change.publishedAt) : null, d.owner].filter(Boolean).join(' · ');
-  const css = 'body{font:14px/1.75 system-ui,sans-serif;color:#24334a;max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:22px;margin:0 0 4px}header p{margin:0;color:#64758b}.summary{margin-top:8px;color:#24334a}h2{font-size:17px;margin:22px 0 8px}h3{font-size:15px}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d7dee8;padding:5px 8px;text-align:left}pre{background:#f6f8fb;padding:10px;white-space:pre-wrap}.ref{color:inherit;text-decoration:none;border-bottom:1px dotted #8aa}.ref-id{font:11px ui-monospace,monospace;color:#64758b;margin-right:3px}.ref-level{font-size:10px;margin-left:3px;color:#248569}.ref-e1{text-decoration:line-through}.file-dl,.file-card-actions,.file-card-preview{display:none}.file-ref-name,.file-card a{color:inherit;text-decoration:none}.file-badge{font:700 9px ui-monospace,monospace;border:1px solid #8aa;border-radius:3px;padding:0 3px;margin-right:4px}.file-ver{font-size:11px;color:#64758b;margin-left:4px}.file-card{border:1px solid #d7dee8;border-radius:6px;padding:8px 10px;margin:8px 0}.file-card-meta{font-size:12px;color:#64758b}img{max-width:100%}footer{margin-top:32px;font-size:11px;color:#8896a8;border-top:1px solid #e3e8ef;padding-top:8px}.anchor-link{display:none}';
+  const css = 'body{font:14px/1.75 system-ui,sans-serif;color:#24334a;max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:22px;margin:0 0 4px}header p{margin:0;color:#64758b}.summary{margin-top:8px;color:#24334a}h2{font-size:17px;margin:22px 0 8px}h3{font-size:15px}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d7dee8;padding:5px 8px;text-align:left}pre{background:#f6f8fb;padding:10px;white-space:pre-wrap}.ref{color:inherit;text-decoration:none;border-bottom:1px dotted #8aa}.ref-id{font:11px ui-monospace,monospace;color:#64758b;margin-right:3px}.ref-level{font-size:10px;margin-left:3px;color:#248569}.ref-e1{text-decoration:line-through}.file-dl,.file-card-actions,.file-card-preview{display:none}.file-ref-name,.file-card a{color:inherit;text-decoration:none}.file-badge{font:700 9px ui-monospace,monospace;border:1px solid #8aa;border-radius:3px;padding:0 3px;margin-right:4px}.file-ver{font-size:11px;color:#64758b;margin-left:4px}.file-card{border:1px solid #d7dee8;border-radius:6px;padding:8px 10px;margin:8px 0}.file-card-meta{font-size:12px;color:#64758b}img{max-width:100%}footer{margin-top:32px;font-size:11px;color:#8896a8;border-top:1px solid #e3e8ef;padding-top:8px}.anchor-link{display:none}'
+    // 用例：時序圖和全部步驟的詳情
+    + '.uc-flow{border:1px solid #d7dee8;border-radius:6px;padding:8px 12px;margin:10px 0}.uc-flow i{display:none}.uc-flow small{color:#64758b;margin-right:8px}.uc-brief>div{margin:4px 0}figure{margin:12px 0;break-inside:auto}figure svg{max-width:100%;height:auto}.ucv ol{list-style:none;margin:0;padding:0}.ucv ol.in,.ucv .br{margin-left:22px;border-left:1px dashed #b9c5d4;padding-left:10px}.ucv .row{padding:4px 0;border-top:1px solid #eef1f5}.ucv .line{display:flex;gap:8px}.ucv .no{font-weight:700}.ucv .sy{font-weight:600;min-width:90px}.ucv .sy small{display:block;font:10px ui-monospace,monospace;color:#64758b}.ucv .chev{display:none}.ucv .det{margin-left:22px;font-size:12px}.uc-row{display:flex;gap:8px}.uc-k{color:#64758b;min-width:36px}.ucv-mark{border:1px dashed #8aa;border-radius:3px;padding:0 4px;font-size:11px;margin-left:4px}.uc-code-icon,.uc-code-find{display:none}.uc-code-repo:after{content:" · "}.uc-code-obj:before{content:" "}.uc-v>*+*{margin-left:6px}';
   w.document.open();
-  w.document.write(`<!doctype html><html lang="${esc(document.documentElement.lang || 'zh-Hant')}"><head><meta charset="utf-8"><title>${esc(d.title)}</title><style>${css}</style></head><body><header><h1>${esc(d.title)}</h1><p>${esc(meta)}</p>${d.summary ? `<p class="summary">${esc(d.summary)}</p>` : ''}</header>${html}<footer>${esc(t('打印於 {time} · 以知識倉庫中的版本為準', { time: fmtTime(new Date().toISOString()) }))}</footer></body></html>`);
+  w.document.write(`<!doctype html><html lang="${esc(document.documentElement.lang || 'zh-Hant')}"><head><meta charset="utf-8"><title>${esc(d.title)}</title><style>${css}</style></head><body><header><h1>${esc(d.title)}</h1><p>${esc(meta)}</p>${d.summary && !d.usecase ? `<p class="summary">${esc(d.summary)}</p>` : ''}</header>${html}<footer>${esc(t('打印於 {time} · 以知識倉庫中的版本為準', { time: fmtTime(new Date().toISOString()) }))}</footer></body></html>`);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 300);
@@ -1619,15 +1624,27 @@ async function pageDoc({ param }) {
   // 已經在「父子聯審」裡的聯審文檔，「相關文檔」不重複列
   const reviewIds = new Set((d.ucReviewLinks || []).map(x => x.id));
   const relatedShown = d.relatedInfo.filter(x => !reviewIds.has(x.id));
+  const reviewHtml = d.review ? `${reviewCell(d)}${canReview ? ` <button type="button" class="text-btn" data-act="review">${t('確認複審')}</button>` : ''}` : '';
+  const ownerRows = `<dt>${t('負責人')}</dt><dd>${esc(d.owner || '—')}</dd>${d.reviewers?.length ? `<dt>${t('審閱人')}</dt><dd>${d.reviewers.map(esc).join(t('、'))}</dd>` : ''}`;
+  const placeRows = `<dt>${t('文件夾')}</dt><dd><a href="#docs?folder=${enc(d.folder)}">${esc(d.folder)}</a></dd><dt>${t('檔案')}</dt><dd class="mono small">${esc(d.git?.file || d.path)}</dd>`;
+  const organizeBtn = canOrganize ? `<button type="button" class="text-btn" data-act="organize">${t('編輯')}</button>` : '';
+  const linksHtml = (subjects, { all = true } = {}) => `<h3>${t('標籤')}</h3><div class="chip-row">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</div>${all || subjects.length ? `<h3>${all ? t('關聯主體') : t('另外關聯的主體')}</h3><div class="chip-col">${chips(subjects)}</div>` : ''}${all || d.objectInfo.length ? `<h3>${t('涉及的客體')}</h3><div class="chip-col">${chips(d.objectInfo)}</div>` : ''}${d.ucReviewLinks?.length ? `<h3>${t('父子聯審')}</h3>${reviewLinksHtml(d.ucReviewLinks)}` : ''}${relatedShown.length ? `<h3>${t('相關文檔')}</h3><div class="chip-col">${chips(relatedShown)}</div>` : ''}${d.object ? `<h3>${t('本文檔的客體')}</h3><div>${idLink(d.object.id)} <small class="muted">${esc(tv('制度'))} · ${esc(tv(d.object.kind) || '')}${d.object.managed ? ` · ${esc(t('由文檔庫管理'))}` : ''}${d.object.status === '下線' ? ` · ${esc(tv('下線'))}` : ''}</small></div>` : ''}`;
+  const fieldsPanel = panel(t('欄位'), `<div class="panel-body"><dl class="kv">${fieldRows}${ownerRows}${reviewHtml ? `<dt>${t('下次複審')}</dt><dd>${reviewHtml}</dd>` : ''}${placeRows}</dl></div>`, `<small class="muted">${esc(t('模板：{name}', { name: tpl?.label || d.template }))}</small>`);
+  const linksPanel = panel(t('標籤與關聯'), `<div class="panel-body doc-links">${linksHtml(d.subjectInfo)}</div>`, organizeBtn);
+  // 用例：參與者、入口、結果已在正文開頭，經過的主體已在上面一欄；這裡只放管理用的資訊，預設收起
+  const onPath = usecase ? new Set(d.usecase.paths.flatMap(x => x.steps).flatMap(x => [x.system?.id, x.via?.from?.id, ...[...(x.reads || []), ...(x.writes || []), ...(x.rules || [])].map(y => y.id), ...(x.usecase?.systems || []).map(y => y.id)]).concat(d.fields?.process || []).filter(Boolean)) : null;
+  const shownFields = ['actor', 'entry', 'trigger', 'goal', 'result', 'systems', 'process'];
+  const infoRows = usecase ? (tpl?.fields || []).filter(f => !shownFields.includes(f.key)).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields?.[f.key])}</dd>`).join('') : '';
+  const infoPanel = usecase ? `<section class="panel doc-info"><details><summary>${esc(t('文檔資訊（編號、標籤、文件夾、檔案）'))}</summary><div class="panel-body doc-links"><dl class="kv"><dt>${t('編號')}</dt><dd class="mono">${esc(d.id)}</dd>${infoRows}${ownerRows}${placeRows}<dt>${t('模板')}</dt><dd>${esc(tpl?.label || d.template)}</dd></dl>${linksHtml(d.subjectInfo.filter(x => !onPath.has(x.id)), { all: false })}${organizeBtn}</div></details></section>` : '';
   content().innerHTML = `<div id="doc-root">${queueBar}<div class="doc-notes">${notes.join('')}<div id="qa-membership"></div></div><div class="doc-page">
-    <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
+    <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary && !usecase ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
-      ${usecase ? trustPanel(d) + hierarchyPanel(d) + pathSubjectsPanel(d) : ''}
-      ${panel(t('欄位'), `<div class="panel-body"><dl class="kv">${fieldRows}<dt>${t('負責人')}</dt><dd>${esc(d.owner || '—')}</dd>${d.reviewers?.length ? `<dt>${t('審閱人')}</dt><dd>${d.reviewers.map(esc).join(t('、'))}</dd>` : ''}${d.review ? `<dt>${t('下次複審')}</dt><dd>${reviewCell(d)}${canReview ? ` <button type="button" class="text-btn" data-act="review">${t('確認複審')}</button>` : ''}</dd>` : ''}<dt>${t('文件夾')}</dt><dd><a href="#docs?folder=${enc(d.folder)}">${esc(d.folder)}</a></dd><dt>${t('檔案')}</dt><dd class="mono small">${esc(d.git?.file || d.path)}</dd></dl></div>`, `<small class="muted">${esc(t('模板：{name}', { name: tpl?.label || d.template }))}</small>`)}
+      ${usecase ? trustPanel(d, { reviewHtml }) + hierarchyPanel(d) + pathSubjectsPanel(d) : fieldsPanel}
       ${docFilesPanel(d, { historical })}
-      ${panel(t('標籤與關聯'), `<div class="panel-body doc-links"><h3>${t('標籤')}</h3><div class="chip-row">${tagsHtml(d.tags) || '<span class="muted">—</span>'}</div><h3>${t('關聯主體')}</h3><div class="chip-col">${chips(d.subjectInfo)}</div><h3>${t('涉及的客體')}</h3><div class="chip-col">${chips(d.objectInfo)}</div>${d.ucReviewLinks?.length ? `<h3>${t('父子聯審')}</h3>${reviewLinksHtml(d.ucReviewLinks)}` : ''}${relatedShown.length ? `<h3>${t('相關文檔')}</h3><div class="chip-col">${chips(relatedShown)}</div>` : ''}${d.object ? `<h3>${t('本文檔的客體')}</h3><div>${idLink(d.object.id)} <small class="muted">${esc(tv('制度'))} · ${esc(tv(d.object.kind) || '')}${d.object.managed ? ` · ${esc(t('由文檔庫管理'))}` : ''}${d.object.status === '下線' ? ` · ${esc(tv('下線'))}` : ''}</small></div>` : ''}</div>`, canOrganize ? `<button type="button" class="text-btn" data-act="organize">${t('編輯')}</button>` : '')}
+      ${usecase ? '' : linksPanel}
       ${d.object ? panel(t('以本文檔為依據（{n}）', { n: d.impact.total }), `<div class="panel-body" id="impact-body"><p class="muted">${t('載入中…')}</p></div>`, d.impact.total ? `<button type="button" class="text-btn" data-act="impact-all">${t('全部')}</button>` : '') : ''}
       ${panel(t('版本'), `<div class="panel-body">${timelineHtml(d, history, { compact: true })}</div>`, `<button type="button" class="text-btn" data-act="history">${t('比較')}</button>`)}
+      ${usecase ? infoPanel : ''}
     </aside></div></div>`;
 
   if (extractable) bindSelectionExtract(d);
@@ -1635,7 +1652,12 @@ async function pageDoc({ param }) {
   bindFileCards($('#doc-prose'));
   // 父子用例聯審（docs/design/usecase-review.md）：能看草稿的人打開草稿或從未發布的聯審文檔時預設草稿模式
   mountUcReviews($('#doc-prose'), { docId: d.id, canDrafts: canWrite(), draft: canWrite() && !historical && (draftMode || !d.version), scene: p.get('scene') });
-  if (usecase) bindUsecaseArticle($('#doc-root'), d, { reload: () => go(`doc/${d.id}`) });
+  if (usecase) {
+    bindUsecaseActions($('#doc-root'), d, { reload: () => go(`doc/${d.id}`) });
+    // 走法記在地址裡（?way=s2），可以把這一種走法的鏈接發給別人
+    const onWay = key => { const q = hashParams(); q.set('way', key); window.history.replaceState(null, '', `#doc/${id}?${q}`); };
+    mountUsecaseView($('#doc-prose [data-ucv]'), { view: d.usecase, fields: d.fields, id: d.id, title: d.title, way: p.get('way'), mode: ['steps', 'sequence'].includes(p.get('view')) ? p.get('view') : undefined, onWay });
+  }
 
   // 章節錨點：複製鏈接
   for (const h of $$('#doc-prose [data-anchor]')) h.insertAdjacentHTML('beforeend', ` <button type="button" class="anchor-link" data-anchor-copy="${esc(h.dataset.anchor)}" title="${esc(t('複製本節鏈接'))}" aria-label="${esc(t('複製本節鏈接'))}">#</button>`);
@@ -1655,7 +1677,7 @@ async function pageDoc({ param }) {
   const act = async name => {
     switch (name) {
       case 'md': return downloadMd(d, { version: historical ? d.version : undefined, draft: draftMode });
-      case 'print': return printDoc(d, $('#doc-prose').innerHTML);
+      case 'print': return printDoc(d, usecase ? usecasePrintHtml(d, renderMd) : $('#doc-prose').innerHTML);
       case 'copy': return openNewDoc({ template: d.template, folder: d.folder, title: t('{title}（副本）', { title: d.title }).slice(0, 40), tags: d.tags, subjects: d.subjects, fields: d.fields, body: d.body, summary: d.summary });
       case 'discard': return modal(d.version ? t('丟棄修訂 {id}', { id: d.id }) : t('刪除草稿 {id}', { id: d.id }), `<p class="notice warn">${d.version ? t('丟棄後修訂草稿刪除，已發布版本不變。') : t('這份文檔從未發布，刪除後只在 Git 歷史中保留。')}</p>`, { label: t('確認'), run: async () => { const r = await del(`/api/v1/docs/${enc(d.id)}/draft`); local.del(`docs.autosave:${d.id}`); toast(t('已丟棄')); cache.docList = null; if (r.data.deleted) location.hash = 'docs'; else go(`doc/${d.id}`); } });
       case 'obsolete': return obsoleteDialog(d);
@@ -1689,7 +1711,7 @@ async function pageDoc({ param }) {
   $('#doc-root').addEventListener('click', e => {
     const b = e.target.closest('[data-act]');
     const a = e.target.closest('[data-anchor-copy]');
-    if (a) { const url = `${location.origin}${location.pathname}${hrefOfDoc(d.id, a.dataset.anchorCopy)}`; history.replaceState(null, '', hrefOfDoc(d.id, a.dataset.anchorCopy)); return copy(url); }
+    if (a) { const url = `${location.origin}${location.pathname}${hrefOfDoc(d.id, a.dataset.anchorCopy)}`; window.history.replaceState(null, '', hrefOfDoc(d.id, a.dataset.anchorCopy)); return copy(url); }
     if (b) act(b.dataset.act).catch(showError);
   });
   $('#doc-actions').addEventListener('click', e => {
@@ -1900,6 +1922,8 @@ async function pageEdit({ param }) {
   const renderPreview = () => {
     const el = $('#md-preview');
     ensureFileRefs();
+    // 用例：預覽和發布後的頁面同一個樣子，等服務端解析完再換（renderParse），不先閃一下原文
+    if (isUsecaseTpl(state.tpl)) { renderFiles(); return renderParse(); }
     if (el) el.innerHTML = renderMarkdown($('#md-src').value, { resolveRef: refResolver(state.refs), assetUrl: assetUrlOf(id) }).html || `<p class="muted">${t('預覽會顯示在這裡')}</p>`;
     // 聯審組件：預覽按草稿模式讀；請求在編輯會話內共用（最長 30 秒），重畫時保留選中的場景
     if (el) mountUcReviews(el, { docId: id, canDrafts: true, draft: true, cache: (state.ucrCache ||= reviewCache({ ttl: 30000 })), preview: true });
@@ -1912,8 +1936,25 @@ async function pageEdit({ param }) {
     if (!box || !isUsecaseTpl(state.tpl)) return;
     clearTimeout(state.parseTimer);
     state.parseTimer = setTimeout(async () => {
-      try { const r = await previewUsecase(id, $('#md-src').value); if (editor === state && $('#uc-parse')) $('#uc-parse').innerHTML = parsePanelHtml(r); } catch { /* 解析失敗不打斷編輯 */ }
-    }, 400);
+      const body = $('#md-src')?.value ?? '';
+      try {
+        const r = await previewUsecase(id, body);
+        if (editor !== state || !$('#uc-parse')) return;
+        $('#uc-parse').innerHTML = parsePanelHtml(r);
+        renderUsecasePreview(body, r);
+      } catch { /* 解析失敗不打斷編輯 */ }
+    }, state.ucvView ? 400 : 0);
+  };
+  const renderUsecasePreview = (body, r) => {
+    const el = $('#md-preview');
+    if (!el) return;
+    const fields = collectFields(root, state.tpl);
+    const top = el.scrollTop;
+    el.innerHTML = usecaseArticleHtml({ usecase: r, fields, body, summary: $('[name=summary]', root)?.value }, md => renderMarkdown(md, { resolveRef: refResolver(state.refs), assetUrl: assetUrlOf(id) }).html);
+    state.ucvView?.destroy();
+    state.ucvView = mountUsecaseView($('[data-ucv]', el), { view: r, fields, id, title: $('[name=title]', root)?.value, state: (state.ucvState ||= {}) });
+    el.scrollTop = top;
+    mountUcReviews(el, { docId: id, canDrafts: true, draft: true, cache: (state.ucrCache ||= reviewCache({ ttl: 30000 })), preview: true });
   };
   // 上傳附件後，服務端只因為 withFiles 變了而改寫草稿時，接著用新的 etag 保存
   const adoptDraftEtag = out => { if (out?.draft && out.draft.from === state.etag) state.etag = out.draft.etag; };

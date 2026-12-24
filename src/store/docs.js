@@ -7,11 +7,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
 import { RuleError, sourceOf, demoteToL1 } from './validity.js';
-import { OBJECT_CATEGORIES, ID_PREFIX, kindOfId, ASSERTION_TYPES, SCOPE_PUBLISH_DOCS, canDelegatePublish } from './model.js';
+import { OBJECT_CATEGORIES, ID_PREFIX, kindOfId, ASSERTION_TYPES, SCOPE_PUBLISH_DOCS, SCOPE_MANAGE_DOCS, canDelegatePublish, canManageDocs, isDocOwner } from './model.js';
 import { normalizeTemplate, checkFields, skeleton, localizeTemplate, HANDBOOK_TEMPLATE, USECASE_TEMPLATE, isUsecaseTemplate } from './doc-templates.js';
 import {
   parseUsecase, subjectsOfPath, usecaseView, settleCandidates, applySettle, usecasesForSubject, parsedOf, includesOf, includeRecords, includeState, recordOf,
-  usecaseGraph, parentsOf, contractOf, lastMajorOf, extractPlan, bodyWithPath, normalizePathInput, unmarkIncludes, includeStateText, findCycle
+  usecaseGraph, parentsOf, contractOf, lastMajorOf, extractPlan, bodyWithPath, normalizePathInput, unmarkIncludes, includeStateText, findCycle, normalizeCodeRepos
 } from '../services/usecase.js';
 import { lintDoc, hasErrors } from '../services/doc-lint.js';
 import { reviewLinksFor } from '../services/uc-review.js';
@@ -334,24 +334,32 @@ export class DocLibrary {
   }
 
   // ------------------------------------------------------------ 權限
+  /** 預設只有人能做的操作（移動文檔、文件夾、登記檔案…）：持 docs:manage 的智能體金鑰也可以。 */
   assertHuman(p, message) {
     if (!p) throw fail(401, 'unauthorized', tr('需要身份驗證'));
     this.store.assertCanContribute(p);
-    if (p.kind !== 'human') throw fail(403, 'forbidden', message);
+    if (p.kind !== 'human' && !canManageDocs(p)) throw fail(403, 'forbidden', tr('{message}；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}', { message, scope: SCOPE_MANAGE_DOCS }));
+  }
+
+  /** 生成手冊會直接發布：智能體要同時持有整理和發布兩項權限。 */
+  assertCanGenerate(p) {
+    if (!p) throw fail(401, 'unauthorized', tr('需要身份驗證'));
+    this.store.assertCanContribute(p);
+    if (p.kind !== 'human' && !(canManageDocs(p) && canDelegatePublish(p))) throw fail(403, 'forbidden', tr('智能體和管道不能生成手冊：手冊直接發布，由人觸發；「智能體 + 貢獻者」金鑰同時持有 {manage} 和 {publish} 時也可以', { manage: SCOPE_MANAGE_DOCS, publish: SCOPE_PUBLISH_DOCS }));
   }
 
   assertReviewer(p, doc) {
     if (!p) throw fail(401, 'unauthorized', tr('需要身份驗證'));
-    if (p.kind === 'agent' || p.kind === 'pipeline') throw fail(403, 'agent_cannot_publish', tr('智能體和管道不能退回、廢止或複審文檔，也不能改指定審閱人；這些操作由負責人（人）執行'));
-    if (!p.isAdmin && p.role !== 'owner') throw fail(403, 'forbidden', tr('只有負責人可以執行此操作'));
+    if (p.kind !== 'human' && !canManageDocs(p)) throw fail(403, 'agent_cannot_publish', tr('智能體和管道不能退回、廢止或複審文檔，也不能改指定審閱人：這些操作由負責人（人）執行；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}', { scope: SCOPE_MANAGE_DOCS }));
+    if (!isDocOwner(p)) throw fail(403, 'forbidden', tr('只有負責人可以執行此操作'));
     const ids = doc ? this.reviewersOf(doc) : [];
     if (!p.isAdmin && ids.length && !ids.includes(p.id)) throw fail(403, 'forbidden', tr('你不是 {id} 的指定負責人', { id: doc.id }));
   }
 
   assertOwnerRole(p) {
     if (!p) throw fail(401, 'unauthorized', tr('需要身份驗證'));
-    if (p.kind === 'agent' || p.kind === 'pipeline') throw fail(403, 'forbidden', tr('只有負責人（人）可以執行此操作'));
-    if (!p.isAdmin && p.role !== 'owner') throw fail(403, 'forbidden', tr('只有負責人可以執行此操作'));
+    if (p.kind !== 'human' && !canManageDocs(p)) throw fail(403, 'forbidden', tr('只有負責人（人）可以執行此操作；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}', { scope: SCOPE_MANAGE_DOCS }));
+    if (!isDocOwner(p)) throw fail(403, 'forbidden', tr('只有負責人可以執行此操作'));
   }
 
   /**
@@ -359,7 +367,7 @@ export class DocLibrary {
    *   manual     人（後台或人員金鑰經 API）：模板 approval 為 contributor 時貢獻者即可；為 owner 時要負責人，文檔指定了審閱人時只限名單。
    *   delegated  疊加了發布權限 docs:publish 的「智能體 + 貢獻者」金鑰，代為執行用戶已審閱並同意的發布（與授權確認 L0 同一套規則）：
    *              任何模板都可以，但文檔（或文件夾）指定了審閱人時只限名單；必須附審閱過的草稿版本 etag（publishCheck 核對）。
-   *              不新增類型或角色；退回、廢止、複審、改指定審閱人仍只限負責人。
+   *              不新增類型或角色；退回、廢止、複審、改指定審閱人只限負責人，或另外持有整理權限 docs:manage 的金鑰。
    * 其他智能體和管道：403 agent_cannot_publish。
    */
   assertCanPublish(p, tpl, doc) {
@@ -788,11 +796,11 @@ export class DocLibrary {
     for (const id of meta.related) if (!this.docs.has(id)) throw fail(422, 'unknown_doc', tr('文檔 {id} 不存在', { id }));
   }
 
-  /** 確保文件夾存在：已有則返回規範寫法；不存在時人可以直接建立，智能體只能建在模板預設或「通用」文件夾。 */
+  /** 確保文件夾存在：已有則返回規範寫法；不存在時人（和持 docs:manage 的金鑰）可以直接建立，其他智能體只能建在模板預設或「通用」文件夾。 */
   ensureFolder(t, folder, principal, tpl) {
     const found = this.findFolder(folder);
     if (found) return found;
-    const allowed = principal?.kind === 'human' || folder === DEFAULT_FOLDER || folder === tpl?.defaultFolder;
+    const allowed = principal?.kind === 'human' || canManageDocs(principal) || folder === DEFAULT_FOLDER || folder === tpl?.defaultFolder;
     if (!allowed) throw fail(400, 'invalid_folder', tr('文件夾「{folder}」不存在；智能體只能把文檔放在已有的文件夾。已有：{list}', { folder, list: this.allFolders().slice(0, 20).join(tr('、')) || DEFAULT_FOLDER }));
     this.createFolderEntry(t, folder, {});
     return folder;
@@ -895,7 +903,7 @@ export class DocLibrary {
       editors: [by], ...(aiDraft ? { aiDraft } : {})
     };
     if (idList(input.ownerIds).length) {
-      if (principal.kind === 'human' && (principal.isAdmin || principal.role === 'owner')) meta.ownerIds = idList(input.ownerIds);
+      if (isDocOwner(principal)) meta.ownerIds = idList(input.ownerIds);
       else t.warn(tr('只有負責人可以指定審閱人（ownerIds），已忽略'));
     }
     const body = input.body !== undefined && input.body !== null ? String(input.body) : skeleton(tpl);
@@ -950,8 +958,7 @@ export class DocLibrary {
     const deleted = !doc.pub;
     if (deleted) {
       const creator = doc.draft.meta.createdBy?.id;
-      const owner = principal.kind === 'human' && (principal.isAdmin || principal.role === 'owner');
-      if (!owner && creator !== principal.id) throw fail(403, 'forbidden', tr('只有建立者本人或負責人可以刪除從未發布過的草稿'));
+      if (!isDocOwner(principal) && creator !== principal.id) throw fail(403, 'forbidden', tr('只有建立者本人或負責人可以刪除從未發布過的草稿'));
       this.docs.delete(id);
     }
     const title = this.head(doc)?.meta.title;
@@ -1318,9 +1325,11 @@ export class DocLibrary {
     const childNorm = normalizePathInput({ paths: childPlan.paths, overview: childPlan.overview });
     const childBody = bodyWithPath(skeleton(tpl, locale), childNorm, locale);
     const child = this.create(t, { title, template: tpl.id, folder: this.folderOf(doc), summary: clean(input.summary) || null, fields: childPlan.fields, body: childBody, related: [id], tags: this.head(doc).meta.tags }, principal);
-    const parentNorm = normalizePathInput(plan.parent(child.id, clean(input.text) || title));
+    // 場景裡走到這幾步的編號一併改；只走了其中幾步的標上問號，列在 scenarioReview 裡請作者核對
+    const { review, ...parentPaths } = plan.parent(child.id, clean(input.text) || title);
+    const parentNorm = normalizePathInput(parentPaths);
     const parent = this.saveDraft(t, id, { etag: base.etag, body: bodyWithPath(base.body, parentNorm, locale) }, principal);
-    return { id, title: base.meta.title, where: plan.where, moved: plan.moved, picked: plan.picked, child: { id: child.id, title: child.title, etag: child.etag, path: child.path, fields: childPlan.fields, problems: child.problems }, parent: { id, etag: parent.etag, problems: parent.problems } };
+    return { id, title: base.meta.title, where: plan.where, moved: plan.moved, picked: plan.picked, child: { id: child.id, title: child.title, etag: child.etag, path: child.path, fields: childPlan.fields, problems: child.problems }, parent: { id, etag: parent.etag, problems: parent.problems }, ...(review.length ? { scenarioReview: review } : {}) };
   }
 
   obsolete(t, id, input = {}, principal) {
@@ -1477,7 +1486,7 @@ export class DocLibrary {
 
   /** 生成或重新生成主體手冊（一個主體）或領域手冊（一個領域）。直接成為已發布版本：內容全部來自知識，沒有新的陳述。 */
   generate(t, input = {}, principal) {
-    this.assertHuman(principal, tr('智能體和管道不能生成手冊；手冊直接發布，需要由人觸發'));
+    this.assertCanGenerate(principal);
     const st = this.store;
     const kind = input.domain ? 'domain' : 'subject';
     let target;
@@ -1514,7 +1523,7 @@ export class DocLibrary {
   }
 
   regenerate(t, id, principal) {
-    this.assertHuman(principal, tr('智能體和管道不能生成手冊；手冊直接發布，需要由人觸發'));
+    this.assertCanGenerate(principal);
     const doc = this.get(id);
     const g = doc.pub?.meta.generated;
     if (!g) throw fail(409, 'not_generated', tr('{id} 不是生成的文檔', { id }));
@@ -1918,6 +1927,22 @@ export class DocLibrary {
     return { path: folder, deleted: true };
   }
 
+  // ------------------------------------------------------------ 代碼倉庫（用例的代碼引用；登記在規則參數 codeRepos）
+  /** 登記或修改一個代碼倉庫：只改傳入的欄位。整份列表和 codeWeb 仍在規則參數裡由管理員修改。 */
+  upsertCodeRepo(t, name, input = {}, principal) {
+    this.assertOwnerRole(principal);
+    const list = Array.isArray(this.store.config.codeRepos) ? this.store.config.codeRepos : [];
+    const at = list.findIndex(r => String(r?.name || '').toLowerCase() === String(name).toLowerCase());
+    const before = at >= 0 ? list[at] : null;
+    const next = { ...(before || {}), name: before?.name || name };
+    for (const k of ['url', 'branch', 'system', 'service', 'web']) if (input[k] !== undefined) next[k] = input[k];
+    const repos = normalizeCodeRepos(at >= 0 ? list.map((r, i) => (i === at ? next : r)) : [...list, next], this.store);
+    const repo = repos[at >= 0 ? at : repos.length - 1];
+    const changed = JSON.stringify(repo) !== JSON.stringify(before);
+    if (changed) { this.store.config.codeRepos = repos; t.configChanged = true; }
+    return { repo, created: !before, changed };
+  }
+
   // ------------------------------------------------------------ 模板
   upsertTemplate(t, input = {}, principal) {
     this.assertOwnerRole(principal);
@@ -1962,7 +1987,7 @@ export class DocLibrary {
       case 'review': {
         if (d.draft?.meta.status !== '待審') return false;
         const ids = this.reviewersOf(d);
-        return principal?.isAdmin || (ids.length ? ids.includes(me) : principal?.role === 'owner' && principal?.kind === 'human');
+        return principal?.isAdmin || (ids.length ? ids.includes(me) : isDocOwner(principal));
       }
       case 'recent': {
         const ats = [pub?.change?.publishedAt, pub?.updatedAt, side === 'draft' || this.canSeeDrafts(principal) ? d.draft?.meta.updatedAt : null].filter(Boolean).map(Date.parse);
@@ -2211,5 +2236,6 @@ export const docMessages = {
   folderDelete: r => `[文檔] 刪除文件夾 ${r.path}`,
   tagUpdate: r => (r.renamed ? `[文檔] 重命名標籤 ${r.renamed.from} → ${r.renamed.to}（${r.renamed.docs} 篇${r.renamed.subjects ? `、${r.renamed.subjects} 個主體` : ''}）` : `[文檔] 標籤設定 ${r.name}`),
   tagMerge: r => `[文檔] 合併標籤 ${r.from.join('、')} → ${r.to}（${r.docs} 篇${r.subjects ? `、${r.subjects} 個主體` : ''}）`,
-  template: r => `[文檔] 模板 ${r.id} ${r.name}`
+  template: r => `[文檔] 模板 ${r.id} ${r.name}`,
+  codeRepo: r => `[規則] ${r.created ? '登記' : '更新'}代碼倉庫 ${r.repo.name}`
 };

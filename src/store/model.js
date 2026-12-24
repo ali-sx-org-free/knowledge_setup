@@ -115,12 +115,15 @@ export const ID_PREFIX = {
 //   bindings:confirm    確認客體綁定 L1 / L2 → L0
 // 發布權限與確認權限規則相同（必須附審閱版本 = 草稿的 etag、受指定審閱人與四眼限制；見 docs/api/doc-publish.md）：
 //   docs:publish        發布文檔（草稿或修訂成為新版本）
+// 整理權限（見 docs/api/doc-publish.md §3.5）：文檔庫裡原本只有人能做的其他操作，做起來和負責人一樣；不包含發布和刪除已發布的文檔：
+//   docs:manage         退回、廢止、確認複審、改審閱人、移動文檔、文件夾、標籤、模板、登記檔案和代碼倉庫
 // 註冊權限與確認權限規則相同（必須附審閱版本 = dryRun 或審閱計劃返回的 reviewVersion；見 docs/api/action-register.md）：
 //   actions:register    註冊 Action（綁到管道、鎖定場景版本並確認只讀）、修改 Action、採用場景的新發布版本
 export const SCOPE_CONFIRM_ASSERTIONS = 'assertions:confirm';
 export const SCOPE_CONFIRM_RELATIONS = 'relations:confirm';
 export const SCOPE_CONFIRM_BINDINGS = 'bindings:confirm';
 export const SCOPE_PUBLISH_DOCS = 'docs:publish';
+export const SCOPE_MANAGE_DOCS = 'docs:manage';
 export const SCOPE_REGISTER_ACTIONS = 'actions:register';
 // 對外問答的管理權限（見 docs/design/public-qa.md §10.1）：可以疊加在「智能體 + 貢獻者」金鑰上，也可以疊加在「人 + 負責人」金鑰上
 // （對外問答的管理在後台只有管理員能做，負責人也不能，所以 qa:manage 也要單獨授予）。人類負責人自帶 qa:read、qa:confirm。
@@ -136,12 +139,16 @@ export const QA_OWNER_BUILTIN = [SCOPE_QA_READ, SCOPE_QA_CONFIRM];
 /** 條目種類 → 確認它需要的權限。 */
 export const CONFIRM_SCOPES = { assertion: SCOPE_CONFIRM_ASSERTIONS, relation: SCOPE_CONFIRM_RELATIONS, binding: SCOPE_CONFIRM_BINDINGS };
 export const CONFIRM_SCOPE_LIST = Object.values(CONFIRM_SCOPES);
-export const API_KEY_SCOPES = [...CONFIRM_SCOPE_LIST, SCOPE_PUBLISH_DOCS, SCOPE_REGISTER_ACTIONS, ...QA_SCOPES];
+export const API_KEY_SCOPES = [...CONFIRM_SCOPE_LIST, SCOPE_PUBLISH_DOCS, SCOPE_MANAGE_DOCS, SCOPE_REGISTER_ACTIONS, ...QA_SCOPES];
 export const hasScope = (principal, scope) => Array.isArray(principal?.scopes) && principal.scopes.includes(scope);
 /** 金鑰持有的確認權限（按 API_KEY_SCOPES 的順序）。 */
 export const confirmScopesOf = principal => CONFIRM_SCOPE_LIST.filter(s => hasScope(principal, s));
 /** 疊加了發布權限的「智能體 + 貢獻者」金鑰（授權發布）。 */
 export const canDelegatePublish = principal => principal?.kind === 'agent' && principal.role === 'contributor' && hasScope(principal, SCOPE_PUBLISH_DOCS);
+/** 疊加了整理權限的「智能體 + 貢獻者」金鑰：在文檔庫裡和負責人一樣，審閱人名單、四眼照常。 */
+export const canManageDocs = principal => principal?.kind === 'agent' && principal.role === 'contributor' && hasScope(principal, SCOPE_MANAGE_DOCS);
+/** 文檔庫的負責人：管理員、人類負責人，或持整理權限的智能體金鑰。 */
+export const isDocOwner = principal => !!principal && ((principal.kind === 'human' && (principal.isAdmin || principal.role === 'owner')) || canManageDocs(principal));
 /** 疊加了註冊權限的「智能體 + 貢獻者」金鑰（授權註冊 Action）。 */
 export const canDelegateRegister = principal => principal?.kind === 'agent' && principal.role === 'contributor' && hasScope(principal, SCOPE_REGISTER_ACTIONS);
 
