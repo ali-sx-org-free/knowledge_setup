@@ -976,7 +976,8 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .ucv .sq{border:1px solid var(--line);border-radius:9px;background:#fff;position:relative}
 .ucv .sq-h{position:sticky;top:calc(var(--ucv-top) + var(--bar,42px));z-index:3}.ucv .sq-l{position:relative;z-index:1;background:#fff;border-bottom:1px solid var(--line);border-radius:9px 9px 0 0;overflow:hidden}
 .ucv .sq-b{overflow-x:auto;border-radius:0 0 9px 9px}.ucv .sq svg{display:block;max-width:none}
-.ucd .box,.ucd .altr,.ucd .tg{cursor:pointer;outline:none}.ucd .box:hover rect,.ucd .box:focus-visible rect,.ucd .box.on rect,.ucd .box.cur rect{stroke-width:2.2}
+.ucd .box,.ucd .altr,.ucd .tg{cursor:pointer;outline:none}.ucd .box:focus-visible rect,.ucd .box.on rect,.ucd .box.cur rect{stroke-width:2.2}
+.ucd .box:hover>rect:first-child{stroke-opacity:1;filter:drop-shadow(0 1px 3px #24334a55)}
 .ucd .box.cur>rect:first-child{stroke-opacity:1;filter:drop-shadow(0 0 3px #147fe680)}
 .ucd .altr:hover .altbg,.ucd .tg:hover .altbg{fill:#eaf4ff}.ucd .altr:focus-visible .altbg,.ucd .tg:focus-visible .altbg{stroke:#147fe6;stroke-width:2}
 .ucd .band{transition:fill .3s}.ucd .cur>.band{fill:#e2effc}.ucd .flash>.band{fill:#ffefb8}
@@ -984,6 +985,9 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .ucv .pop{position:absolute;z-index:4;width:340px;max-width:calc(100% - 16px);background:#fff;border:1px solid #cbd8e8;border-radius:9px;box-shadow:0 8px 28px #24334a2e;padding:12px 14px;font-size:12.5px}
 .ucv .pop h3{font-size:13.5px;font-weight:600;padding-right:24px;line-height:1.5;margin:0 0 4px}.ucv .pop .cond{color:#7d5410}
 .ucv .pop .x{position:absolute;right:6px;top:6px;border:0;background:none;width:30px;height:30px;text-align:center;color:var(--muted);font-size:17px}.ucv .pop .go{display:flex;gap:14px;padding-top:8px}
+/* 懸停時的全文：浮在圖上面，不佔位置，也不擋點擊 */
+.ucv .tip{position:absolute;z-index:4;box-sizing:border-box;width:max-content;max-width:min(340px,calc(100% - 16px));pointer-events:none;background:#24334a;color:#fff;border-radius:7px;box-shadow:0 4px 16px #24334a40;padding:7px 11px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.ucv .tip[hidden]{display:none}.ucv .tip .cond{color:#ffd98a;font-size:12.5px}.ucv .tip .sub{color:#c9d3ff;font-size:12.5px}.ucv .tip .mark{color:#ffd98a;font-size:12px}
 /* 一次請求：標題行吸頂，讀到中段也看得到是第幾次、誰發給誰；時序圖用 .sq-now 顯示同樣的一行 */
 .ucv .rq{border:1px solid var(--line);border-radius:9px;scroll-margin-top:calc(var(--ucv-top) + var(--bar,42px))}
 .ucv .rq>header,.ucv .sq-now{display:flex;gap:0 12px;align-items:center;background:#f3f6fb;padding:4px 12px;min-height:29px;font-size:13px;line-height:21px;transition:background .3s}

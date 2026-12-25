@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { startServer, makeStore, ADMIN } from './helpers.js';
 import { parseUsecase, pathJson, normalizePathInput, bodyWithPath, lintUsecase, traceCard, traceMarkdown, usecaseView, parseBranchHeading } from '../src/services/usecase.js';
 import { waysOf, eventsOf, callersOf, mermaidOf, SCENARIO_LIMITS } from '../web/assets/usecase-model.js';
-import { sequenceDiagram, sequenceFile, mermaidWords } from '../web/assets/usecase-diagram.js';
+import { clipText, sequenceDiagram, sequenceFile, mermaidWords, textWidth } from '../web/assets/usecase-diagram.js';
 import { webT } from '../src/i18n/web.js';
 import { skeleton, USECASE_TEMPLATE } from '../src/store/doc-templates.js';
 
@@ -268,6 +268,29 @@ test('畫出來的圖：內容都轉義、寬度不溢出、三種語言都有�
     const d = sequenceDiagram(v, way, { t, width });
     for (const m of d.body.matchAll(/<rect[^>]*\bx="([\d.]+)"[^>]*\bwidth="([\d.]+)"/g)) assert.ok(Number(m[1]) + Number(m[2]) <= d.W + 0.5, `${width}：方框在畫布內`);
   }
+});
+
+test('方框裡省略文字：條件太長先省略條件，留住動作；存成檔案的圖字寫全', async () => {
+  const clip = (v, n) => clipText(v, n * 12.6);
+  assert.deepEqual(clip('讀取申請單', 8), { s: '讀取申請單', cut: false });
+  assert.deepEqual(clip('任務等的就是現在這一方：把申請單置為「逾期關閉」', 17), { s: '任務等的…把申請單置為「逾期關閉」', cut: true });
+  assert.deepEqual(clip('如果內容沒有變化，保持原來的狀態', 13), { s: '如果內容…保持原來的狀態', cut: true });
+  assert.equal(clip('通知雙方：短信和郵件都發，內容帶申請編號', 14).s, '通知雙方：短信和郵件都發…', '冒號前面很短就照原文從後面省略');
+  assert.equal(clip('保存補充的資訊，把等待對象改為甲方', 11).s, '保存補充的資訊…', '最後一個分句只剩半截時停在分句邊上');
+  assert.equal(clip('記錄甲方的確認，把申請單置為「已生效」', 16).s, '記錄甲方的確認，把申…「已生效」', '以狀態結尾的留住狀態');
+  assert.equal(clip('把申請單置為「逾期關閉」並通知', 8).s, '把申請單置為…', '不留下沒有內容的左括號');
+  assert.equal(clip('Save the supplied information and wait for the other party', 14).s, 'Save the supplied…', '不留半個單詞');
+  assert.equal(clip('If nothing changed, keep the current state', 14).s, 'If…keep the current…');
+  for (const v of ['任務等的就是現在這一方：把申請單置為「逾期關閉」', '逐項比對更正前後的內容，記下改了哪些欄位', 'If nothing changed, keep the current state of the request']) for (let n = 6; n < 30; n++) assert.ok(textWidth(clip(v, n).s) <= n * 12.6, `${n}：${clip(v, n).s}`);
+
+  const long = '受理預約，核對時段、人數和聯絡方式，記下是誰在什麼時候提交的，並保留原始內容供之後查閱';
+  const v = view(await booking(), BODY.replace('受理預約，建立預約單', long));
+  const way = waysOf(v, {})[0];
+  const body = sequenceDiagram(v, way, { t, width: 900 }).body;
+  assert.match(body, /data-cut="1"[^>]*aria-label="1 受理預約，核對時段、人數和聯絡方式，記下是誰在什麼時候提交的，並保留原始內容供之後查閱/);
+  const file = sequenceFile(v, way, { t, width: 900 });
+  assert.ok(!/…|data-cut/.test(file), '沒有懸停可用的圖不省略');
+  assert.ok(file.replace(/<[^>]+>/g, '').includes(long));
 });
 
 test('智能體用自己的金鑰：試寫 → 一次建立 → 只改場景 → 讀用例卡和同一張圖 → 提交', async t0 => {

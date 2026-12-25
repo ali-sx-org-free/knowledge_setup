@@ -3,7 +3,7 @@
 import { $, $$, esc, toast } from './core.js';
 import { t, tv } from './i18n.js';
 import { waysOf, eventsOf, lanesOf, callersOf, enters, stepKey, colorer, isSync } from './usecase-model.js';
-import { sequenceDiagram, sequenceFile, linesUsed, wayLabel, viaText, fromName, childNote, DIAGRAM_CSS } from './usecase-diagram.js';
+import { sequenceDiagram, sequenceFile, linesUsed, wayLabel, viaText, fromName, childNote, boxText, DIAGRAM_CSS } from './usecase-diagram.js';
 import { stepRows, docChip, stateBadge, versionPill, confirmedNote, itemChip } from './usecases.js';
 
 const VIEW_KEY = 'usecase.view';
@@ -216,7 +216,7 @@ export function mountUsecaseView(root, o) {
     const used = linesUsed(view, w, { isOpen, altOpen });
     const l = (cls, tip) => `<svg class="ucd" width="34" height="12" aria-hidden="true"><line class="${cls}" x1="1" y1="6" x2="${cls === 'call' ? 25 : 32}" y2="6"/>${tip}</svg>`;
     const item = (k, svg, text) => (used.has(k) ? `<span>${svg}${esc(text)}</span>` : '');
-    return `<div class="lg">${item('call', l('call', '<path class="hc" d="M33,6 l-9,-4.5 v9 z"/>'), t('調用'))}${item('ret', l('ret', '<path class="hr" d="M25,1 L33,6 L25,11"/>'), t('返回'))}${item('asy', l('asy', '<path class="ha" d="M25,1 L33,6 L25,11"/>'), t('定時任務或消息，沒有返回'))}${item('unk', l('unk', '<path class="hu" d="M25,1 L33,6 L25,11"/>'), t('沒寫經什麼'))}<span>${esc(t('豎條表示系統正在處理這次請求'))}</span><span>${esc(t('點方框看代碼和讀寫'))}</span></div>`;
+    return `<div class="lg">${item('call', l('call', '<path class="hc" d="M33,6 l-9,-4.5 v9 z"/>'), t('調用'))}${item('ret', l('ret', '<path class="hr" d="M25,1 L33,6 L25,11"/>'), t('返回'))}${item('asy', l('asy', '<path class="ha" d="M25,1 L33,6 L25,11"/>'), t('定時任務或消息，沒有返回'))}${item('unk', l('unk', '<path class="hu" d="M25,1 L33,6 L25,11"/>'), t('沒寫經什麼'))}<span>${esc(t('豎條表示系統正在處理這次請求'))}</span><span>${esc(t('懸停看省略的字，點方框看代碼和讀寫'))}</span></div>`;
   }
 
   // ---------------------------------------------------------------- 畫
@@ -273,7 +273,8 @@ export function mountUsecaseView(root, o) {
     const d = sequenceDiagram(view, w, { t, width: Math.max(320, el.clientWidth - 2), ids: s.ids, color, isOpen, altOpen, selected: s.pop?.uid || null, pre });
     segY = d.segs;
     const left = $('.sq-b', el)?.scrollLeft || 0;
-    el.innerHTML = `<style>${DIAGRAM_CSS}</style><div class="sq-h"><div class="sq-l"><svg class="ucd" width="${d.W}" height="${d.headH}" viewBox="0 0 ${d.W} ${d.headH}" role="presentation">${d.head}</svg></div><div class="sq-now" hidden></div></div><div class="sq-b" tabindex="-1"><svg class="ucd" width="${d.W}" height="${d.H}" viewBox="0 0 ${d.W} ${d.H}" role="group" aria-label="${esc(t('時序圖'))}">${d.body}</svg></div>${s.pop ? popHtml(d.headH) : ''}`;
+    el.innerHTML = `<style>${DIAGRAM_CSS}</style><div class="sq-h"><div class="sq-l"><svg class="ucd" width="${d.W}" height="${d.headH}" viewBox="0 0 ${d.W} ${d.headH}" role="presentation">${d.head}</svg></div><div class="sq-now" hidden></div></div><div class="sq-b" tabindex="-1"><svg class="ucd" width="${d.W}" height="${d.H}" viewBox="0 0 ${d.W} ${d.H}" role="group" aria-label="${esc(t('時序圖'))}">${d.body}</svg></div>${s.pop ? popHtml(d.headH) : ''}<div class="tip" role="tooltip" hidden></div>`;
+    tipOf = null;
     $('.lgw', root).innerHTML = legendHtml(w);
     const b = $('.sq-b', el);
     const h = $('.sq-l svg', el);
@@ -316,6 +317,54 @@ export function mountUsecaseView(root, o) {
     const y = parseFloat(p.style.top);
     if (p.dataset.below === '1') { if (r.top - s.pop.h - r.height - 16 >= headBottom()) p.style.top = `${y - s.pop.h - r.height - 16}px`; } else p.style.top = `${y - Math.max(0, Math.min(over, r.top - headBottom() - 4))}px`;
   }
+
+  // ---- 懸停（或鍵盤移到方框上）看全文：只有省略過字的方框才顯示。浮在圖上面、不接滑鼠，方框和頁面都不動，點擊照舊
+  let tipOf = null;
+  let tipTimer = 0;
+  function hideTip() {
+    clearTimeout(tipTimer);
+    tipOf = null;
+    const el = $('.tip', root);
+    if (el) el.hidden = true;
+  }
+  function wantTip(b) {
+    if (b === tipOf) return;
+    hideTip();
+    // 詳情已經打開的那一步不重複顯示
+    if (!b || b.dataset.uid === s.pop?.uid) return;
+    tipOf = b;
+    // 滑鼠只是經過時不閃
+    tipTimer = setTimeout(() => { if (tipOf === b && b.isConnected) showTip(b); }, 120);
+  }
+  function showTip(b) {
+    const el = $('.tip', root);
+    const e = stepOf(b.dataset.uid);
+    if (!el || !e) return;
+    const v = boxText(e, t);
+    el.innerHTML = `${v.cond ? `<p class="cond">${esc(v.cond)}</p>` : ''}<p><b>${esc(e.key)}</b> ${esc(v.text)}</p>${v.child ? `<p class="sub">${esc(v.child)}</p>` : ''}${v.mark ? `<p class="mark">${esc(v.mark)}</p>` : ''}`;
+    el.style.cssText = 'left:0;top:0';
+    el.hidden = false;
+    const sq = el.parentElement.getBoundingClientRect();
+    const r = $('rect', b).getBoundingClientRect();
+    // 和詳情一樣先放旁邊的空處，不蓋住同一個系統的前後步驟；兩邊都窄時放下面，下面不夠放上面
+    const GAP = 8;
+    const right = sq.right - r.right - GAP * 2;
+    const before = r.left - sq.left - GAP * 2;
+    const w = el.offsetWidth;
+    const side = right >= w ? 'right' : before >= w ? 'left' : Math.max(right, before) < 220 ? '' : right >= before ? 'right' : 'left';
+    const room = side === 'right' ? right : side === 'left' ? before : w;
+    if (room < w) el.style.maxWidth = `${room}px`;
+    const x = side === 'right' ? r.right + GAP : side === 'left' ? r.left - GAP - el.offsetWidth : Math.max(sq.left + GAP, Math.min(r.left, sq.right - GAP - w));
+    const h = el.offsetHeight;
+    const lowest = viewBottom() - GAP - h;
+    const y = side ? Math.max(headBottom() + 4, Math.min(r.top, lowest)) : r.bottom + 6 <= lowest ? r.bottom + 6 : r.top - 6 - h;
+    // 絕對定位從邊框內側算起
+    el.style.left = `${Math.round(x - sq.left - el.parentElement.clientLeft)}px`;
+    el.style.top = `${Math.round(y - sq.top - el.parentElement.clientTop)}px`;
+  }
+  const cutBox = x => x.closest?.('.sq .box[data-cut]') || null;
+  const over = e => { if (e.pointerType !== 'touch') wantTip(cutBox(e.target)); };
+  const focusin = e => wantTip(e.target.matches?.(':focus-visible') ? cutBox(e.target) : null);
 
   // ---------------------------------------------------------------- 位置：讀到哪裡、重畫後對齊
   // 捲動的可能是整頁，也可能是編輯器的預覽欄
@@ -445,7 +494,8 @@ export function mountUsecaseView(root, o) {
   // 選另一次請求：整段已經看得到就不動，看不到才捲到固定條下面；再點正在讀的那一次也不動
   let moving = 0;
   const settle = () => { if (!moving) return; clearTimeout(moving); moving = 0; if (focus) focus.y = scrollY(); paint(); remember(); };
-  function jump(i) {
+  // align：時序圖固定標題行上的「上一次、下一次」。整段看得到也對齊到最上面，標題行才會換成那一次，可以接著按
+  function jump(i, align = false) {
     const b = segBox(i);
     if (!b) return;
     const lo = headBottom();
@@ -453,7 +503,8 @@ export function mountUsecaseView(root, o) {
     const same = reading().seg === i && b.top < hi - 60 && b.bottom > lo + 60;
     const whole = b.top >= lo - 1 && b.bottom <= hi + 1;
     if (s.pop) { s.pop = null; draw(); }
-    let d = same || whole ? 0 : b.top - lo;
+    let d = !align && (same || whole) ? 0 : b.top - lo;
+    if (align && d > remaining()) setPad(pad + Math.ceil(d - Math.max(0, remaining())));
     // 請求列表比剩下的正文高時會被推上去；目標整段還看得到的話就少捲一點，讓列表也完整
     const rail = $('.has-rail > .rail', root);
     if (d > 0 && rail && !root.classList.contains('slim')) { const most = rail.parentElement.getBoundingClientRect().bottom - viewTop() - bar().offsetHeight - rail.offsetHeight; if (most < d && b.bottom - most <= hi && most >= 0) d = most; }
@@ -533,7 +584,7 @@ export function mountUsecaseView(root, o) {
     if ((b = hit('[data-jump]'))) {
       const i = Number(b.dataset.jump);
       const inHead = b.closest('.nav');
-      jump(i);
+      jump(i, !!inHead && s.mode === 'sequence');
       // 標題行上的「上一次、下一次」：焦點跟到新的標題行，可以接著按
       if (inHead) { const d = i > segOfHead(inHead) ? 1 : -1; requestAnimationFrame(() => { const h = s.mode === 'steps' ? $(`[data-seg="${i}"] .nav`, root) : null; const x = h && ($(`[data-jump="${i + d}"]:not(:disabled)`, h) || $('button:not(:disabled)', h)); x?.focus({ preventScroll: true }); }); }
       return null;
@@ -579,6 +630,7 @@ export function mountUsecaseView(root, o) {
   };
   const key = e => {
     if (e.key === 'Escape' && s.pop) { e.stopPropagation(); const u = s.pop.uid; s.pop = null; draw(); paint(); refocus(`[data-pop="${q(u)}"]`); return; }
+    if (e.key === 'Escape' && !$('.tip', root)?.hidden) hideTip();
     if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('svg [role=button]')) { e.preventDefault(); click({ target: e.target }); }
   };
   let raf = 0;
@@ -601,6 +653,10 @@ export function mountUsecaseView(root, o) {
   root.addEventListener('click', click);
   root.addEventListener('change', change);
   root.addEventListener('keydown', key);
+  root.addEventListener('pointerover', over);
+  root.addEventListener('pointerleave', hideTip);
+  root.addEventListener('focusin', focusin);
+  root.addEventListener('focusout', hideTip);
   root.style.setProperty('--ucv-top', box ? '0px' : 'var(--header)');
   render();
   if (resume?.at) { if (resume.at.stuck) place(resume.at, { exact: true }); else { shift(resume.at.y - scrollY()); if (resume.at.picked) { mark(resume.at.seg, find(resume.at)); paint(); } } }
@@ -617,7 +673,7 @@ export function mountUsecaseView(root, o) {
     if (a?.stuck) place(a, { exact: true }); else paint();
   }) : null;
   ro?.observe(root);
-  return { state: s, way, destroy: () => { ro?.disconnect(); off(); clearTimeout(timer); clearTimeout(moving); root.removeEventListener('click', click); root.removeEventListener('change', change); root.removeEventListener('keydown', key); } };
+  return { state: s, way, destroy: () => { ro?.disconnect(); off(); clearTimeout(timer); clearTimeout(moving); clearTimeout(tipTimer); root.removeEventListener('click', click); root.removeEventListener('change', change); root.removeEventListener('keydown', key); root.removeEventListener('pointerover', over); root.removeEventListener('pointerleave', hideTip); root.removeEventListener('focusin', focusin); root.removeEventListener('focusout', hideTip); } };
 }
 
 // ------------------------------------------------------------------ 文檔頁的正文

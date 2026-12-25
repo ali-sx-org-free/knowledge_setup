@@ -2,10 +2,10 @@
 // 兩種視圖和返回時是不是接著同一步、窄窗口能不能用。資料是虛構的，見 test/usecase-reading-fixture.js。
 import assert from 'node:assert/strict';
 import { uiSuite } from './ui.js';
-import { readingFixture, SCENARIOS } from './usecase-reading-fixture.js';
+import { longTextFixture, readingFixture, SCENARIOS } from './usecase-reading-fixture.js';
 
 let f = null;
-const { ui, open } = await uiSuite({ setup: async s => { f = await readingFixture(s); } });
+const { ui, open } = await uiSuite({ setup: async s => { f = await readingFixture(s); Object.assign(f, await longTextFixture(s, f.systems)); } });
 
 const LAPTOP = { width: 1440, height: 800 };
 /** 打開用例；size 是窗口大小，view 是步驟或時序圖。 */
@@ -76,7 +76,8 @@ for (const view of ['steps', 'sequence']) {
     // 兩次處理為什麼不同：走進哪條分支寫在步驟上
     const text = await p.page.locator('.ucv-main').innerText();
     assert.match(text, /任務等的已經不是現在這一方/);
-    assert.match(text, /任務等的就是現在這一方/);
+    // 時序圖的方框只有一行：條件太長時省略條件，動作留著
+    assert.match(text, view === 'steps' ? /任務等的就是現在這一方：把申請單置為「逾期關閉」/ : /任務等.*…把申請單置為「逾期關閉」/);
   });
 }
 
@@ -243,4 +244,104 @@ ui('資訊欄：筆記本寬度預設收起，把寬度讓給正文；打開以�
   assert.match(await side.innerText(), /可信度/);
   await p.goto(`doc/${f.short}`);
   assert.ok(await side.isVisible(), '換一篇還是打開的');
+});
+
+/** 時序圖裡的方框：畫在哪條線上、位置和大小、寫了什麼；type 相同的方框內容種類一樣（有沒有條件、是不是子用例）。 */
+const boxesOf = p => p.page.evaluate(() => {
+  const lanes = [...document.querySelectorAll('.sq-b .life')].map(l => Number(l.getAttribute('x1')));
+  return [...document.querySelectorAll('.sq .box')].map(g => {
+    const b = g.querySelector('rect').getBBox();
+    const texts = [...g.querySelectorAll('text:not(.no)')];
+    const mid = b.x + b.width / 2;
+    return {
+      key: g.dataset.key, x: b.x, w: b.width, h: b.height, lane: lanes.findIndex(x => Math.abs(x - mid) < 1), cut: g.hasAttribute('data-cut'),
+      type: `${g.querySelector('.lk') ? '子用例' : '步驟'}${g.querySelector('.cd') ? '帶條件' : ''}`, text: texts.map(x => x.textContent).join('|'), label: g.getAttribute('aria-label'),
+      inside: texts.every(x => { const q = x.getBBox(); return q.x >= b.x && q.x + q.width <= b.x + b.width; }), near: lanes.filter(x => Math.abs(x - mid) >= 1 && x > b.x && x < b.x + b.width).length
+    };
+  });
+});
+
+ui('時序圖的方框：同一條泳道同寬對齊，同一類同高，放不下的用 … 省略並留住動作', async t => {
+  for (const width of [1440, 1100, 480]) {
+    const p = await read(t, { id: 'long', view: 'sequence', size: { width, height: 800 } });
+    await p.page.evaluate(() => document.querySelector('[data-uc-expand="all"]').click());
+    const list = await boxesOf(p);
+    assert.deepEqual(list.map(b => b.key), ['1', '2', '3a.1', '1', '2', '3', '4.1', '4.2', '5']);
+    assert.equal(new Set(list.map(b => b.w)).size, 1, `${width}：長短不一的步驟都一樣寬`);
+    for (const lane of new Set(list.map(b => b.lane))) assert.equal(new Set(list.filter(b => b.lane === lane).map(b => b.x)).size, 1, `${width}：同一條泳道上下對齊`);
+    assert.deepEqual([...new Set(list.map(b => b.lane))], [1, 2, 3], '方框以自己系統的線為中心');
+    assert.ok(list.every(b => b.inside && !b.near), `${width}：字不出框，框不碰鄰居的線`);
+    for (const type of ['步驟', '步驟帶條件']) assert.equal(new Set(list.filter(b => b.type === type).map(b => b.h)).size, 1, `${width}：${type}同高`);
+    // 省略過的才標記；讀屏讀到的是全文
+    assert.ok(list.every(b => b.cut === b.text.includes('…')), JSON.stringify(list.map(b => [b.text, b.cut])));
+    assert.ok(!list.some(b => b.label.includes('…')));
+    const third = list.find(b => b.key === '3');
+    assert.match(third.text, /^如果改….*把申請單退回/);
+    assert.match(third.label, /如果改動涉及金額、日期或參與方這三類關鍵欄位，把申請單退回「等待乙方確認」並作廢之前的確認/);
+    assert.match(list.find(b => b.key === '3a.1').label, /情況：只改了備註或聯絡方式，不影響乙方已經確認過的內容/);
+  }
+});
+
+ui('懸停看全文：步驟、條件、子用例名稱都寫全；圖、方框和頁面都不動，點擊照舊看詳情、展開子用例', async t => {
+  const p = await read(t, { id: 'long', view: 'sequence', size: { width: 1100, height: 700 } });
+  const page = p.page;
+  const tip = page.locator('.sq .tip');
+  const box = i => page.locator('.sq .box').nth(i).locator('rect').first();
+  // 捲動位置、整頁高度、每個方框的位置和大小、圖的內容：懸停前後要一模一樣
+  const shape = () => page.evaluate(() => ({
+    y: scrollY, x: document.querySelector('.sq-b').scrollLeft, page: [document.documentElement.scrollHeight, document.documentElement.scrollWidth], sq: document.querySelector('.sq').getBoundingClientRect().toJSON(),
+    boxes: [...document.querySelectorAll('.sq .box, .sq .box rect, .sq .box text')].map(e => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].join(); }), svg: document.querySelector('.sq-b').innerHTML
+  }));
+  const FULL = [
+    [1, ['2 逐項比對更正前後的內容，記下改了哪些欄位、由誰在什麼時候改的，並保留更正前的版本供雙方查閱']],
+    [2, ['情況：只改了備註或聯絡方式，不影響乙方已經確認過的內容', '3a.1 只更新備註和聯絡方式，申請單維持原來的狀態，也不再通知乙方重新確認']],
+    [6, ['4 重新登記等待期限，並提醒目前需要處理的那一方儘快確認', '子用例 · 重新計算等待期限，並把提醒發給目前需要處理的那一方（2 步）']]
+  ];
+  for (const [i, lines] of FULL) {
+    await box(i).scrollIntoViewIfNeeded();
+    await page.mouse.move(5, 300);
+    await p.rest();
+    const before = await shape();
+    await box(i).hover({ position: { x: 90, y: 10 } });
+    await tip.waitFor({ state: 'visible' });
+    assert.deepEqual((await tip.innerText()).split(/\n+/), lines);
+    assert.deepEqual(await shape(), before, `第 ${i} 個方框：懸停時什麼都不動`);
+    const at = await page.evaluate(n => { const r = e => e.getBoundingClientRect(); const a = r(document.querySelector('.sq .tip')); const b = r(document.querySelectorAll('.sq .box')[n].querySelector('rect')); return { over: a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top, seen: a.top >= 0 && a.bottom <= innerHeight && a.left >= 0 && a.right <= innerWidth }; }, i);
+    assert.deepEqual(at, { over: false, seen: true }, '全文不蓋住方框本身，整段在畫面裡');
+    await page.mouse.move(5, 300);
+    await tip.waitFor({ state: 'hidden' });
+    assert.deepEqual(await shape(), before, `第 ${i} 個方框：移出後和原來一樣`);
+  }
+
+  // 字都寫全了的方框不彈
+  for (const i of [7, 0]) {
+    await box(i).scrollIntoViewIfNeeded();
+    await box(i).hover();
+    await page.waitForTimeout(250);
+    assert.ok(await tip.isHidden());
+  }
+
+  // 點擊照舊：詳情換掉全文；關掉詳情再移上去又有
+  await box(1).hover();
+  await tip.waitFor({ state: 'visible' });
+  await box(1).click();
+  await page.waitForSelector('.pop');
+  await page.waitForTimeout(250);
+  assert.ok(await tip.isHidden(), '詳情打開時不重複顯示');
+  assert.match(await page.locator('.pop h3').innerText(), /2 申請服務：逐項比對更正前後的內容.*供雙方查閱/);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.pop').count(), 0);
+
+  // 鍵盤移到方框上也看得到全文，Esc 收起；子用例照舊展開、收起
+  await page.mouse.move(5, 300);
+  await page.locator('.sq .box').nth(0).focus();
+  await page.keyboard.press('Tab');
+  await tip.waitFor({ state: 'visible' });
+  assert.match(await tip.innerText(), /^2 逐項比對/);
+  await page.keyboard.press('Escape');
+  assert.ok(await tip.isHidden());
+  await page.locator('.sq .tg').click();
+  assert.deepEqual((await boxesOf(p)).slice(-3).map(b => b.key), ['4.1', '4.2', '5']);
+  await page.locator('.sq .tg').click();
+  assert.equal((await boxesOf(p)).at(-2).key, '4');
 });
