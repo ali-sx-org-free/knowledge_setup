@@ -1,6 +1,8 @@
 // 用例的時序圖：把一種走法畫成 SVG 字串（docs/design/usecase-readability.md）。
 // 純函數，不依賴 DOM：文檔頁、編輯器預覽、導出和服務端 GET /usecases/{id}/sequence 共用，所以人和智能體看到的是同一張圖。
-// 文字由調用方給的 t() 翻譯。圖裡的字不截斷：放不下就折行，方框跟著變高。
+// 文字由調用方給的 t() 翻譯。
+// 步驟的方框：同一條泳道裡同寬、左右對齊，同一類同高。頁面上每種內容只佔一行，放不下的用 … 省略，懸停看全文（usecase-view.js）；
+// 存成圖片、打印和接口給的圖沒有懸停，字寫全，方框跟著變高。
 import { lanesOf, eventsOf, colorer, isSync, SYNC_TYPES } from './usecase-model.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -37,6 +39,45 @@ function wrapEven(text, max) {
   return lines;
 }
 
+/** 從頭留到 max 寬為止：不留半個英文單詞（一個詞比六成還長時除外），也不留懸空的標點和左括號。 */
+function headOf(text, max) {
+  const a = [...text];
+  let n = a.length;
+  while (n && textWidth(a.slice(0, n).join('')) > max) n--;
+  let v = a.slice(0, n).join('');
+  if (/\w/.test(a[n - 1] || '') && /\w/.test(a[n] || '')) {
+    const word = v.replace(/\w+$/, '');
+    if (word && (/^\s*\w+\s*$/.test(word) || textWidth(word) >= max * 0.6)) v = word;
+  }
+  return v.replace(/[\s，、；：。（「『,;:(]+$/, '');
+}
+/**
+ * 後面放不下的用 …。以「狀態」結尾的步驟留住這個狀態：「記錄確認，把申請單置為「已生效」」→「記錄確認，把申…「已生效」」；
+ * 其他的，最後一個分句只剩半截、前面的又夠長時，停在分句的邊上。
+ */
+function cutEnd(text, max) {
+  if (textWidth(text) <= max) return text;
+  const last = /(?:「[^「」]{1,10}」|["“][^"“”]{1,20}["”])$/.exec(text)?.[0] || '';
+  if (last && textWidth(last) <= max * 0.45) return `${headOf(text.slice(0, -last.length), max - textWidth(`…${last}`))}…${last}`;
+  const part = headOf(text, max - textWidth('…'));
+  const edge = Math.max(...['，', '；', '。', ', ', '; '].map(k => part.lastIndexOf(k)));
+  return `${edge > 0 && textWidth(part.slice(0, edge)) >= max * 0.6 ? part.slice(0, edge) : part}…`;
+}
+/**
+ * 一行放得下多少寫多少，返回 { s, cut }。寫成「條件：動作」或「如果……，動作」的步驟，條件太長時先省略條件，留住動作：
+ * 「任務等的就是現在這一方：把申請單置為「逾期關閉」」→「任務等的…把申請單置為「逾期關閉」」。
+ */
+export function clipText(text, max) {
+  const v = String(text || '').replace(/\s+/g, ' ').trim();
+  if (textWidth(v) <= max) return { s: v, cut: false };
+  const m = max >= 100 && /^((?:如果|若|當|当|if |when )[^，,：]*[，,]|[^：]*：|[^:]*: )\s*(\S.*)$/i.exec(v);
+  if (m && textWidth(m[1]) > max * 0.45) {
+    const lead = `${headOf(m[1], Math.max(38, max - textWidth(m[2]) - textWidth('…')))}…`;
+    return { s: lead + cutEnd(m[2], max - textWidth(lead)), cut: true };
+  }
+  return { s: cutEnd(v, max), cut: true };
+}
+
 // ------------------------------------------------------------------ 走法的名稱
 /** 走法按鈕上的字：{ name, sub }。 */
 export function wayLabel(way, t) {
@@ -59,6 +100,22 @@ const BROKEN = ['missing', 'not_usecase', 'obsolete'];
 /** 子用例的狀態，一兩個字；正常時是空字串。 */
 export const childNote = (b, t) => (b?.state === 'changed' ? t('已變更') : b?.state === 'unpublished' ? t('草稿') : BROKEN.includes(b?.state) ? t('已失效') : '');
 
+/** 子用例的一行：狀態不正常時寫在名稱前面，名稱被省略時也看得到。 */
+const childText = (u, t) => [t('子用例'), childNote(u, t), u?.title || u?.id].filter(Boolean).join(' · ') + (u?.steps ? `（${t('{n} 步', { n: u.steps })}）` : '');
+/** 方框裡依次寫什麼（全文）：走進這條分支的條件、步驟、子用例、推測或未追蹤。畫圖、讀屏和懸停時的全文共用。 */
+export const boxText = (e, t) => ({
+  cond: e.cond ? t('情況：{v}', { v: e.cond }) : '',
+  text: e.s.text || '—',
+  child: e.s.kind === 'include' ? childText(e.s.usecase, t) : '',
+  mark: e.s.mark ? (e.s.mark === 'guess' ? t('推測，沒有代碼依據') : t('未追蹤')) : ''
+});
+
+/** 這篇用例（連同它的子用例）最長的一步、最長的分支名稱有多寬：方框的寬度以它為上限。 */
+const widestStep = (view, t) => Math.max(0, ...[view, ...Object.values(view.children || {})].flatMap(v => v.paths || []).flatMap(p => [
+  p.key === 'main' ? 0 : textWidth(t('情況：{v}', { v: p.name || '' })) * 0.92,
+  ...p.steps.filter(s => s.kind !== 'include').map(s => textWidth(s.text) + (s.mark ? 40 : 0))
+]));
+
 // ------------------------------------------------------------------ 畫圖
 const PAD = 14;
 /** 畫圖用的樣式：跟著 SVG 走，單獨存成檔案時顏色和字體不變。互動時的樣式（懸停、焦點）在 app.css。 */
@@ -70,7 +127,7 @@ export const DIAGRAM_CSS = `.ucd{font-family:system-ui,-apple-system,"PingFang T
 .ucd .al{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;fill:#3d5a80}.ucd .rl{font-size:12px;fill:#51637a}
 .ucd .halo{paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
 .ucd .box rect{stroke-width:1.2}.ucd .box .no{font-size:11px;font-weight:700;fill:#fff}.ucd .mk{font-size:11px;fill:#966516}
-.ucd .gapt{font-size:12px;fill:#64758b;paint-order:stroke;stroke:#fff;stroke-width:16px}.ucd .gapl{stroke:#b9c5d4;stroke-dasharray:5 5}
+.ucd .gapt{font-size:12px;fill:#64758b;paint-order:stroke;stroke:#fff;stroke-width:9px}.ucd .gapl{stroke:#b9c5d4;stroke-dasharray:5 5}
 .ucd .alt{fill:#fcfcfe;stroke:#aab7c8;stroke-dasharray:6 4}.ucd .altbg{fill:transparent}.ucd .altt{font-weight:600}.ucd .alts{fill:#64758b}.ucd .altx{fill:#0b69c4;font-size:12px}
 .ucd .fr{fill:#eef0ff;fill-opacity:.35;stroke:#8f93e0;stroke-width:1.2}.ucd .frh{fill:#eef0ff}.ucd .frt{fill:#4b4fb8;font-size:12px;font-weight:600}
 .ucd .cd{font-size:11.5px;fill:#7d5410}
@@ -85,17 +142,26 @@ export const DIAGRAM_CSS = `.ucd{font-family:system-ui,-apple-system,"PingFang T
 export function sequenceDiagram(view, way, { t, width = 960, ids = false, color = colorer(), isOpen, altOpen, selected = null, pre = 'uc', live = true } = {}) {
   const { lanes } = lanesOf(way, view);
   const named = lanes.map(l => ({ ...l, name: l.name || t('調用方') }));
-  // 發起方只有箭頭，泳道窄一點；系統的泳道放步驟，分掉剩下的寬度。常用的筆記本寬度下，三個發起方加三個系統不用橫向捲動
+  // 發起方只有箭頭，泳道窄一點，剩下的寬度分給系統。全圖的方框都是 BW 寬、以自己系統的線為中心：
+  // 不同系統的方框不會在同一行，所以可以伸進和鄰居之間的空處（REACH），不碰到鄰居的線；最後一個系統右邊留出半個方框。
+  // 最寬到這篇用例裡最長的一步寫得下為止（210 到 420），換走法、展開子用例時不變
   const na = named.filter(l => l.actor).length;
   const ns = Math.max(1, named.length - na);
-  const AW = Math.max(76, Math.min(190, (width - PAD * 2) * 0.5 / (na * 0.5 + ns)));
-  const LW = Math.max(144, Math.min(360, (width - PAD * 2 - AW * na) / ns));
+  const REACH = 0.82;
+  const HALF = Math.max(210, Math.min(420, widestStep(view, t) + 60)) / 2;
+  const AW = Math.max(82, Math.min(190, (width - PAD * 2) * 0.5 / (na * 0.5 + ns)));
+  const left = na ? AW * (na - 0.5) : 0;
+  const gaps = na ? ns : ns - 1;
+  const ends = na ? 1 : 2;
+  const free = width - PAD * 2 - left;
+  const even = free / (gaps + REACH * ends);
+  const LW = Math.max(128, Math.min(360, even * REACH > HALF && gaps ? (free - HALF * ends) / gaps : even));
+  const BW = Math.floor(Math.min(HALF, LW * REACH) * 2);
   // 泳道少的時候不把箭頭拉得很長：保持間距，整組放在中間
-  const inner = PAD * 2 + AW * na + LW * ns;
+  const inner = PAD * 2 + left + gaps * LW + ends * BW / 2;
   const W = Math.round(Math.max(inner, width));
   const X0 = PAD + (W - inner) / 2;
-  const BW = Math.min(LW - 22, 270);
-  const at = new Map(named.map((l, i) => [l.id, X0 + (i < na ? AW * (i + 0.5) : AW * na + LW * (i - na + 0.5))]));
+  const at = new Map(named.map((l, i) => [l.id, Math.round(i < na ? X0 + AW * (i + 0.5) : X0 + left + (na ? LW : BW / 2) + LW * (i - na))]));
   const X = id => at.get(id) ?? W / 2;
   const under = [];
   const P = [];
@@ -147,61 +213,46 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
     under.push(`<rect x="${x}" y="${y1}" width="10" height="${Math.max(8, y2 - y1)}" fill="${b}" stroke="${c}" stroke-opacity=".55"/>`);
   };
   const hit = (cls, attrs, label, inner) => (live ? `<g class="${cls}" ${attrs} tabindex="0" role="button" aria-label="${esc(label)}">${inner}</g>` : `<g class="${cls}">${inner}</g>`);
-  const markText = s => (s.mark === 'guess' ? t('推測，沒有代碼依據') : t('未追蹤'));
-  const numW = e => 14 + e.key.length * 7;
-  const condText = e => (e.cond ? t('情況：{v}', { v: e.cond }) : '');
-  // 一個方框：x、寬度、顏色由調用方定；cond 是走進這條分支的條件，寫在最上面；sub 是下面的小字
-  const card = (e, uid, { x, w, c, b, dashed, sub = [], right = '' }) => {
+  const numW = e => 11 + e.key.length * 7;
+  // 小一號的字：量寬度時按比例放寬
+  const SMALL = { cd: 0.92, lk: 0.88, mk: 0.88 };
+  /**
+   * 一個方框：x、寬度、顏色由調用方定。cond 一行、步驟一行、子用例一行；right 是最後一行右邊的按鈕 { w, draw(右緣, 基線) }。
+   * live 時每種內容只佔一行，所以同一類方框同高；省略過的帶 data-cut，懸停時顯示全文。
+   */
+  const card = (e, uid, { x, w, c, b, dashed, right = null }) => {
     const nw = numW(e);
-    const max = w - nw - 30;
-    const rows = [
-      ...wrapText(condText(e), max).map(k => ['cd', k, 15]),
-      ...wrapEven(e.s.text || '—', max).map(k => ['', k, 17]),
-      ...sub.flatMap(k => wrapText(k, max)).map(k => ['lk', k, 15]),
-      ...(e.s.mark ? [['mk', markText(e.s), 15]] : [])
-    ];
+    // 字寬是估計的：頁面上畫好以後會量一次，超出的壓回框內（usecase-view.js 的 fitText），右邊可以留得少；存成檔案的圖沒有這一步，多留一點
+    const max = w - nw - (live ? 18 : 32);
+    const v = boxText(e, t);
+    // 推測、未追蹤：頁面上是步驟右邊的兩三個字，不另佔一行
+    const tag = live && v.mark ? (e.s.mark === 'guess' ? t('推測') : t('未追蹤')) : '';
+    const tagW = tag ? textWidth(tag) * SMALL.mk + 8 : 0;
+    let cut = false;
+    const one = (cls, k, rh, room) => { const r = clipText(k, room / (SMALL[cls] || 1)); cut ||= r.cut; return [[cls, r.s, rh, Math.floor(room)]]; };
+    const rows = (live
+      ? [v.cond && one('cd', v.cond, 15, max), one('', v.text, 17, max - tagW), v.child && one('lk', v.child, 15, max - (right?.w || 0))]
+      : [v.cond && wrapText(v.cond, max).map(k => ['cd', k, 15]), wrapEven(v.text, max).map(k => ['', k, 17]), v.child && wrapText(v.child, max).map(k => ['lk', k, 15]), v.mark && [['mk', v.mark, 15]]]
+    ).filter(Boolean).flat();
     const h = 11 + rows.reduce((n, k) => n + k[2], 0);
-    const tx = x + nw + 14;
+    const tx = x + nw + 13;
     let ty = y + 1;
-    const text = rows.map(([cls, k, rh]) => { ty += rh; return `<text${cls ? ` class="${cls}"` : ''} x="${tx}" y="${ty}">${esc(k)}</text>`; }).join('');
-    P.push(hit(`box${selected === uid ? ' on' : ''}`, `data-pop="${esc(uid)}" data-uid="${esc(uid)}" data-key="${esc(e.key)}" data-x="${Math.round(x)}" data-y="${Math.round(y)}" data-w="${Math.round(w)}" data-h="${Math.round(h)}"`, [e.key, condText(e), e.s.text].filter(Boolean).join(' '),
-      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${b}" stroke="${c}"${dashed ? ' stroke-dasharray="5 3"' : ''} stroke-opacity=".7"/><rect x="${x + 6}" y="${y + 5}" width="${nw}" height="18" rx="5" fill="${c}" style="stroke:none"/><text class="no" x="${x + 6 + nw / 2}" y="${y + 18}" text-anchor="middle">${esc(e.key)}</text>${text}`) + right);
-    y += h;
+    const text = rows.map(([cls, k, rh, room]) => { ty += rh; return `<text${cls ? ` class="${cls}"` : ''} x="${tx}" y="${ty}"${room ? ` data-room="${room}"` : ''}>${esc(k)}</text>${tag && !cls ? `<text class="mk" x="${x + w - 9}" y="${ty}" text-anchor="end">${esc(tag)}</text>` : ''}`; }).join('');
+    P.push(hit(`box${selected === uid ? ' on' : ''}`, `data-pop="${esc(uid)}" data-uid="${esc(uid)}" data-key="${esc(e.key)}" data-x="${Math.round(x)}" data-y="${Math.round(y)}" data-w="${Math.round(w)}" data-h="${Math.round(h)}"${cut ? ' data-cut="1"' : ''}`, [e.key, v.cond, v.text, v.child, v.mark].filter(Boolean).join(' '),
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${b}" stroke="${c}"${dashed ? ' stroke-dasharray="5 3"' : ''} stroke-opacity=".7"/><rect x="${x + 6}" y="${y + 5}" width="${nw}" height="18" rx="5" fill="${c}" style="stroke:none"/><text class="no" x="${x + 6 + nw / 2}" y="${y + 18}" text-anchor="middle">${esc(e.key)}</text>${text}`) + (right ? right.draw(x + w - 4, ty) : ''));
+    y += h + 7;
   };
-  // 字比泳道寬時，方框往兩邊的空處伸，少折幾行；不碰到鄰居的線，也不伸出子用例的框，看得出是誰在做
-  const roomy = (e, ids, x, w) => {
-    const xs = ids.map(id => named.findIndex(l => l.id === id)).filter(i => i >= 0).sort((a, b) => a - b);
-    const f = frames[frames.length - 1];
-    const want = Math.min(BW + 170, Math.ceil(Math.max(textWidth(e.s.text) * 1.03, textWidth(condText(e)))) + numW(e) + 32);
-    if (!xs.length || want <= w) return { x, w };
-    const prev = named[xs[0] - 1];
-    const next = named[xs[xs.length - 1] + 1];
-    const lo = Math.min(x, Math.max(prev ? X(prev.id) + 12 : PAD, f ? f.x + 6 : PAD));
-    const hi = Math.max(x + w, Math.min(next ? X(next.id) - 12 : W - PAD, f ? f.x + f.w - 6 : W - PAD));
-    const x1 = Math.max(lo, Math.min(x - (want - w) / 2, hi - want));
-    return { x: x1, w: Math.min(hi, x1 + want) - x1 };
-  };
-  const box = (e, uid) => { const [c, b] = color(e.on); card(e, uid, { ...roomy(e, [e.on], X(e.on) - BW / 2, BW), c, b, dashed: !!e.s.mark || e.branch }); y += 7; };
-  const span = (e, list) => {
+  const box = (e, uid) => { const [c, b] = color(e.on); card(e, uid, { x: X(e.on) - BW / 2, w: BW, c, b, dashed: !!e.s.mark || e.branch }); };
+  /** 子用例佔哪幾條泳道：收起時和步驟的方框對齊；展開後的框（out）往外放一點，套在裡面的一層比一層窄，都包得住步驟的方框。 */
+  const span = (e, list, out = 0) => {
     const xs = [...new Set([e.on, ...list])].filter(id => at.has(id)).map(X);
-    const inset = Math.min(e.depth || 0, 4) * 4;
-    const x1 = Math.min(...(xs.length ? xs : [W / 2])) - BW / 2 - 6 + inset;
-    const x2 = Math.max(...(xs.length ? xs : [W / 2])) + BW / 2 + 6 - inset;
+    const x1 = Math.min(...(xs.length ? xs : [W / 2])) - BW / 2 - out;
+    const x2 = Math.max(...(xs.length ? xs : [W / 2])) + BW / 2 + out;
     return { x: x1, w: x2 - x1 };
   };
   const toggle = (e, uid, x, ty, open) => (live && e.can ? `<g class="tg" data-uc-inc-toggle="${esc(e.incKey)}"${open ? ` data-uid="${esc(uid)}"` : ''} data-depth="${(e.depth || 0) + 1}" tabindex="0" role="button" aria-expanded="${open}" aria-label="${esc(`${open ? t('收起') : t('展開')} ${e.key} ${e.s.text}`)}"><rect class="altbg" x="${x - 58}" y="${ty - 15}" width="58" height="22" rx="4"/><text class="altx" x="${x - 6}" y="${ty}" text-anchor="end">${esc(open ? t('收起 ▴') : t('展開 ▾'))}</text></g>` : '');
-  const childText = u => [t('子用例'), u?.title || u?.id, childNote(u, t)].filter(Boolean).join(' · ') + (u?.steps ? `（${t('{n} 步', { n: u.steps })}）` : '');
   const sysIds = u => (u?.systems || []).map(x => (typeof x === 'object' ? x.id : x));
-  const ref = (e, uid) => {
-    const { x, w } = roomy(e, e.lanes, span(e, e.lanes).x, span(e, e.lanes).w);
-    const y0 = y;
-    card(e, uid, { x, w, c: '#4b4fb8', b: '#f7f7ff', dashed: !!e.s.mark || e.branch, sub: [childText(e.s.usecase)] });
-    // 寬度夠時放在右上角；窄的時候放在下一行，不壓住字
-    const wide = w > 330;
-    if (live && e.can) { if (!wide) y += 18; P.push(toggle(e, uid, x + w - 4, wide ? y - 8 : y - 5, false)); }
-    if (y < y0 + 28) y = y0 + 28;
-    y += 7;
-  };
+  const ref = (e, uid) => card(e, uid, { ...span(e, e.lanes), c: '#4b4fb8', b: '#f7f7ff', dashed: !!e.s.mark || e.branch, right: live && e.can ? { w: 58, draw: (x, ty) => toggle(e, uid, x, ty, false) } : null });
 
   // ---- 事件
   const draw = (events, on, uid) => {
@@ -223,8 +274,8 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
       else if (e.t === 'ref') ref(e, `${uid}:${e.uid}`);
       else if (e.t === 'open') {
         y += 2;
-        const { x, w } = span(e, sysIds(e.s.usecase));
-        const lines = wrapText(`${e.key} ${childText(e.s.usecase)}`, w - 90);
+        const { x, w } = span(e, sysIds(e.s.usecase), Math.max(1, 10 - 3 * (e.depth || 0)));
+        const lines = wrapText(`${e.key} ${childText(e.s.usecase, t)}`, w - 90);
         const hh = 8 + lines.length * 17;
         frames.push({ x, w, y0: y, at: under.length });
         under.push('');

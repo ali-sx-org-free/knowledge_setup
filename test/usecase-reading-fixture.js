@@ -87,3 +87,45 @@ export async function readingFixture(s) {
   });
   return { main, child, short, systems: { apply, wait, notify } };
 }
+
+/**
+ * 步驟寫得長短不一的用例（docs/design/usecase-reading.md「時序圖的方框」）：有的一句話，有的一整段，另有推測的步驟、名稱很長的分支和子用例。
+ * systems 是 readingFixture 返回的主體編號；sub 是子用例的編號。返回 { long, longChild }。
+ */
+export async function longTextFixture(s, { apply, wait, notify }) {
+  const make = async input => {
+    const d = ok(await s.admin('POST', '/api/v1/usecases', { domain: 'ORD', ...input }));
+    ok(await s.admin('POST', `/api/v1/docs/${d.id}/publish`, { etag: d.etag, note: '第一版' }));
+    return d.id;
+  };
+  const rpc = (through, from) => ({ type: 'rpc', through, from });
+  const longChild = await make({
+    title: '重新計算等待期限，並把提醒發給目前需要處理的那一方', summary: '重算期限，再發提醒。',
+    fields: { actor: '申請服務', entry: '接口', trigger: 'POST /wait/v1/deadlines', goal: '期限和提醒一致', result: '期限已更新，提醒已排程' },
+    overview: '按申請單現在等的一方重算期限，再安排提醒。',
+    paths: [{ steps: [
+      { system: wait, text: '按最新的等待對象重算期限，節假日順延到下一個工作日的上午九點', via: http('POST /wait/v1/deadlines', apply) },
+      { system: notify, text: '安排提醒', via: rpc('NotifyApi.schedule', wait) }
+    ] }]
+  });
+  const long = await make({
+    title: '更正已受理的申請', summary: '甲方更正申請內容，乙方重新確認。',
+    fields: { actor: '甲方、乙方', entry: '接口', trigger: 'POST /apply/v1/corrections', goal: '更正後的內容得到乙方確認', result: '申請單按更正後的內容生效' },
+    overview: '甲方更正申請內容以後，乙方要重新確認；內容沒有實際變化時不打擾乙方。',
+    paths: [
+      { steps: [
+        { system: apply, text: '讀取申請單' },
+        { system: apply, text: '逐項比對更正前後的內容，記下改了哪些欄位、由誰在什麼時候改的，並保留更正前的版本供雙方查閱' },
+        { system: apply, text: '如果改動涉及金額、日期或參與方這三類關鍵欄位，把申請單退回「等待乙方確認」並作廢之前的確認' },
+        { usecase: longChild, text: '重新登記等待期限，並提醒目前需要處理的那一方儘快確認' },
+        { system: notify, text: '通知乙方查看更正內容', via: rpc('NotifyApi.send', apply), mark: '推測' }
+      ] },
+      { id: '3a', name: '只改了備註或聯絡方式，不影響乙方已經確認過的內容', from: 3, then: 'end', steps: [{ system: apply, text: '只更新備註和聯絡方式，申請單維持原來的狀態，也不再通知乙方重新確認' }] }
+    ],
+    scenarios: [{ name: '先改備註，再改日期', requests: [
+      { name: '甲方更正備註', via: http('POST /apply/v1/corrections', '甲方'), steps: ['1', '2', '3a.1'], result: '更正已保存', state: '已受理' },
+      { name: '甲方更正日期', time: '1 天後', via: http('POST /apply/v1/corrections', '甲方'), steps: ['1', '2', '3', '4', '5'], result: '等待乙方重新確認', state: '等待乙方確認' }
+    ] }]
+  });
+  return { long, longChild };
+}

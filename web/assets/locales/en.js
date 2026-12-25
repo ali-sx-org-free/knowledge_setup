@@ -3131,7 +3131,7 @@ export default {
   "這裡列出寫過的每一步，方便查全；它們不會在一次請求裡全部走完。要看實際順序，選上面的場景。": "Every step that has been written is listed here so nothing is missed; they do not all run in one request. For the real order, pick a scenario above.",
   "定時任務或消息，沒有返回": "Scheduled job or message, nothing is returned",
   "豎條表示系統正在處理這次請求": "A vertical bar means the system is working on this request",
-  "點方框看代碼和讀寫": "Click a box for its code, reads and writes",
+  "懸停看省略的字，點方框看代碼和讀寫": "Hover a box to read shortened text; click it for code, reads and writes",
   "存成圖片": "Save as image",
   "選一種走法": "Pick a way through",
   "展開全部詳情": "Expand all details",
