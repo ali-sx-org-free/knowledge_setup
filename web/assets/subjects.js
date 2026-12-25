@@ -563,7 +563,7 @@ export async function subjectDialog(existing, preset = {}) {
     <div id="similar-box" aria-live="polite"></div>
     <div class="field-pair">${field(t('類型'), select('type', Object.entries(sc.subjectTypes).map(([k, v]) => [k, `${tv(k)} — ${v.desc}`]), type, editing ? 'disabled' : 'id="subject-type"'))}${field(t('領域'), select('domain', sc.domains.map(d => [d.code, C.domainName(d)]), s.domain || preset.domain || sc.domains[0]?.code, editing ? 'disabled' : ''))}</div>
     <div id="alias-box" hidden>${field(t('別名指向的規範主體（多個用逗號分隔，表示一詞多義）'), input('aliasOf', (preset.aliasOf || []).join(', '), `list="subject-options" placeholder="${esc(t('S-INV-0012 可售庫存'))}"`))}</div>
-    <div id="canon-box">
+    <div id="canon-box" ${type === '別名' ? 'hidden' : ''}>
     ${field(t('定義'), `<textarea name="definition" rows="3" placeholder="${esc(t('一句話說明它是什麼、不是什麼'))}">${esc(s.definition || '')}</textarea>`)}
     <div class="field-pair">${field(t('負責人'), input('owner', editing ? s.owner : preset.owner ?? myName(), `placeholder="${esc(t('對該主體知識有效性負責的人'))}"`))}${field(t('出錯代價（1–5）'), input('errorCost', s.errorCost ?? 3, 'type="number" min="1" max="5"'), t('用於重驗優先級'))}</div>
     ${field(t('標籤（選填，逗號分隔）'), input('tags', (s.tags || []).join(', '), 'list="tag-options"'))}
@@ -575,7 +575,7 @@ export async function subjectDialog(existing, preset = {}) {
       const d = formData($('#dialog-content'));
       const tagList = splitList(d.tags);
       if (editing) {
-        const body = { name: d.name, definition: d.definition, owner: d.owner, errorCost: Number(d.errorCost), tags: tagList };
+        const body = s.type === '別名' ? { name: d.name } : { name: d.name, definition: d.definition, owner: d.owner, errorCost: Number(d.errorCost), tags: tagList };
         if (String(d.expiryDays || '') !== String(s.expiryDays || '')) body.expiryDays = d.expiryDays ? Number(d.expiryDays) : null;
         await patch(`/api/v1/subjects/${s.id}`, body);
         toast(t('已保存'));

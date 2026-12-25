@@ -138,6 +138,11 @@ export function evidenceFor(expect, outputs, base = null) {
   return { keep: [...keep], digest: [...digest] };
 }
 
+/** 守衛表要列的出參：契約裡的，加上已有守衛寫到下一層的（例如 rows.length），不列出來保存時就丟了。 */
+export const guardOutputs = (outputs, guardBy) => [...Object.keys(outputs), ...[...guardBy.keys()].filter(n => !(n in outputs) && String(n).split('.')[0] in outputs)];
+/** 適用的客體種類：表單只選一種；已登記的 Action 沒改這一項時原樣保留（可能有幾種，或沒有限定）。 */
+export const keptKinds = (base, shown, picked) => (base.id && picked === shown ? base.objectKinds || [] : [picked, ...(base.objectKinds || []).slice(1).filter(k => k !== picked)]);
+
 // ------------------------------------------------------------------ 共用的小元件
 const ROLE_STATUS = { logged_in: tk('已登入'), needs_login: tk('需要登入'), none: tk('從未登入'), unknown: tk('狀態未知') };
 const CHECK_COLOR = { ok: 'green', warn: 'amber', error: 'red' };
@@ -276,7 +281,7 @@ export async function actionEditor(ctx, { mode, base, pipelineId, sceneId, scene
   const kind = base.objectKinds?.[0] || (kinds.includes('數據表') ? '數據表' : kinds[0]);
   const outputs = contract.outputs || {};
   const guardBy = new Map((base.check?.expect || []).map(e => [e.output, e]));
-  const guardNames = [...Object.keys(outputs), ...[...guardBy.keys()].filter(n => !(n in outputs) && String(n).split('.')[0] in outputs)];
+  const guardNames = guardOutputs(outputs, guardBy);
   const reviewedSame = mode === 'edit' && base.review?.readOnly === true && base.rpa?.revision === revision.number;
   const title = mode === 'create' ? t('新建 Action · {scene} v{n}', { scene: sceneName || sceneId, n: revision.number }) : mode === 'adopt' ? t('修改 {id} 並採用 v{n}', { id: base.id, n: revision.number }) : t('修改 {id}', { id: base.id });
   const inputRows = Object.entries(contract.inputs || {}).map(([name, spec]) => {
@@ -291,7 +296,7 @@ export async function actionEditor(ctx, { mode, base, pipelineId, sceneId, scene
   });
   const html = `<div class="ed-root">${mode === 'adopt' && problems.length ? `<div class="notice warn"><strong>${esc(t('照原樣採用 v{n} 會出錯，請先改好：', { n: revision.number }))}</strong><ul class="problem-list">${problems.map(p => `<li class="${p.level}">${esc(p.text)}</li>`).join('')}</ul></div>` : ''}
     <div class="ed-section"><h4 class="dialog-h">${esc(t('1. 基本'))}</h4>
-      <div class="field-pair">${field(t('名稱'), input('name', base.name || '', `placeholder="${esc(t('例如：補貨詳情表 order_sku 生產取樣'))}"`))}${field(t('適用的客體種類'), select('objectKind', kinds.map(k => [k, tv(k)]), kind))}</div>
+      <div class="field-pair">${field(t('名稱'), input('name', base.name || '', `placeholder="${esc(t('例如：補貨詳情表 order_sku 生產取樣'))}"`))}${field(t('適用的客體種類'), select('objectKind', [...new Set([...kinds, kind])].map(k => [k, tv(k)]), kind))}</div>
       <div class="field-pair">${field(t('說明（選填）'), input('description', base.description || ''))}${field(t('誰可以發起'), select('permission', ROLE_OPTIONS(ctx), base.permission || 'contributor'))}</div></div>
     <div class="ed-section"><h4 class="dialog-h">${esc(t('2. 客體定位怎麼拆'))}</h4>
       <p class="muted ed-hint">${esc(t('客體的「定位」用正則拆成命名分組，入參和判定規則用 {locator.分組名} 引用。'))}</p>
@@ -323,7 +328,7 @@ export async function actionEditor(ctx, { mode, base, pipelineId, sceneId, scene
     return {
       ...(base.id ? { id: base.id } : {}),
       name: val('name').trim(), kind: '校驗', pipelineId, description: val('description').trim() || null,
-      objectKinds: [val('objectKind')], permission: val('permission'),
+      objectKinds: keptKinds(base, kind, val('objectKind')), permission: val('permission'),
       rpa: { sceneId, revision: revision.number, contentHash: revision.contentHash, loginRole: contract.loginRole || null, inputs },
       locator: pattern ? { pattern, example: val('example').trim() || null } : null,
       check: { mode: 'exists', expect },

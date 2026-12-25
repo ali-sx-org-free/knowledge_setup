@@ -319,7 +319,7 @@ function organizeFileDialog(f, { folderOptions = '' } = {}) {
     run: async () => {
       const c = $('#dialog-content');
       const split = v => String(v || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
-      const body = { summary: $('[name=summary]', c).value, tags: split($('[name=tags]', c).value), subjects: split($('[name=subjects]', c).value) };
+      const body = { summary: $('[name=summary]', c).value, tags: $('[name=tags]', c).value.split(/[,，、]/).map(x => x.trim()).filter(Boolean), subjects: split($('[name=subjects]', c).value) };
       if (human) {
         if ($('[name=name]', c).value.trim() !== f.name) body.name = $('[name=name]', c).value.trim();
         if ($('[name=folder]', c).value.trim() !== f.folder) body.folder = $('[name=folder]', c).value.trim();
