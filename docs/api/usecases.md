@@ -457,7 +457,7 @@ curl -s -X PUT "$BASE/api/v1/usecases/DOC-0005/path" -H "Authorization: Bearer $
 | 參數 | 說明 |
 | --- | --- |
 | `way` | 看哪種走法。有場景時是 `s1`、`s2`…；沒有場景時是 `main`、`2a`…；兩種情況都有 `all`（只有主路徑、沒有分支時除外）。不給時取第一種；不存在時 404，訊息列出可用的 |
-| `format` | `json`（默認）：`ways`、`lanes`、`requests`（每次請求的事件）和 `mermaid`；`mermaid`：純文字，可以貼進 Markdown；`svg`：獨立的圖片檔 |
+| `format` | `json`（默認）：`ways`、`lanes`、`requests`（每次請求的事件；剛走進一條分支的那一步帶 `cond`，是這條分支的名稱）和 `mermaid`；`mermaid`：純文字，可以貼進 Markdown；`svg`：獨立的圖片檔 |
 | `expand=1` | 子用例展開到底，默認收起成一框 |
 | `width`、`ids=1` | 只用於 SVG：寬度 480–2400（默認 960）；顯示主體編號 |
 | `draft=1` | 看草稿（contributor）；從未發布的用例，contributor 默認就是草稿 |
