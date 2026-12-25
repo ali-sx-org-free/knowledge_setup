@@ -281,7 +281,13 @@ export function mountUsecaseView(root, o) {
     b.onscroll = () => { h.style.transform = `translateX(${-b.scrollLeft}px)`; };
     b.scrollLeft = left;
     b.onscroll();
+    fitText();
     fitPop();
+  }
+  /** 圖按估計的字寬排版。這台電腦的字實際更寬時（字形微調把每個字湊成整數像素、連續的大寫字母），把超出的那一行壓回方框裡。 */
+  function fitText() {
+    const wide = $$('.sq .box [data-room]', root).filter(x => x.getComputedTextLength() > Number(x.dataset.room));
+    for (const x of wide) { x.setAttribute('textLength', x.dataset.room); x.setAttribute('lengthAdjust', 'spacingAndGlyphs'); }
   }
   /** 方框對應的步驟：編號可能帶子用例的前綴（2.1、2.2a.1），從事件裡找。 */
   function stepOf(uid) {

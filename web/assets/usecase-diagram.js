@@ -222,13 +222,14 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
    */
   const card = (e, uid, { x, w, c, b, dashed, right = null }) => {
     const nw = numW(e);
-    const max = w - nw - 18;
+    // 字寬是估計的：頁面上畫好以後會量一次，超出的壓回框內（usecase-view.js 的 fitText），右邊可以留得少；存成檔案的圖沒有這一步，多留一點
+    const max = w - nw - (live ? 18 : 32);
     const v = boxText(e, t);
     // 推測、未追蹤：頁面上是步驟右邊的兩三個字，不另佔一行
     const tag = live && v.mark ? (e.s.mark === 'guess' ? t('推測') : t('未追蹤')) : '';
     const tagW = tag ? textWidth(tag) * SMALL.mk + 8 : 0;
     let cut = false;
-    const one = (cls, k, rh, room) => { const r = clipText(k, room / (SMALL[cls] || 1)); cut ||= r.cut; return [[cls, r.s, rh]]; };
+    const one = (cls, k, rh, room) => { const r = clipText(k, room / (SMALL[cls] || 1)); cut ||= r.cut; return [[cls, r.s, rh, Math.floor(room)]]; };
     const rows = (live
       ? [v.cond && one('cd', v.cond, 15, max), one('', v.text, 17, max - tagW), v.child && one('lk', v.child, 15, max - (right?.w || 0))]
       : [v.cond && wrapText(v.cond, max).map(k => ['cd', k, 15]), wrapEven(v.text, max).map(k => ['', k, 17]), v.child && wrapText(v.child, max).map(k => ['lk', k, 15]), v.mark && [['mk', v.mark, 15]]]
@@ -236,7 +237,7 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
     const h = 11 + rows.reduce((n, k) => n + k[2], 0);
     const tx = x + nw + 13;
     let ty = y + 1;
-    const text = rows.map(([cls, k, rh]) => { ty += rh; return `<text${cls ? ` class="${cls}"` : ''} x="${tx}" y="${ty}">${esc(k)}</text>${tag && !cls ? `<text class="mk" x="${x + w - 9}" y="${ty}" text-anchor="end">${esc(tag)}</text>` : ''}`; }).join('');
+    const text = rows.map(([cls, k, rh, room]) => { ty += rh; return `<text${cls ? ` class="${cls}"` : ''} x="${tx}" y="${ty}"${room ? ` data-room="${room}"` : ''}>${esc(k)}</text>${tag && !cls ? `<text class="mk" x="${x + w - 9}" y="${ty}" text-anchor="end">${esc(tag)}</text>` : ''}`; }).join('');
     P.push(hit(`box${selected === uid ? ' on' : ''}`, `data-pop="${esc(uid)}" data-uid="${esc(uid)}" data-key="${esc(e.key)}" data-x="${Math.round(x)}" data-y="${Math.round(y)}" data-w="${Math.round(w)}" data-h="${Math.round(h)}"${cut ? ' data-cut="1"' : ''}`, [e.key, v.cond, v.text, v.child, v.mark].filter(Boolean).join(' '),
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${b}" stroke="${c}"${dashed ? ' stroke-dasharray="5 3"' : ''} stroke-opacity=".7"/><rect x="${x + 6}" y="${y + 5}" width="${nw}" height="18" rx="5" fill="${c}" style="stroke:none"/><text class="no" x="${x + 6 + nw / 2}" y="${y + 18}" text-anchor="middle">${esc(e.key)}</text>${text}`) + (right ? right.draw(x + w - 4, ty) : ''));
     y += h + 7;

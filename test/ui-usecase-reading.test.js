@@ -262,8 +262,11 @@ const boxesOf = p => p.page.evaluate(() => {
 });
 
 ui('時序圖的方框：同一條泳道同寬對齊，同一類同高，放不下的用 … 省略並留住動作', async t => {
-  for (const width of [1440, 1100, 480]) {
+  // 各台電腦的字寬不同：再用每個字寬 1 像素的樣式走一遍，字照樣在框裡
+  const WIDE = '.ucd .box text{letter-spacing:1px}';
+  for (const [width, css] of [[1440], [1100], [480], [1440, WIDE]]) {
     const p = await read(t, { id: 'long', view: 'sequence', size: { width, height: 800 } });
+    if (css) await p.page.addStyleTag({ content: css });
     await p.page.evaluate(() => document.querySelector('[data-uc-expand="all"]').click());
     const list = await boxesOf(p);
     assert.deepEqual(list.map(b => b.key), ['1', '2', '3a.1', '1', '2', '3', '4.1', '4.2', '5']);
