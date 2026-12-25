@@ -29,6 +29,14 @@ export function wrapText(text, max) {
   return out.map(l => l.trim()).filter(Boolean);
 }
 
+/** 折行以後最後一行只剩一兩個字時，在行數不變的前提下收窄一點，讓各行長短接近。 */
+function wrapEven(text, max) {
+  const lines = wrapText(text, max);
+  if (lines.length < 2 || textWidth(lines[lines.length - 1]) > max * 0.3) return lines;
+  for (let k = 0.6; k < 1; k += 0.08) { const a = wrapText(text, max * k); if (a.length === lines.length) return a; }
+  return lines;
+}
+
 // ------------------------------------------------------------------ 走法的名稱
 /** 走法按鈕上的字：{ name, sub }。 */
 export function wayLabel(way, t) {
@@ -65,22 +73,23 @@ export const DIAGRAM_CSS = `.ucd{font-family:system-ui,-apple-system,"PingFang T
 .ucd .gapt{font-size:12px;fill:#64758b;paint-order:stroke;stroke:#fff;stroke-width:16px}.ucd .gapl{stroke:#b9c5d4;stroke-dasharray:5 5}
 .ucd .alt{fill:#fcfcfe;stroke:#aab7c8;stroke-dasharray:6 4}.ucd .altbg{fill:transparent}.ucd .altt{font-weight:600}.ucd .alts{fill:#64758b}.ucd .altx{fill:#0b69c4;font-size:12px}
 .ucd .fr{fill:#eef0ff;fill-opacity:.35;stroke:#8f93e0;stroke-width:1.2}.ucd .frh{fill:#eef0ff}.ucd .frt{fill:#4b4fb8;font-size:12px;font-weight:600}
+.ucd .cd{font-size:11.5px;fill:#7d5410}
 .ucd .miss{fill:#fff6f4;stroke:#d98b7f;stroke-dasharray:4 3}.ucd .misst{fill:#a13d2d}`;
 
 /**
  * 一種走法 → SVG 的泳道頭和正文。
  * o：t 翻譯；width 可用寬度；ids 顯示編號；color(id) 系統的顏色；isOpen(incKey, depth) 子用例展開了沒有；altOpen(key) 全部路徑裡的分支點開了沒有；
  *    selected 選中的方框；pre DOM id 的前綴；live 是否帶互動用的屬性（單獨存檔時關掉）。
- * 返回 { W, headH, H, head, body }：head、body 是 svg 元素裡面的內容。
+ * 返回 { W, headH, H, head, body, segs }：head、body 是 svg 元素裡面的內容；segs 是每次請求在圖上的位置 { y0, y1 }。
  */
 export function sequenceDiagram(view, way, { t, width = 960, ids = false, color = colorer(), isOpen, altOpen, selected = null, pre = 'uc', live = true } = {}) {
   const { lanes } = lanesOf(way, view);
   const named = lanes.map(l => ({ ...l, name: l.name || t('調用方') }));
-  // 發起方只有箭頭，泳道窄一點；系統的泳道放步驟，分掉剩下的寬度
+  // 發起方只有箭頭，泳道窄一點；系統的泳道放步驟，分掉剩下的寬度。常用的筆記本寬度下，三個發起方加三個系統不用橫向捲動
   const na = named.filter(l => l.actor).length;
   const ns = Math.max(1, named.length - na);
-  const AW = Math.max(118, Math.min(190, (width - PAD * 2) * 0.62 / (na * 0.62 + ns)));
-  const LW = Math.max(186, Math.min(360, (width - PAD * 2 - AW * na) / ns));
+  const AW = Math.max(76, Math.min(190, (width - PAD * 2) * 0.5 / (na * 0.5 + ns)));
+  const LW = Math.max(144, Math.min(360, (width - PAD * 2 - AW * na) / ns));
   // 泳道少的時候不把箭頭拉得很長：保持間距，整組放在中間
   const inner = PAD * 2 + AW * na + LW * ns;
   const W = Math.round(Math.max(inner, width));
@@ -90,18 +99,20 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
   const X = id => at.get(id) ?? W / 2;
   const under = [];
   const P = [];
+  // 展開的子用例的框；裡面的方框和分支框畫在它裡面，不蓋住它的邊
+  const frames = [];
   let y = 0;
 
   // ---- 泳道頭
-  const heads = named.map(l => ({ l, lines: wrapText(l.name, (l.actor ? AW : LW) - 40) }));
-  const headH = 26 + Math.max(1, ...heads.map(h => h.lines.length)) * 17 + (ids ? 13 : 0);
+  const heads = named.map(l => ({ l, lines: wrapText(l.name, (l.actor ? AW : LW) - 30) }));
+  const headH = 20 + Math.max(1, ...heads.map(h => h.lines.length)) * 17 + (ids ? 13 : 0);
   const head = heads.map(({ l, lines }) => {
     const [c, b] = l.actor ? ['#51637a', '#f1f4f8'] : color(l.id);
     const x = X(l.id);
-    const hw = Math.min((l.actor ? AW : LW) - 22, Math.max(110, ...lines.map(k => textWidth(k) + 34))) / 2;
+    const hw = Math.min((l.actor ? AW : LW) - 12, Math.max(80, ...lines.map(k => textWidth(k) + 34))) / 2;
     const withId = ids && !l.actor;
     const top = headH / 2 - (lines.length * 17 + (withId ? 13 : 0)) / 2;
-    return `<rect x="${x - hw}" y="7" width="${hw * 2}" height="${headH - 14}" rx="${l.actor ? 16 : 6}" fill="${b}" stroke="${c}" stroke-opacity=".45"/>${lines.map((k, i) => `<text class="ln" x="${x}" y="${top + 13 + i * 17}" text-anchor="middle" style="fill:${c}">${esc(k)}</text>`).join('')}${withId ? `<text class="lk" x="${x}" y="${top + 12 + lines.length * 17}" text-anchor="middle">${esc(l.id)}</text>` : ''}`;
+    return `<rect x="${x - hw}" y="5" width="${hw * 2}" height="${headH - 10}" rx="${l.actor ? 16 : 6}" fill="${b}" stroke="${c}" stroke-opacity=".45"/>${lines.map((k, i) => `<text class="ln" x="${x}" y="${top + 13 + i * 17}" text-anchor="middle" style="fill:${c}">${esc(k)}</text>`).join('')}${withId ? `<text class="lk" x="${x}" y="${top + 12 + lines.length * 17}" text-anchor="middle">${esc(l.id)}</text>` : ''}`;
   }).join('');
 
   // ---- 部件
@@ -118,10 +129,13 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
     const dir = b > a ? 1 : -1;
     const x1 = a + dir * 5;
     const x2 = b - dir * 5;
-    const lines = label ? wrapText(label, Math.max(120, Math.abs(x2 - x1) - 22)) : [];
+    // 名稱比箭頭稍長時靠右對齊、往左伸出一點，不從詞中間斷開
+    const len = Math.abs(x2 - x1);
+    const lean = label && textWidth(label) > Math.max(120, len - 22) && textWidth(label) <= Math.min(len + 50, Math.max(x1, x2) - 12);
+    const lines = !label ? [] : lean ? [label] : wrapText(label, Math.max(120, len - 22));
     y += Math.max(0, lines.length - 1) * 14;
     const tip = cls === 'call' ? `<path class="hc" d="M${x2},${y} l${-dir * 9},-4.5 v9 z"/>` : `<path class="${TIP[cls]}" d="M${x2 - dir * 8},${y - 5} L${x2},${y} L${x2 - dir * 8},${y + 5}"/>`;
-    P.push(`<line class="${cls}" x1="${x1}" y1="${y}" x2="${x2 - dir * (cls === 'call' ? 7 : 1)}" y2="${y}"/>${tip}${lines.map((k, i) => `<text class="${lab} halo" x="${(x1 + x2) / 2}" y="${y - 6 - (lines.length - 1 - i) * 14}" text-anchor="middle">${esc(k)}</text>`).join('')}`);
+    P.push(`<line class="${cls}" x1="${x1}" y1="${y}" x2="${x2 - dir * (cls === 'call' ? 7 : 1)}" y2="${y}"/>${tip}${lines.map((k, i) => `<text class="${lab} halo" x="${lean ? Math.max(x1, x2) - 6 : (x1 + x2) / 2}" y="${y - 6 - (lines.length - 1 - i) * 14}" text-anchor="${lean ? 'end' : 'middle'}">${esc(k)}</text>`).join('')}`);
   };
   // 激活條：同一個系統在一次請求裡可以重入，按先進後出收
   const start = (on, id) => { if (!on.has(id)) on.set(id, []); on.get(id).push(y - 4); };
@@ -134,19 +148,40 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
   };
   const hit = (cls, attrs, label, inner) => (live ? `<g class="${cls}" ${attrs} tabindex="0" role="button" aria-label="${esc(label)}">${inner}</g>` : `<g class="${cls}">${inner}</g>`);
   const markText = s => (s.mark === 'guess' ? t('推測，沒有代碼依據') : t('未追蹤'));
-  // 一個方框：x、寬度、顏色由調用方定；sub 是第二行小字
+  const numW = e => 14 + e.key.length * 7;
+  const condText = e => (e.cond ? t('情況：{v}', { v: e.cond }) : '');
+  // 一個方框：x、寬度、顏色由調用方定；cond 是走進這條分支的條件，寫在最上面；sub 是下面的小字
   const card = (e, uid, { x, w, c, b, dashed, sub = [], right = '' }) => {
-    const nw = 14 + e.key.length * 7;
-    const max = w - nw - 34;
-    const lines = wrapText(e.s.text || '—', max);
-    const small = [...sub.flatMap(k => wrapText(k, max)), ...(e.s.mark ? [markText(e.s)] : [])];
-    const h = 14 + lines.length * 17 + small.length * 16;
+    const nw = numW(e);
+    const max = w - nw - 30;
+    const rows = [
+      ...wrapText(condText(e), max).map(k => ['cd', k, 15]),
+      ...wrapEven(e.s.text || '—', max).map(k => ['', k, 17]),
+      ...sub.flatMap(k => wrapText(k, max)).map(k => ['lk', k, 15]),
+      ...(e.s.mark ? [['mk', markText(e.s), 15]] : [])
+    ];
+    const h = 11 + rows.reduce((n, k) => n + k[2], 0);
     const tx = x + nw + 14;
-    P.push(hit(`box${selected === uid ? ' on' : ''}`, `data-pop="${esc(uid)}" data-key="${esc(e.key)}" data-x="${Math.round(x)}" data-y="${Math.round(y + h)}"`, `${e.key} ${e.s.text}`,
-      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${b}" stroke="${c}"${dashed ? ' stroke-dasharray="5 3"' : ''} stroke-opacity=".7"/><rect x="${x + 7}" y="${y + 8}" width="${nw}" height="18" rx="5" fill="${c}" style="stroke:none"/><text class="no" x="${x + 7 + nw / 2}" y="${y + 21}" text-anchor="middle">${esc(e.key)}</text>${lines.map((k, i) => `<text x="${tx}" y="${y + 21 + i * 17}">${esc(k)}</text>`).join('')}${small.map((k, i) => `<text class="${e.s.mark && i === small.length - 1 ? 'mk' : 'lk'}" x="${tx}" y="${y + 20 + lines.length * 17 + i * 16}">${esc(k)}</text>`).join('')}`) + right);
+    let ty = y + 1;
+    const text = rows.map(([cls, k, rh]) => { ty += rh; return `<text${cls ? ` class="${cls}"` : ''} x="${tx}" y="${ty}">${esc(k)}</text>`; }).join('');
+    P.push(hit(`box${selected === uid ? ' on' : ''}`, `data-pop="${esc(uid)}" data-uid="${esc(uid)}" data-key="${esc(e.key)}" data-x="${Math.round(x)}" data-y="${Math.round(y)}" data-w="${Math.round(w)}" data-h="${Math.round(h)}"`, [e.key, condText(e), e.s.text].filter(Boolean).join(' '),
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${b}" stroke="${c}"${dashed ? ' stroke-dasharray="5 3"' : ''} stroke-opacity=".7"/><rect x="${x + 6}" y="${y + 5}" width="${nw}" height="18" rx="5" fill="${c}" style="stroke:none"/><text class="no" x="${x + 6 + nw / 2}" y="${y + 18}" text-anchor="middle">${esc(e.key)}</text>${text}`) + right);
     y += h;
   };
-  const box = (e, uid) => { const [c, b] = color(e.on); card(e, uid, { x: X(e.on) - BW / 2, w: BW, c, b, dashed: !!e.s.mark || e.branch }); y += 10; };
+  // 字比泳道寬時，方框往兩邊的空處伸，少折幾行；不碰到鄰居的線，也不伸出子用例的框，看得出是誰在做
+  const roomy = (e, ids, x, w) => {
+    const xs = ids.map(id => named.findIndex(l => l.id === id)).filter(i => i >= 0).sort((a, b) => a - b);
+    const f = frames[frames.length - 1];
+    const want = Math.min(BW + 170, Math.ceil(Math.max(textWidth(e.s.text) * 1.03, textWidth(condText(e)))) + numW(e) + 32);
+    if (!xs.length || want <= w) return { x, w };
+    const prev = named[xs[0] - 1];
+    const next = named[xs[xs.length - 1] + 1];
+    const lo = Math.min(x, Math.max(prev ? X(prev.id) + 12 : PAD, f ? f.x + 6 : PAD));
+    const hi = Math.max(x + w, Math.min(next ? X(next.id) - 12 : W - PAD, f ? f.x + f.w - 6 : W - PAD));
+    const x1 = Math.max(lo, Math.min(x - (want - w) / 2, hi - want));
+    return { x: x1, w: Math.min(hi, x1 + want) - x1 };
+  };
+  const box = (e, uid) => { const [c, b] = color(e.on); card(e, uid, { ...roomy(e, [e.on], X(e.on) - BW / 2, BW), c, b, dashed: !!e.s.mark || e.branch }); y += 7; };
   const span = (e, list) => {
     const xs = [...new Set([e.on, ...list])].filter(id => at.has(id)).map(X);
     const inset = Math.min(e.depth || 0, 4) * 4;
@@ -154,55 +189,53 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
     const x2 = Math.max(...(xs.length ? xs : [W / 2])) + BW / 2 + 6 - inset;
     return { x: x1, w: x2 - x1 };
   };
-  const toggle = (e, x, ty, open) => (live && e.can ? `<g class="tg" data-uc-inc-toggle="${esc(e.incKey)}" data-depth="${(e.depth || 0) + 1}" tabindex="0" role="button" aria-expanded="${open}" aria-label="${esc(`${open ? t('收起') : t('展開')} ${e.key} ${e.s.text}`)}"><rect class="altbg" x="${x - 58}" y="${ty - 15}" width="58" height="22" rx="4"/><text class="altx" x="${x - 6}" y="${ty}" text-anchor="end">${esc(open ? t('收起 ▴') : t('展開 ▾'))}</text></g>` : '');
+  const toggle = (e, uid, x, ty, open) => (live && e.can ? `<g class="tg" data-uc-inc-toggle="${esc(e.incKey)}"${open ? ` data-uid="${esc(uid)}"` : ''} data-depth="${(e.depth || 0) + 1}" tabindex="0" role="button" aria-expanded="${open}" aria-label="${esc(`${open ? t('收起') : t('展開')} ${e.key} ${e.s.text}`)}"><rect class="altbg" x="${x - 58}" y="${ty - 15}" width="58" height="22" rx="4"/><text class="altx" x="${x - 6}" y="${ty}" text-anchor="end">${esc(open ? t('收起 ▴') : t('展開 ▾'))}</text></g>` : '');
   const childText = u => [t('子用例'), u?.title || u?.id, childNote(u, t)].filter(Boolean).join(' · ') + (u?.steps ? `（${t('{n} 步', { n: u.steps })}）` : '');
   const sysIds = u => (u?.systems || []).map(x => (typeof x === 'object' ? x.id : x));
   const ref = (e, uid) => {
-    const { x, w } = span(e, e.lanes);
+    const { x, w } = roomy(e, e.lanes, span(e, e.lanes).x, span(e, e.lanes).w);
     const y0 = y;
     card(e, uid, { x, w, c: '#4b4fb8', b: '#f7f7ff', dashed: !!e.s.mark || e.branch, sub: [childText(e.s.usecase)] });
     // 寬度夠時放在右上角；窄的時候放在下一行，不壓住字
     const wide = w > 330;
-    if (live && e.can) { if (!wide) y += 18; P.push(toggle(e, x + w - 4, wide ? y - 9 : y - 5, false)); }
-    if (y < y0 + 30) y = y0 + 30;
-    y += 10;
+    if (live && e.can) { if (!wide) y += 18; P.push(toggle(e, uid, x + w - 4, wide ? y - 8 : y - 5, false)); }
+    if (y < y0 + 28) y = y0 + 28;
+    y += 7;
   };
 
   // ---- 事件
-  // 展開的子用例的框；裡面的分支框畫在它裡面，不蓋住它的邊
-  const frames = [];
   const draw = (events, on, uid) => {
     for (const e of events) {
-      if (e.t === 'enter') { arrow(X(e.from), X(e.to), viaText(seg.via) || e.label || t('發起'), e.sync ? 'call' : 'asy'); start(on, e.to); y += 14; }
+      if (e.t === 'enter') { arrow(X(e.from), X(e.to), viaText(seg.via) || e.label || t('發起'), e.sync ? 'call' : 'asy'); start(on, e.to); y += 9; }
       else if (e.t === 'call') {
         if (e.hidden) { start(on, e.to); continue; }
-        y += 26;
+        y += 21;
         arrow(X(e.from), X(e.to), e.label.replace(/^http (?=[A-Z]+ \/)/, '') || (e.known ? '' : t('沒寫經什麼')), e.known ? (e.sync ? 'call' : 'asy') : 'unk', e.known ? 'al' : 'lk');
         start(on, e.to);
-        y += 12;
+        y += 8;
       } else if (e.t === 'ret') {
         if (e.silent) { stop(on, e.from, y + 2); y += 4; continue; }
-        y += 16;
+        y += 8;
         arrow(X(e.from), X(e.to), '', 'ret');
         stop(on, e.from, y + 4);
-        y += 12;
+        y += 9;
       } else if (e.t === 'box') box(e, `${uid}:${e.uid}`);
       else if (e.t === 'ref') ref(e, `${uid}:${e.uid}`);
       else if (e.t === 'open') {
-        y += 6;
+        y += 2;
         const { x, w } = span(e, sysIds(e.s.usecase));
         const lines = wrapText(`${e.key} ${childText(e.s.usecase)}`, w - 90);
-        const hh = 10 + lines.length * 17;
+        const hh = 8 + lines.length * 17;
         frames.push({ x, w, y0: y, at: under.length });
         under.push('');
-        P.push(`<rect class="frh" x="${x + 1}" y="${y + 1}" width="${w - 2}" height="${hh}" rx="5"/>${lines.map((k, i) => `<text class="frt" x="${x + 10}" y="${y + 18 + i * 17}">${esc(k)}</text>`).join('')}${toggle(e, x + w - 4, y + 18, true)}`);
-        y += hh + 12;
+        P.push(`<rect class="frh" x="${x + 1}" y="${y + 1}" width="${w - 2}" height="${hh}" rx="5"/>${lines.map((k, i) => `<text class="frt" x="${x + 10}" y="${y + 17 + i * 17}">${esc(k)}</text>`).join('')}${toggle(e, `${uid}:${e.uid}`, x + w - 4, y + 17, true)}`);
+        y += hh + 7;
       } else if (e.t === 'close') {
         const f = frames.pop();
         if (!f) continue;
         y += 2;
         under[f.at] = `<rect class="fr" x="${f.x}" y="${f.y0}" width="${f.w}" height="${y - f.y0}" rx="6"/>`;
-        y += 12;
+        y += 8;
       } else if (e.t === 'missing') {
         const x = e.on ? X(e.on) : W / 2;
         const lines = wrapText(t('步驟 {key} 不存在：場景要改', { key: e.key }), BW - 24);
@@ -256,52 +289,66 @@ export function sequenceDiagram(view, way, { t, width = 960, ids = false, color 
       y += 12;
       return;
     }
-    y += 24;
+    y += 21;
     const result = e.result || (e.then === 'end' ? t('走完這條分支，到此結束') : '');
     if (e.sync && Math.abs(x - X(e.to)) > 1) {
       arrow(x, X(e.to), result ? (way.kind === 'scenario' ? t('返回：{v}', { v: result }) : e.result ? t('結果：{v}', { v: result }) : result) : t('返回'), 'ret', 'rl');
       stop(on, e.from, y + 4);
     } else {
+      y -= 8;
       stop(on, e.from, y);
       P.push(`<line x1="${x - 13}" y1="${y}" x2="${x + 13}" y2="${y}" stroke="#51637a" stroke-width="2.5"/>`);
-      for (const k of wrapText(result ? t('本次處理結束：{v}', { v: result }) : t('本次處理結束'), Math.max(BW, 240))) { y += 16; P.push(`<text class="rl halo" x="${x}" y="${y + 2}" text-anchor="middle">${esc(k)}</text>`); }
+      const v = result ? t('本次處理結束：{v}', { v: result }) : t('本次處理結束');
+      // 右邊放得下就和橫線並排，放不下再折到下面
+      if (x + 22 + textWidth(v) <= W - PAD) P.push(`<text class="rl halo" x="${x + 20}" y="${y + 4}">${esc(v)}</text>`);
+      else for (const k of wrapText(v, Math.max(BW, 240))) { y += 16; P.push(`<text class="rl halo" x="${x}" y="${y + 2}" text-anchor="middle">${esc(k)}</text>`); }
     }
-    y += 14;
+    y += 10;
     if (e.state) {
       const lines = wrapText(e.done ? t('業務已完結 · {v}', { v: e.state }) : t('請求結束，業務還沒完結 · {v}', { v: e.state }), W - PAD * 2 - 24);
       const tw = Math.max(...lines.map(k => textWidth(k) * 1.04)) + 24;
-      const cx = Math.min(W - PAD - tw, Math.max(PAD, x - tw / 2));
-      const h = 9 + lines.length * 17;
-      P.push(`<rect x="${cx}" y="${y}" width="${tw}" height="${h}" rx="6" fill="${e.done ? '#24334a' : '#fffaf0'}" stroke="${e.done ? '#24334a' : '#e3c98e'}"/>${lines.map((k, i) => `<text x="${cx + tw / 2}" y="${y + 17.5 + i * 17}" text-anchor="middle" style="fill:${e.done ? '#fff' : '#7d5410'};font-weight:600">${esc(k)}</text>`).join('')}`);
+      const h = 7 + lines.length * 17;
+      P.push(`<rect x="${PAD}" y="${y}" width="${tw}" height="${h}" rx="6" fill="${e.done ? '#24334a' : '#fffaf0'}" stroke="${e.done ? '#24334a' : '#e3c98e'}"/>${lines.map((k, i) => `<text x="${PAD + tw / 2}" y="${y + 16.5 + i * 17}" text-anchor="middle" style="fill:${e.done ? '#fff' : '#7d5410'};font-weight:600">${esc(k)}</text>`).join('')}`);
+      chip = { x: PAD + tw, y, h };
       y += h;
     }
-    y += 14;
+    y += 8;
   };
 
   // ---- 一段一段畫：兩次請求之間是等待，沒有激活條
   let seg = null;
+  // 上一次請求結束時的狀態；等待的時間寫在它右邊，同一行看完「停在哪裡、多久以後有下一次」
+  let chip = null;
+  const segs = [];
   way.segs.forEach((g, i) => {
     seg = g;
     if (way.kind === 'scenario') {
       if (g.time) {
-        const lines = wrapText(i ? t('{time} · 中間沒有請求在執行', { time: g.time }) : g.time, W - 80);
-        const h = 26 + lines.length * 16;
-        P.push(`<line class="gapl" x1="${PAD}" y1="${y + h / 2}" x2="${W - PAD}" y2="${y + h / 2}"/>${lines.map((k, j) => `<text class="gapt" x="${W / 2}" y="${y + h / 2 + 4 + (j - (lines.length - 1) / 2) * 16}" text-anchor="middle">${esc(k)}</text>`).join('')}`);
-        y += h;
-      } else if (i) y += 10;
+        const text = i ? t('{time} · 中間沒有請求在執行', { time: g.time }) : g.time;
+        const beside = chip && W - PAD - chip.x >= textWidth(text) + 60;
+        const x1 = beside ? chip.x + 10 : PAD;
+        const lines = beside ? [text] : wrapText(text, W - 80);
+        const h = beside ? chip.h : 8 + lines.length * 16;
+        const y1 = beside ? chip.y : y;
+        P.push(`<line class="gapl" x1="${x1}" y1="${y1 + h / 2}" x2="${W - PAD}" y2="${y1 + h / 2}"/>${lines.map((k, j) => `<text class="gapt" x="${(x1 + W - PAD) / 2}" y="${y1 + h / 2 + 4 + (j - (lines.length - 1) / 2) * 16}" text-anchor="middle">${esc(k)}</text>`).join('')}`);
+        if (!beside) y += h;
+      } else if (i) y += 4;
+      chip = null;
+      segs.push({ y0: y, y1: y });
       const who = t('{who}發起', { who: fromName(g.via, t) });
       const lines = wrapText(t('第 {n} 次請求 · {name}', { n: i + 1, name: g.name }), W - PAD * 2 - textWidth(who) - 30);
       const note = g.note ? wrapText(g.note, W - PAD * 2) : [];
-      const h = 15 + lines.length * 17 + note.length * 16;
-      P.push(`<g${live ? ` id="${esc(pre)}-sq-${i}"` : ''}><rect class="band" x="0" y="${y}" width="${W}" height="${h}"/>${lines.map((k, j) => `<text class="bt" x="${PAD}" y="${y + 21 + j * 17}">${esc(k)}</text>`).join('')}<text class="bs" x="${W - PAD}" y="${y + 21}" text-anchor="end">${esc(who)}</text>${note.map((k, j) => `<text class="bs" x="${PAD}" y="${y + 20 + lines.length * 17 + j * 16}">${esc(k)}</text>`).join('')}</g>`);
+      const h = 10 + lines.length * 17 + note.length * 16;
+      P.push(`<g${live ? ` id="${esc(pre)}-sq-${i}"` : ''}><rect class="band" x="0" y="${y}" width="${W}" height="${h}"/>${lines.map((k, j) => `<text class="bt" x="${PAD}" y="${y + 18 + j * 17}">${esc(k)}</text>`).join('')}<text class="bs" x="${W - PAD}" y="${y + 18}" text-anchor="end">${esc(who)}</text>${note.map((k, j) => `<text class="bs" x="${PAD}" y="${y + 18 + lines.length * 17 + j * 16}">${esc(k)}</text>`).join('')}</g>`);
       y += h;
-    }
-    y += 32;
+    } else segs.push({ y0: y, y1: y });
+    y += 25;
     draw(eventsOf(view, way, i, { isOpen, altOpen }), new Map(), `${way.key}:${i}`);
+    segs[i].y1 = y;
   });
   const H = Math.ceil(y + 4);
   const life = named.map(l => `<line class="life" x1="${X(l.id)}" y1="0" x2="${X(l.id)}" y2="${H}"/>`).join('');
-  return { W, headH, H, head, body: `${life}${under.join('')}${P.join('')}` };
+  return { W, headH, H, head, body: `${life}${under.join('')}${P.join('')}`, segs };
 }
 
 /** 圖裡出現了哪幾種線：圖例只列用到的。 */

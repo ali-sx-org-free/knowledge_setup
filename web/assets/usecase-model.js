@@ -162,10 +162,27 @@ export function lanesOf(way, view) {
 }
 
 // ------------------------------------------------------------------ 一段請求 → 事件
+/** 一串步驟走到第 j 步時剛進入一條分支：返回分支的名稱，否則 null。 */
+export const enters = (way, items, j) => { const p = items[j]?.p; return way.kind !== 'all' && p && p.key !== 'main' && p.name && items[j - 1]?.p !== p ? p.name : null; };
+/** 每一步是哪一次調用裡做的：Map(uid → { from, to })，都是泳道 ID。頁面用來寫「誰 → 誰」。 */
+export function callersOf(events) {
+  const out = new Map();
+  const walk = (list, stack) => {
+    for (const e of list) {
+      if (e.t === 'enter' || e.t === 'call') stack.push({ from: e.from, to: e.to });
+      else if (e.t === 'ret') { const i = stack.map(f => f.to).lastIndexOf(e.from); if (i > 0) stack.length = i; }
+      else if (e.s && !out.has(e.uid)) out.set(e.uid, [...stack].reverse().find(f => f.to === e.on) || stack[stack.length - 1] || null);
+      if (e.list) for (const x of e.list) walk(x.events, [...stack]);
+    }
+  };
+  walk(events, []);
+  return out;
+}
 /**
  * 事件：enter 入口、call 調用、ret 返回、box 一步、ref 收起的子用例、open / close 展開的子用例、alts 分支（只在全部路徑）、missing 找不到的步驟、end 請求結束。
  * 每段重新開始，不接著上一段。o.isOpen(key, depth)：子用例展開了沒有；o.altOpen(key)：分支點開了沒有。
- * uid 在一種走法裡唯一（同一步可以走好幾次）；key 是顯示編號。
+ * uid 在一段裡唯一（同一步可以走好幾次）；key 是顯示編號。incKey 是「走法:第幾段:uid」：同一個子用例出現好幾次時，展開其中一次不影響別的。
+ * cond：剛走進一條分支時，這條分支的名稱（為什麼走這裡）；全部路徑另外標了分支，不重複。
  */
 export function eventsOf(view, way, segIndex, { isOpen = () => false, altOpen = () => false } = {}) {
   const seg = way.segs[segIndex];
@@ -189,18 +206,19 @@ export function eventsOf(view, way, segIndex, { isOpen = () => false, altOpen = 
       const key = prefix ? `${prefix}.${p.key === 'main' ? s.n : `${p.id || p.key}.${s.n}`}` : it.key;
       const lane = laneOfStep(s);
       const own = j === 0 && skipVia ? null : s.via;
+      const cond = enters(way, list, j);
       if (s.kind !== 'include') {
         sink.push(...stack.reach(lane, own));
-        sink.push({ t: 'box', on: lane, s, key, uid: id, branch: p.key !== 'main', depth });
+        sink.push({ t: 'box', on: lane, s, key, uid: id, branch: p.key !== 'main', depth, ...(cond ? { cond } : {}) });
       } else {
         const cid = idOf(s.usecase);
         const c = view.children?.[cid];
         const can = !!c && !chain.includes(cid);
-        const incKey = `${prefix || depth ? 'inc' : p.key}:${key}`;
+        const incKey = `${way.key}:${segIndex}:${id}`;
         const m = can ? childMain(view, cid) : null;
         const open = can && isOpen(incKey, depth + 1);
         sink.push(...stack.reach(lane, own || (j === 0 && skipVia ? null : m?.steps[0]?.via) || null));
-        const e = { on: lane, s, key, uid: id, incKey, depth, can, branch: p.key !== 'main' };
+        const e = { on: lane, s, key, uid: id, incKey, depth, can, branch: p.key !== 'main', ...(cond ? { cond } : {}) };
         if (!open) sink.push({ t: 'ref', lanes: s.usecase?.systems?.length ? s.usecase.systems.map(idOf) : [lane], ...e });
         else {
           sink.push({ t: 'open', ...e });

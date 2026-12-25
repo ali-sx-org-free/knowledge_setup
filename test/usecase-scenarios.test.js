@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, makeStore, ADMIN } from './helpers.js';
 import { parseUsecase, pathJson, normalizePathInput, bodyWithPath, lintUsecase, traceCard, traceMarkdown, usecaseView, parseBranchHeading } from '../src/services/usecase.js';
-import { waysOf, eventsOf, mermaidOf, SCENARIO_LIMITS } from '../web/assets/usecase-model.js';
+import { waysOf, eventsOf, callersOf, mermaidOf, SCENARIO_LIMITS } from '../web/assets/usecase-model.js';
 import { sequenceDiagram, sequenceFile, mermaidWords } from '../web/assets/usecase-diagram.js';
 import { webT } from '../src/i18n/web.js';
 import { skeleton, USECASE_TEMPLATE } from '../src/store/doc-templates.js';
@@ -177,6 +177,34 @@ test('時序圖：同步請求有返回，定時任務沒有；執行條配對�
   for (const m of bars) assert.ok(Number(m[2]) > 0 && Number(m[1]) + Number(m[2]) <= d.H, m[0]);
   assert.equal((text.match(/業務已完結/g) || []).length, 1);
   assert.equal((text.match(/業務還沒完結/g) || []).length, 2);
+});
+
+test('讀圖的線索：走進分支時寫明是哪種情況，每一步知道是誰調用誰；同一步、同一個子用例出現好幾次也分得清', async () => {
+  const v = view(await booking(), BODY);
+  const way = waysOf(v, {})[0];
+  const conds = i => eventsOf(v, way, i).filter(e => e.t === 'box').map(e => [e.key, e.cond ?? null]);
+  assert.deepEqual(conds(1), [['3', null], ['3a.1', '參觀者已確認'], ['2', null]], '只寫在走進分支的第一步');
+  assert.deepEqual(conds(2).map(x => x[1]), [null, null, null]);
+  const all = waysOf(v, {}).find(w => w.key === 'all');
+  assert.ok(!JSON.stringify(eventsOf(v, all, 0, { altOpen: () => true })).includes('"cond"'), '全部路徑另外標了分支，不重複');
+  const svg = sequenceDiagram(v, way, { t, width: 900 }).body;
+  assert.equal((svg.match(/class="cd"/g) || []).length, 1);
+  assert.match(svg, /參觀者已確認/);
+
+  // 誰 → 誰：入口來的算發起方調用；嵌套調用裡的一步算上一個系統調用；返回以後回到入口那一次
+  const name = id => ({ 'S-ORD-0001': '預約服務', 'S-INV-0001': '名額服務' })[id] || (/調度服務/.test(id) ? '調度服務' : id);
+  const by = callersOf(eventsOf(v, way, 2));
+  assert.deepEqual([...by.values()].map(x => `${name(x.from)}→${name(x.to)}`), ['調度服務→預約服務', '預約服務→名額服務', '調度服務→預約服務']);
+
+  // 同一個子用例在兩次請求裡各走一次：展開其中一次，另一次還是一步
+  const child = { id: 'DOC-1', paths: [{ key: 'main', steps: [{ n: 1, kind: 'step', system: { id: 'S-B', name: '乙' }, text: '子步驟' }] }] };
+  const inc = { n: 2, kind: 'include', usecase: { id: 'DOC-1', title: '子', systems: [{ id: 'S-B', name: '乙' }] }, text: '子用例' };
+  const twice = { paths: [{ key: 'main', steps: [{ n: 1, kind: 'step', system: { id: 'S-A', name: '甲' }, text: '一步' }, inc] }], children: { 'DOC-1': child }, scenarios: [{ name: '兩次', requests: ['第一次', '第二次'].map(x => ({ name: x, steps: ['1', '2'], path: null })) }] };
+  const w = waysOf(twice, {})[0];
+  const keys = w.segs.map((_, i) => eventsOf(twice, w, i).find(e => e.t === 'ref').incKey);
+  assert.deepEqual(keys, ['s1:0:1', 's1:1:1']);
+  const isOpen = k => k === keys[1];
+  assert.deepEqual(w.segs.map((_, i) => eventsOf(twice, w, i, { isOpen }).some(e => e.t === 'open')), [false, true]);
 });
 
 test('全部路徑：同一步分出的分支互斥；去向按作者寫的畫，沒寫就說沒寫', async () => {
