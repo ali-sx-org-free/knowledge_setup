@@ -1,68 +1,25 @@
 // 對外問答後台的表單，用真實瀏覽器（Chromium）連真實服務走一遍：填寫 → 保存 → 重新打開核對，出錯時看提示在哪裡、版面有沒有移位。
 // 其他測試都是直接調 API，後台頁面自己送錯資料時攔不住（v0.15.0～v0.16.0 的「回答設置」因此一直存不了）。
-// 沒有瀏覽器時：本機跳過；CI 上算失敗，不能悄悄略過。安裝：npx playwright-core install --only-shell chromium
-import test, { before, after } from 'node:test';
+// 共用部分（啟動、登入、記下寫入和腳本錯誤）在 test/ui.js。
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { startServer } from './helpers.js';
+import { uiSuite } from './ui.js';
 
-let browser = null;
-let why = '';
-try { browser = await chromium.launch(); } catch (err) {
-  if (process.env.CI) throw err;
-  why = `沒有可用的 Chromium：${String(err.message).split('\n')[0]}`;
-}
-const ui = (name, fn) => test(name, { skip: !browser && why, timeout: 60000 }, fn);
-
+const { ui, open: openPage, server } = await uiSuite({ start: { env: { PUBLIC_QA_PORT: '0' } }, setup: s => s.admin('POST', '/admin/api/seed') });
 const API = '/api/v1/qa-services';
-let s;
-let context;
 let n = 0;
 
-before(async () => {
-  if (!browser) return;
-  s = await startServer({ env: { PUBLIC_QA_PORT: '0' } });
-  await s.admin('POST', '/admin/api/seed');
-  context = await browser.newContext({ locale: 'zh-TW', viewport: { width: 1280, height: 900 } });
-  context.setDefaultTimeout(10000);
-  const login = await context.request.post(`${s.base}/admin/api/login`, { data: { password: 'test-admin-pass' } });
-  assert.equal(login.status(), 200);
-});
-after(async () => {
-  await browser?.close();
-  await s?.close();
-});
-
-/** 建一個服務並打開指定分頁。writes 記下頁面送出的寫入請求和狀態碼，errors 記下頁面的腳本錯誤。 */
+/** 建一個服務並打開指定分頁。 */
 async function open(t, tab, body = {}) {
   n += 1;
+  const s = server();
   const created = await s.admin('POST', API, { name: `測試服務 ${n}`, slug: `ui-test-${n}`, page: { title: '測試頁面', contact: '400-000-0000' }, ...body });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const id = created.body.data.id;
   const url = `${API}/${id}`;
-  const page = await context.newPage();
-  t.after(() => page.close());
-  const writes = [];
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('response', r => {
-    const q = r.request();
-    if (q.method() !== 'GET') writes.push({ method: q.method(), path: new URL(q.url()).pathname, body: q.postDataJSON(), status: r.status() });
-  });
-  const goto = async (name = tab) => {
-    await page.goto('about:blank');
-    await page.goto(`${s.base}/#public-qa/${id}/${name}`);
-    await page.waitForSelector('#qa-tab > *');
-  };
-  await goto();
-  const sent = (method, path = url) => writes.filter(w => w.method === method && w.path === path);
-  /** 點按鈕，等這次寫入有結果，返回請求內容；不是 2xx 就把服務的說明報出來。 */
-  const submit = async (button, method = 'PATCH', path = url) => {
-    const [res] = await Promise.all([page.waitForResponse(r => r.request().method() === method && new URL(r.url()).pathname === path), page.click(button)]);
-    assert.ok(res.ok(), `${method} ${path} 返回 ${res.status()}：${await res.text()}\n送出：${res.request().postData()}`);
-    return res.request().postDataJSON();
-  };
-  return { id, url, page, goto, sent, submit, errors, service: async () => (await s.admin('GET', url)).body.data };
+  const p = await openPage(t, `public-qa/${id}/${tab}`);
+  const goto = async (name = tab) => { await p.goto(`public-qa/${id}/${name}`); await p.page.waitForSelector('#qa-tab > *'); };
+  await p.page.waitForSelector('#qa-tab > *');
+  return { ...p, id, url, goto, sent: (method, path = url) => p.sent(method, path), submit: (button, method = 'PATCH', path = url) => p.submit(button, method, path), service: async () => (await s.admin('GET', url)).body.data };
 }
 
 const SAVE = '#qa-prompt .qa-savebar button.primary';
@@ -86,7 +43,6 @@ ui('回答設置：短、適中、長都以數字送出並保存；測試問題�
     assert.strictEqual(svc.answer.length, length);
     assert.deepEqual(svc.prompt.testQuestions, question ? [question] : []);
   }
-  assert.deepEqual(p.errors, []);
 });
 
 ui('回答設置：自訂長度 250 只改受眾時保留', async t => {
@@ -116,7 +72,6 @@ ui('回答設置：模型、列出處、追問、記缺口和進階提示詞，�
   assert.deepEqual(svc.answer, { length: 200, citations: 'none', followUps: 0, recordGaps: false });
   assert.equal(svc.prompt.model, 'test/other-model');
   assert.deepEqual(svc.prompt.terms, { ATP: '可承諾量' });
-  assert.deepEqual(p.errors, []);
 });
 
 ui('比一比：沒有問題時只在比較區域提示，不發請求，兩欄不動，已填的還在，接著能直接保存', async t => {
@@ -185,7 +140,6 @@ ui('頁面文字：兩種語言的文字和基本設定一次保存，重新打�
   for (const [k, x] of Object.entries({ ...zh, ...base })) assert.equal(await v(k), x, k);
   await p.page.click('#qa-page [data-lang=en]');
   for (const [k, x] of Object.entries(en)) assert.equal(await v(k), x, `en ${k}`);
-  assert.deepEqual(p.errors, []);
 });
 
 ui('頁面文字：沒保存就切換語言，基本設定的修改還在，保存後重新打開也在', async t => {
@@ -208,7 +162,6 @@ ui('頁面文字：沒保存就切換語言，基本設定的修改還在，保�
   await same('重新打開');
   const svc = await p.service();
   assert.deepEqual({ name: svc.name, slug: svc.slug, color: svc.page.color.toLowerCase(), languages: svc.page.languages, defaultLanguage: svc.page.defaultLanguage }, { ...base, languages: ['zh-TW', 'zh-CN'], defaultLanguage: 'zh-CN' });
-  assert.deepEqual(p.errors, []);
 });
 
 ui('保存失敗的提示：在三張雙欄表單裡都橫跨兩欄，左右兩欄的左右位置和寬度不變，已填的還在', async t => {
@@ -252,7 +205,6 @@ ui('誰能問：公開、次數上限和保留天數保存後重新打開都在�
   await save();
   await p.page.waitForSelector('#dialog[open] .copy-row code');
   assert.match(await p.page.textContent('#dialog .copy-row code'), /^\S{4,32}$/);
-  assert.deepEqual(p.errors, []);
 });
 
 ui('開放範圍的五條規則：在對話框裡改，重新打開都在', async t => {
@@ -276,19 +228,17 @@ ui('開放範圍的五條規則：在對話框裡改，重新打開都在', asyn
   assert.deepEqual(await dialog('types', async d => { const on = [await d.locator('[name=atype][value=規則]').isChecked(), await d.locator('[name=allowL1]').isChecked()]; await close(); return on; }), [false, true]);
   assert.equal(await dialog('blocked', async d => { const x = await d.locator('[name=blocked]').inputValue(); await close(); return x; }), '天眼系統\nWMS');
   assert.equal(await dialog('guard', async d => { const on = await d.locator('[name=humanConfirmOnly]').isChecked(); await close(); return on; }), true);
-  assert.deepEqual(p.errors, []);
 });
 
 ui('新建服務：填好名稱、鏈接名、受眾和聯繫方式，建立後設定頁上都在', async t => {
   const p = await open(t, 'overview');
-  await p.page.goto(`${s.base}/#public-qa`);
+  await p.page.goto(`${server().base}/#public-qa`);
   await p.page.click('#qa-new');
   const input = { name: '新建的服務', slug: 'ui-created', audience: '供應商', contact: '郵箱 help@example.com' };
   for (const [k, x] of Object.entries(input)) await p.page.fill(`#dialog-content [name=${k}]`, x);
   await p.submit('#dialog-action', 'POST', API);
   await p.page.waitForURL(/#public-qa\/SVC-\d+$/);
   const id = p.page.url().split('/').at(-1);
-  const svc = (await s.admin('GET', `${API}/${id}`)).body.data;
+  const svc = (await server().admin('GET', `${API}/${id}`)).body.data;
   assert.deepEqual({ name: svc.name, slug: svc.slug, audience: svc.audience, contact: svc.page.contact }, input);
-  assert.deepEqual(p.errors, []);
 });

@@ -310,10 +310,9 @@ async function importDialog(folder) {
       location.hash = `doc-edit/${r.data.id}`;
     }
   });
-  const fill = text => {
-    const { title } = stripFrontMatter(text);
-    if (title && !$('#imp-title').value) $('#imp-title').value = title.slice(0, 40);
-  };
+  // 標題從內容或檔名帶出；換一個檔案時跟著換，使用者自己改過的不動
+  let auto = '';
+  const setTitle = title => { if (title && (!$('#imp-title').value || $('#imp-title').value === auto)) $('#imp-title').value = auto = title.slice(0, 40); };
   const state = (html, cls = '') => ($('#imp-state').innerHTML = html ? `<p class="notice ${cls}">${html}</p>` : '');
   $('#imp-file').onchange = async e => {
     const f = e.target.files[0];
@@ -325,7 +324,7 @@ async function importDialog(folder) {
       try {
         const r = await convertFile(f);
         $('#imp-body').value = r.body;
-        $('#imp-title').value = (r.title || f.name.replace(/\.[^.]+$/, '')).slice(0, 40);
+        setTitle(r.title || f.name.replace(/\.[^.]+$/, ''));
         state(`${esc(t('已從 {format} 轉換：{n} 個章節。請在編輯器中核對排版。', { format: r.format === 'pdf' ? 'PDF' : 'Word', n: (r.body.match(/^#{2,3}\s/gm) || []).length }))}${r.warnings?.length ? `<br>${r.warnings.map(esc).join('<br>')}` : ''}`, r.warnings?.length ? 'warn' : '');
       } catch (err) { state(esc(err.message), 'warn'); }
       return;
@@ -333,9 +332,9 @@ async function importDialog(folder) {
     if (f.size > 1024 * 1024) return toast(t('檔案超過 1 MB，請拆分成多篇文檔'));
     const text = await f.text();
     $('#imp-body').value = text;
-    if (!$('#imp-title').value) $('#imp-title').value = (stripFrontMatter(text).title || f.name.replace(/\.[^.]+$/, '')).slice(0, 40);
+    setTitle(stripFrontMatter(text).title || f.name.replace(/\.[^.]+$/, ''));
   };
-  $('#imp-body').addEventListener('change', e => fill(e.target.value));
+  $('#imp-body').addEventListener('change', e => setTitle(stripFrontMatter(e.target.value).title));
 }
 
 /** AI 起草：選模板、寫要求、選主體；內容只取這些主體 L0、L1 的知識並附引用，結果是草稿。preset：{ template, folder, subjects }。 */
@@ -2026,9 +2025,12 @@ async function pageEdit({ param }) {
     try {
       const r = await put(`/api/v1/docs/${enc(id)}/draft`, { ...data, etag: state.etag });
       state.etag = r.data.etag;
-      state.dirty = false;
-      local.del(key);
-      setSaveState(t('已保存 · {time}', { time: fmtTime(new Date().toISOString()) }));
+      // 等保存返回的途中又改了：這部分還沒有存，仍算未保存；已經離開編輯器時看瀏覽器裡的暫存
+      const later = root.isConnected ? collect() : local.get(key)?.data;
+      state.dirty = !!later && JSON.stringify(later) !== JSON.stringify(data);
+      if (!state.dirty) local.del(key);
+      else if (!root.isConnected) local.set(key, { at: new Date().toISOString(), etag: state.etag, data: later });
+      if (root.isConnected) setSaveState(state.dirty ? t('有未保存的修改') : t('已保存 · {time}', { time: fmtTime(new Date().toISOString()) }));
       lint();
       if (!quiet) toast(t('草稿已保存'));
       cache.docList = null;
@@ -2207,7 +2209,7 @@ async function templateDialog(id) {
 }
 
 async function templateEditor(id) {
-  const source = id ? (await get(`/api/v1/doc-templates/${enc(id)}?source=1`)).data.source : {
+  const source = id ? (await get(`/api/v1/doc-templates/${enc(id)}?source=1`)).source : {
     name: '新模板', purpose: '管理', objectKind: '知識文檔', approval: 'owner', reviewEveryDays: 180, immutable: false, defaultFolder: '通用', description: '一句話說明什麼時候用這個模板',
     fields: [{ key: 'effectiveFrom', label: '生效日期', type: 'date', required: true }],
     sections: [{ heading: '目的', required: true, guidance: '為什麼需要這份文檔' }, { heading: '內容', required: true }]

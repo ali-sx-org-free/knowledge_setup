@@ -5,7 +5,7 @@
 //  - 校驗 Action 直接改種類成取值的對話框（按場景分組，表結構組批量確認，SQL 組逐個打開編輯器）。
 import { $, $$, esc, toast, modal, showError, get, post, put, api, pill, table, field, input, select, textarea, fmtTime } from './core.js';
 import { t, tk, tv } from './i18n.js';
-import { locatorGroups, renderExample, typedValue, specText } from './power.js';
+import { locatorGroups, renderExample, typedValue, specText, guardOutputs, keptKinds } from './power.js';
 
 // ------------------------------------------------------------------ 純函數（test/fetch-ui.test.js）
 /** 答案裡的引用：實時值、文檔原文、知識各用一種顏色。 */
@@ -263,7 +263,7 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
       : `${input(`in:${name}`, value ?? '', `placeholder="${esc(spec.default !== undefined && spec.default !== null ? t('留空用預設 {value}', { value: spec.default }) : t('必填'))}" spellcheck="false"`)}<span class="cell-sub ed-example" data-for="${esc(name)}"></span>`;
     return `<tr><td class="mono">${esc(name)}${name === sqlName ? ` ${pill('SQL', 'blue')}` : ''}<span class="cell-sub">${esc(specText(spec))}</span></td><td class="wrap muted">${esc(spec.description || '')}</td><td class="ed-val">${ctl}</td></tr>`;
   });
-  const guardNames = Object.keys(outputs);
+  const guardNames = guardOutputs(outputs, guardBy);
   const guardRows = guardNames.map(name => {
     const g = guardBy.get(name);
     const rule = g ? (g.nonEmpty ? 'nonEmpty' : 'equals') : '';
@@ -272,7 +272,7 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
 
   const html = `<div class="ed-root fe-root">${problems.length ? `<div class="notice warn"><ul class="problem-list">${problems.map(p => `<li class="${p.level}">${esc(p.text)}</li>`).join('')}</ul></div>` : ''}${notes.length ? `<div class="notice"><ul class="problem-list">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
     <div class="ed-section"><h4 class="dialog-h">${esc(t('1. 基本'))}</h4>
-      <div class="field-pair">${field(t('名稱'), input('name', base.name || '', `placeholder="${esc(t('例如：按補貨單號查明細'))}"`))}${field(t('適用的客體種類'), select('objectKind', kinds.map(k => [k, tv(k)]), kind))}</div>
+      <div class="field-pair">${field(t('名稱'), input('name', base.name || '', `placeholder="${esc(t('例如：按補貨單號查明細'))}"`))}${field(t('適用的客體種類'), select('objectKind', [...new Set([...kinds, kind])].map(k => [k, tv(k)]), kind))}</div>
       <div class="field-pair">${field(t('說明（選填）'), input('description', base.description || ''))}${field(t('誰可以調用'), select('permission', ['consumer', 'contributor', 'owner'].map(r => [r, ctx.mapText(ctx.ROLE_TEXT, r)]), base.kind === '取值' ? base.permission || 'consumer' : 'consumer'))}</div>
       <div class="field-pair fe-top">${field(t('能回答的問題（一行一個，2～5 個）'), textarea('questions', (base.answers?.questions || []).join('\n'), `rows="3" placeholder="${esc(t('例如：補貨單 RO2026121800012 到哪一步了？'))}"`))}${field(t('關鍵詞（逗號分隔）'), input('keywords', (base.answers?.keywords || []).join('，'), `placeholder="${esc(t('例如：補貨單，狀態，進度'))}"`))}</div></div>
     <div class="ed-section"><h4 class="dialog-h">${esc(t('2. 客體定位怎麼拆'))}</h4>
@@ -316,17 +316,17 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
   };
   function readDef(n) {
     if (!root()?.querySelector(`[name="${CSS.escape(`d.type:${n}`)}"]`)) return null;
-    const d = { name: n, label: val(`d.label:${n}`).trim() || null, type: val(`d.type:${n}`), required: true };
+    const old = defsBy.get(n);
+    const d = { name: n, label: val(`d.label:${n}`).trim() || null, type: val(`d.type:${n}`), required: old ? old.required !== false : true };
     const pattern = val(`d.pattern:${n}`).trim();
     if (pattern) d.pattern = pattern;
     const en = splitList(val(`d.enum:${n}`));
-    if (en.length) d.enum = en;
+    if (en.length) d.enum = String(en) === String(old?.enum || []) ? old.enum : en; // 沒改時保留原值（數字不變成文字）
     const objects = val(`d.objects:${n}`);
     const file = val(`d.file:${n}`).trim();
     if (objects || file) d.from = { ...(objects ? { objects } : {}), ...(file ? { file, match: splitList(val(`d.match:${n}`)), value: val(`d.value:${n}`).trim() || null } : {}) };
     const ex = val(`d.example:${n}`).trim();
     if (ex) d.example = ex;
-    const old = defsBy.get(n);
     if (old?.default !== undefined) d.default = old.default;
     if (old?.labels) d.labels = old.labels;
     return d;
@@ -381,14 +381,15 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
     return {
       ...(base.id ? { id: base.id } : {}),
       name: val('name').trim(), kind: '取值', pipelineId, description: val('description').trim() || null,
-      objectKinds: [val('objectKind')], permission: val('permission'),
+      objectKinds: keptKinds(base, kind, val('objectKind')), permission: val('permission'),
       rpa: { sceneId, revision: revision.number, contentHash: revision.contentHash, loginRole: contract.loginRole || null, inputs, ...(sqlName ? { sqlInput: sqlName } : {}) },
       locator: pattern ? { pattern, example: val('example').trim() || null } : null,
       check: { mode: 'exists', expect },
       inputs: defs(),
-      result: { shape: val('shape'), maxRows: Number(val('maxRows')) || 20, fields, primary: fields.some(f => f.name === primary) ? primary : fields[0]?.name || null },
+      result: { ...Object.fromEntries(['table', 'path', 'output'].filter(k => base.result?.[k]).map(k => [k, base.result[k]])), shape: val('shape'), maxRows: Number(val('maxRows')) || 20, fields, primary: fields.some(f => f.name === primary) ? primary : fields[0]?.name || null },
       answers: { questions: val('questions').split('\n').map(x => x.trim()).filter(Boolean), keywords: splitList(val('keywords')) },
-      cacheSec: base.cacheSec ?? 60
+      cacheSec: base.cacheSec ?? 60,
+      limits: base.limits || null
     };
   };
   const bodyOf = () => {

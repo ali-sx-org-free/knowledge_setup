@@ -90,7 +90,9 @@ export function toast(text, ms = 3200, action = null) {
  * 打開對話框。action = { label, run }：主按鈕；run 返回 true 時不關閉。
  * opts.wide 寬版；opts.secondary = { label, run } 次按鈕；opts.note 頁腳左側的說明（例如按下主按鈕代表什麼）。
  */
+let dialogSeq = 0;
 export function modal(title, html, action, opts = {}) {
+  const seq = ++dialogSeq;
   $('#dialog-title').textContent = title;
   // 上一個對話框掛在內容容器上的事件不留給下一個
   for (const k of ['onclick', 'onchange', 'oninput']) $('#dialog-content')[k] = null;
@@ -109,9 +111,10 @@ export function modal(title, html, action, opts = {}) {
     btn.textContent = a.label;
     btn.onclick = async () => {
       btn.disabled = true;
+      $('.form-error', $('#dialog-content'))?.remove(); // 再按一次時清掉上一次的錯誤
       try {
         const keep = await a.run();
-        if (keep !== true) $('#dialog').close();
+        if (keep !== true && seq === dialogSeq) $('#dialog').close(); // run 裡又打開了別的對話框時，不把它關掉
       } catch (err) {
         showError(err, $('#dialog-content'));
       } finally {

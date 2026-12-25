@@ -45,7 +45,7 @@ export async function startServer({ env = {}, fetchImpl, dataDir, executions } =
   const keyFor = async (kind, role, name = `${kind}-${role}`) => {
     const r = await admin('POST', '/admin/api/keys', { name, kind, role });
     const secret = r.body.data.secret;
-    return (method, p, body) => call(method, p, body, { authorization: `Bearer ${secret}` });
+    return Object.assign((method, p, body) => call(method, p, body, { authorization: `Bearer ${secret}` }), { secret });
   };
   return { srv, base, call, admin, keyFor, dataDir, close: () => srv.close() };
 }
