@@ -8,6 +8,9 @@ import { tr } from '../i18n/index.js';
 export const VIEW_SCOPES = ['subjects', 'assertions', 'objects', 'relations', 'queue', 'docs'];
 const MAX_VIEWS = 50;
 const PREF_KEYS = { ownerName: 'string', singleKeys: 'boolean', railNav: 'boolean' };
+// 用例頁的風格（docs/design/usecase-style.md）：每篇用例各自記住讀者選的，{ 文檔編號: 風格 }；和預設相同的不記
+const USECASE_STYLES = ['classic', 'new'];
+const MAX_USECASE_STYLES = 1000;
 
 const invalid = message => new HttpError(400, message, 'invalid_input');
 
@@ -58,7 +61,21 @@ export class Prefs {
       if (type === 'string' && [...v.trim()].length > 40) throw invalid(tr('{field} 最長 {n} 字', { field: k, n: 40 }));
       prefs[k] = type === 'string' ? v.trim() : v;
     }
+    if (patch.usecaseStyle !== undefined) prefs.usecaseStyle = this.mergeUsecaseStyle(prefs.usecaseStyle, patch.usecaseStyle);
     return this.write(principal, { ...cur, prefs }).prefs;
+  }
+
+  /** 只改傳入的用例，null 是改回預設；超過上限時丟掉最早選的。 */
+  mergeUsecaseStyle(before = {}, patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw invalid(tr('{field} 必須為 {values}', { field: 'usecaseStyle', values: 'object' }));
+    const out = new Map(Object.entries(before));
+    for (const [id, style] of Object.entries(patch)) {
+      if (!/^DOC-\d{1,9}$/.test(id)) throw invalid(tr('{field} 必須為 {values}', { field: 'usecaseStyle', values: 'DOC-0001' }));
+      if (style !== null && !USECASE_STYLES.includes(style)) throw invalid(tr('{field} 必須為 {values}', { field: id, values: USECASE_STYLES.join(' / ') }));
+      out.delete(id);
+      if (style) out.set(id, style);
+    }
+    return Object.fromEntries([...out].slice(-MAX_USECASE_STYLES));
   }
 
   setViews(principal, scope, views) {
