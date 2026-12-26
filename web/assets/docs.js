@@ -5,11 +5,13 @@ import { $, $$, esc, icon, setHeading, toast, modal, closeModal, showError, down
 import { t, tk, tv, td, locale } from './i18n.js';
 import { qaMembershipHtml } from './public-qa.js';
 import { renderMarkdown, parseSections } from './markdown.js';
-import { savedViews, saveViews } from './workspace.js';
+import { savedViews, saveViews, prefsNow, savePrefs } from './workspace.js';
 import { setPageKeys, kbd } from './keys.js';
 import { parseSort, sortDocs, groupDocs, GROUP_KEYS, statusGroupOf, waitingDays, clip, queuePosition, uniqueIds } from './docs-list-core.js';
 import { mountUcReviews, reviewCache, reviewLinksHtml } from './uc-review.js';
 import { usecaseArticleHtml, usecasePrintHtml, mountUsecaseView, usecaseTrailHtml, usecaseResume } from './usecase-view.js';
+import { classicArticleHtml, mountClassicView } from './usecase-classic.js';
+import { defaultStyle, styleOf } from './usecase-style.js';
 import { isUsecaseTpl, trustPanel, pathSubjectsPanel, hierarchyPanel, usecaseNotes, bindUsecaseActions, traceCardDialog, settleHtml, settleKeys, loadSettle, nestingPublishHtml, withUsecasesPicked, usecaseListBrief, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
 import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, filePreviewHtml, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
 
@@ -1541,6 +1543,16 @@ async function downloadMd(d, { version, draft } = {}) {
   download(`${d.id}-${d.title.replace(/[\\/:*?"<>|]+/g, '-')}${version ? `-v${version}` : ''}.md`, await res.text(), 'text/markdown;charset=utf-8');
 }
 
+// 用例頁的風格：舊用例預設原版，其他預設新版；讀者自己選的記在個人偏好裡，只影響自己（usecase-style.js）
+const usecaseStyle = (d, way = null) => styleOf(d, { chosen: prefsNow().prefs?.usecaseStyle, way });
+const styleSwitch = cur => `<div class="segmented" id="uc-style" role="group" aria-label="${esc(t('顯示風格'))}" title="${esc(t('只改你自己看到的，每篇用例各自記住；不影響其他人，也不改文檔'))}">${[['classic', t('原版')], ['new', t('新版')]].map(([k, l]) => `<button type="button" data-uc-style="${k}" class="${k === cur ? 'active' : ''}" aria-pressed="${k === cur}">${esc(l)}</button>`).join('')}</div>`;
+/** 選了一種風格：記住，重新打開這一頁。選的就是預設時不記，以後預設變了跟著變。地址只留版本、草稿和顯示方式：走法只屬於新版。 */
+async function chooseStyle(d, style) {
+  await savePrefs({ usecaseStyle: { [d.id]: style === defaultStyle(d) ? null : style } });
+  const q = new URLSearchParams([...hashParams()].filter(([k]) => ['version', 'draft', 'view'].includes(k)));
+  go(`doc/${d.id}${String(q) ? `?${q}` : ''}`);
+}
+
 async function pageDoc({ param }) {
   const [id, ...rest] = String(param || '').split('?')[0].split('/');
   const anchor = rest.length ? rest.join('/') : null;
@@ -1571,7 +1583,10 @@ async function pageDoc({ param }) {
   if (d.version && !obsolete && isReviewer(d)) more.push(`<button type="button" data-act="obsolete" class="danger-text">${t('廢止')}</button>`);
   if (me()?.isAdmin) more.push(`<button type="button" data-act="remove" class="danger-text">${t('刪除（管理員）')}</button>`);
   const usecase = !!d.usecase;
-  setActions(`<div class="actions" id="doc-actions">${usecase ? `${d.usecase.stats.guess ? `<span class="uc-mark guess">${esc(t('〈推測 {n}〉', { n: d.usecase.stats.guess }))}</span>` : ''}${d.usecase.stats.untraced ? `<span class="uc-mark untraced">${esc(t('〈未追蹤 {n}〉', { n: d.usecase.stats.untraced }))}</span>` : ''}<button class="button" id="doc-side-toggle" aria-expanded="${String(local.get('usecase.side') ?? window.innerWidth >= 1680)}" title="${esc(t('可信度、用例層級、經過的主體、附件、版本和文檔資訊'))}">${t('資訊欄')}</button>` : ''}<button class="button" id="doc-history">${t('歷史與差異')}</button>${usecase ? `<button class="button" data-act="uc-card">${t('用例卡（智能體）')}</button>` : ''}${d.git?.url ? `<a class="button" href="${esc(d.git.url)}" target="_blank" rel="noopener noreferrer">${t('在 Git 中查看')}</a>` : `<button class="button" id="doc-git">${t('在 Git 中查看')}</button>`}<details class="menu"><summary class="button">${t('導出')}</summary><div class="menu-list"><button type="button" data-act="md">${t('下載 Markdown')}</button><button type="button" data-act="print">${t('打印 / 存為 PDF')}</button></div></details>${more.length ? `<details class="menu"><summary class="button">${t('更多')}</summary><div class="menu-list">${more.join('')}</div></details>` : ''}${editable ? `<a class="button primary" href="#doc-edit/${esc(d.id)}">${esc(editLabel)}</a>` : ''}</div>`);
+  const style = usecase ? usecaseStyle(d, p.get('way')) : null;
+  const classic = style === 'classic';
+  const modern = style === 'new';
+  setActions(`<div class="actions" id="doc-actions">${usecase ? styleSwitch(style) : ''}${modern ? `${d.usecase.stats.guess ? `<span class="uc-mark guess">${esc(t('〈推測 {n}〉', { n: d.usecase.stats.guess }))}</span>` : ''}${d.usecase.stats.untraced ? `<span class="uc-mark untraced">${esc(t('〈未追蹤 {n}〉', { n: d.usecase.stats.untraced }))}</span>` : ''}<button class="button" id="doc-side-toggle" aria-expanded="${String(local.get('usecase.side') ?? window.innerWidth >= 1680)}" title="${esc(t('可信度、用例層級、經過的主體、附件、版本和文檔資訊'))}">${t('資訊欄')}</button>` : ''}<button class="button" id="doc-history">${t('歷史與差異')}</button>${usecase ? `<button class="button" data-act="uc-card">${t('用例卡（智能體）')}</button>` : ''}${d.git?.url ? `<a class="button" href="${esc(d.git.url)}" target="_blank" rel="noopener noreferrer">${t('在 Git 中查看')}</a>` : `<button class="button" id="doc-git">${t('在 Git 中查看')}</button>`}<details class="menu"><summary class="button">${t('導出')}</summary><div class="menu-list"><button type="button" data-act="md">${t('下載 Markdown')}</button><button type="button" data-act="print">${t('打印 / 存為 PDF')}</button></div></details>${more.length ? `<details class="menu"><summary class="button">${t('更多')}</summary><div class="menu-list">${more.join('')}</div></details>` : ''}${editable ? `<a class="button primary" href="#doc-edit/${esc(d.id)}">${esc(editLabel)}</a>` : ''}</div>`);
 
   // ---- 審閱隊列（從文檔庫列表打開時）：第 i / n 篇、上一篇、下一篇；發布或退回後接著看下一篇
   const queue = session.get('docs.queue');
@@ -1615,7 +1630,7 @@ async function pageDoc({ param }) {
 
   // ---- 正文
   const renderMd = md => renderMarkdown(md, { resolveRef: refResolver(d.refs), assetUrl: assetUrlOf(d.id) }).html;
-  const html = usecase ? usecaseArticleHtml(d, renderMd) : renderMd(d.body);
+  const html = classic ? classicArticleHtml(d, renderMd) : usecase ? usecaseArticleHtml(d, renderMd) : renderMd(d.body);
   const fieldRows = (tpl?.fields || []).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields?.[f.key])}</dd>`).join('');
   const canReview = published && !obsolete && !historical && d.review && isReviewer(d);
   const chips = list => list.map(x => (x.missing ? refChip(x.id, { state: 'missing' }) : refChip(x.id, { label: x.name || (x.title ? `《${x.title}》` : null), lvl: x.level, state: x.status === '下線' || x.status === '已廢止' ? 'e1' : 'ok' }))).join('') || '<span class="muted">—</span>';
@@ -1635,17 +1650,17 @@ async function pageDoc({ param }) {
   const shownFields = ['actor', 'entry', 'trigger', 'goal', 'result', 'systems', 'process'];
   const infoRows = usecase ? (tpl?.fields || []).filter(f => !shownFields.includes(f.key)).map(f => `<dt>${esc(f.labelText)}</dt><dd>${fieldHtml(f, d.fields?.[f.key])}</dd>`).join('') : '';
   const infoPanel = usecase ? `<section class="panel doc-info"><details><summary>${esc(t('文檔資訊（編號、標籤、文件夾、檔案）'))}</summary><div class="panel-body doc-links"><dl class="kv"><dt>${t('編號')}</dt><dd class="mono">${esc(d.id)}</dd>${infoRows}${ownerRows}${placeRows}<dt>${t('模板')}</dt><dd>${esc(tpl?.label || d.template)}</dd></dl>${linksHtml(d.subjectInfo.filter(x => !onPath.has(x.id)), { all: false })}${organizeBtn}</div></details></section>` : '';
-  // 用例的正文要寬度：窄於 1680 時右欄預設收起，按「資訊欄」打開；選過的記住
-  const sideOn = !usecase || (local.get('usecase.side') ?? window.innerWidth >= 1680);
-  content().innerHTML = `<div id="doc-root"${usecase ? ' class="uc-doc"' : ''}>${queueBar}${usecase ? usecaseTrailHtml(d.id) : ''}<div class="doc-notes">${notes.join('')}<div id="qa-membership"></div></div><div class="doc-page${sideOn ? '' : ' side-off'}">
+  // 新版用例的正文要寬度：窄於 1680 時右欄預設收起，按「資訊欄」打開；選過的記住。原版的右欄一直都在
+  const sideOn = !modern || (local.get('usecase.side') ?? window.innerWidth >= 1680);
+  content().innerHTML = `<div id="doc-root"${modern ? ' class="uc-doc"' : ''}>${queueBar}${usecase ? usecaseTrailHtml(d.id) : ''}<div class="doc-notes">${notes.join('')}<div id="qa-membership"></div></div><div class="doc-page${sideOn ? '' : ' side-off'}">
     <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary && !usecase ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
-      ${usecase ? trustPanel(d, { reviewHtml }) + hierarchyPanel(d) + pathSubjectsPanel(d) : fieldsPanel}
+      ${usecase ? trustPanel(d, { reviewHtml: classic && d.review ? reviewCell(d) : reviewHtml }) + hierarchyPanel(d) + pathSubjectsPanel(d) : ''}${modern ? '' : fieldsPanel}
       ${docFilesPanel(d, { historical })}
-      ${usecase ? '' : linksPanel}
+      ${modern ? '' : linksPanel}
       ${d.object ? panel(t('以本文檔為依據（{n}）', { n: d.impact.total }), `<div class="panel-body" id="impact-body"><p class="muted">${t('載入中…')}</p></div>`, d.impact.total ? `<button type="button" class="text-btn" data-act="impact-all">${t('全部')}</button>` : '') : ''}
       ${panel(t('版本'), `<div class="panel-body">${timelineHtml(d, history, { compact: true })}</div>`, `<button type="button" class="text-btn" data-act="history">${t('比較')}</button>`)}
-      ${usecase ? infoPanel : ''}
+      ${modern ? infoPanel : ''}
     </aside></div></div>`;
 
   if (extractable) bindSelectionExtract(d);
@@ -1655,11 +1670,16 @@ async function pageDoc({ param }) {
   mountUcReviews($('#doc-prose'), { docId: d.id, canDrafts: canWrite(), draft: canWrite() && !historical && (draftMode || !d.version), scene: p.get('scene') });
   if (usecase) {
     bindUsecaseActions($('#doc-root'), d, { reload: () => go(`doc/${d.id}`) });
+    $$('[data-uc-style]').forEach(b => (b.onclick = () => { if (b.dataset.ucStyle !== style) chooseStyle(d, b.dataset.ucStyle).catch(showError); }));
+  }
+  const viewMode = ['steps', 'sequence'].includes(p.get('view')) ? p.get('view') : undefined;
+  if (classic) mountClassicView($('#doc-prose [data-ucc]'), { view: d.usecase, fields: d.fields, id: d.id, mode: viewMode });
+  else if (modern) {
     // 走法記在地址裡（?way=s2），可以把這一種走法的鏈接發給別人
     const onWay = key => { const q = hashParams(); q.set('way', key); window.history.replaceState(window.history.state, '', `#doc/${id}?${q}`); };
     // 從子用例返回、重新整理時接著上次讀到的地方；帶章節的鏈接照章節打開
     const side = `${d.version || 0}${draftMode ? 'd' : ''}`;
-    mountUsecaseView($('#doc-prose [data-ucv]'), { view: d.usecase, fields: d.fields, id: d.id, title: d.title, way: p.get('way'), mode: ['steps', 'sequence'].includes(p.get('view')) ? p.get('view') : undefined, onWay, note: $('#doc-prose [data-ucv-note]'), keep: true, version: side, resume: anchor ? null : usecaseResume(d.id, side) });
+    mountUsecaseView($('#doc-prose [data-ucv]'), { view: d.usecase, fields: d.fields, id: d.id, title: d.title, way: p.get('way'), mode: viewMode, onWay, note: $('#doc-prose [data-ucv-note]'), keep: true, version: side, resume: anchor ? null : usecaseResume(d.id, side) });
     $('#doc-side-toggle')?.addEventListener('click', e => { const on = $('.doc-page').classList.toggle('side-off') === false; local.set('usecase.side', on); e.currentTarget.setAttribute('aria-expanded', String(on)); });
   }
 
@@ -1954,9 +1974,15 @@ async function pageEdit({ param }) {
     if (!el) return;
     const fields = collectFields(root, state.tpl);
     const top = el.scrollTop;
-    el.innerHTML = usecaseArticleHtml({ usecase: r, fields, body, summary: $('[name=summary]', root)?.value }, md => renderMarkdown(md, { resolveRef: refResolver(state.refs), assetUrl: assetUrlOf(id) }).html);
+    const d = { id, createdAt: base.createdAt, usecase: r, fields, body, summary: $('[name=summary]', root)?.value };
+    const md = x => renderMarkdown(x, { resolveRef: refResolver(state.refs), assetUrl: assetUrlOf(id) }).html;
+    // 和發布後的頁面同一種風格；舊用例寫上場景後就換成新版
+    const classic = usecaseStyle(d) === 'classic';
+    el.innerHTML = classic ? classicArticleHtml(d, md) : usecaseArticleHtml(d, md);
     state.ucvView?.destroy();
-    state.ucvView = mountUsecaseView($('[data-ucv]', el), { view: r, fields, id, title: $('[name=title]', root)?.value, note: $('[data-ucv-note]', el), state: (state.ucvState ||= {}) });
+    state.ucvView = classic
+      ? mountClassicView($('[data-ucc]', el), { view: r, fields, id, state: (state.uccState ||= {}) })
+      : mountUsecaseView($('[data-ucv]', el), { view: r, fields, id, title: $('[name=title]', root)?.value, note: $('[data-ucv-note]', el), state: (state.ucvState ||= {}) });
     el.scrollTop = top;
     mountUcReviews(el, { docId: id, canDrafts: true, draft: true, cache: (state.ucrCache ||= reviewCache({ ttl: 30000 })), preview: true });
   };

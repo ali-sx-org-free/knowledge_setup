@@ -3183,5 +3183,21 @@ export default {
   "一筆訂單好幾次請求才走完的用例《等待支付：付款或逾時取消》，帶兩個場景；沒有用例示例時先載入它": "A use case where one order takes several requests to finish (《等待支付：付款或逾時取消》), with two scenarios; loads the use case sample first when it is missing",
   "載入用例場景示例": "Load use case scenario sample",
   "已載入用例場景示例 {id}": "Loaded the scenario sample {id}",
-  "用例場景示例已存在（{id}）": "The scenario sample already exists ({id})"
+  "用例場景示例已存在（{id}）": "The scenario sample already exists ({id})",
+  "{id} {v} 的主路徑 · {n} 步（編號 {label}.1、{label}.2 只用於顯示，引用寫{cite}）": "Main path of {id} {v} · {n} steps (numbers {label}.1, {label}.2 are for display only; cite as {cite})",
+  "在子用例裡看": "see them in the sub-use case",
+  "還沒有步驟": "No steps yet",
+  "點擊展開": "Click to expand",
+  "點擊收起": "Click to collapse",
+  "〈已變更〉": "〈Changed〉",
+  "〈失效〉": "〈Broken〉",
+  "（{n} 步 · 分支 {b} 條）": "({n} steps · {b} branches)",
+  "同步調用": "Synchronous call",
+  "消息（從步驟的「經」生成）": "Message (from the step's “via”)",
+  "子用例（ref 框，點擊展開或收起）": "Sub-use case (ref frame, click to expand or collapse)",
+  "點擊編號跳到該步驟的代碼和讀寫": "Click a number to jump to that step's code and reads/writes",
+  "顯示風格": "Page style",
+  "原版": "Original",
+  "新版": "New",
+  "只改你自己看到的，每篇用例各自記住；不影響其他人，也不改文檔": "Changes only what you see, remembered for each use case. Other people and the document are not affected"
 };

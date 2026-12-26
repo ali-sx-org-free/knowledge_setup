@@ -1,7 +1,7 @@
 // 用例（代碼知識，docs/design/code-knowledge-usecases.md §15）：可信度、用例層級、經過的主體、用例卡，
 // 發布時沉澱、編輯器的步驟工具與路徑解析、主體頁的「經過它的用例」、代碼反查頁、規則參數的代碼倉庫。
 // 路徑由服務端解析（GET /docs/{id} 的 usecase、POST /usecases/preview），這裡只負責顯示。
-// 文檔頁的「怎麼走」（選走法、步驟、時序圖）在 usecase-view.js。
+// 文檔頁的「怎麼走」（選走法、步驟、時序圖）在 usecase-view.js；改版前的原版在 usecase-classic.js。
 import { $, $$, esc, setHeading, toast, modal, closeModal, showError, copy, api, get, post, panel, table, field, input, select, textarea, pill, level, fmtTime } from './core.js';
 import { t, tk, tv, locale } from './i18n.js';
 
@@ -35,8 +35,8 @@ export function codeChip(c, { links = true } = {}) {
   const warn = c.error ? ` title="${esc(c.error)}"` : !c.registered ? ` title="${esc(t('倉庫 {repo} 沒有登記', { repo: c.repo }))}"` : ` title="${esc(c.locator)}"`;
   return `<span class="uc-code${c.error || !c.registered ? ' bad' : ''}"${warn}>${main}${c.object ? (links ? `<a class="uc-code-obj" href="#object/${esc(c.object.id)}" title="${esc(t('已登記為客體：{name}', { name: c.object.name }))}">${esc(c.object.id)}</a>` : `<span class="uc-code-obj">${esc(c.object.id)}</span>`) : ''}${links ? `<a class="uc-code-find" href="#code?locator=${enc(c.locator)}" title="${esc(t('反查：哪些用例經過這段代碼'))}" aria-label="${esc(t('反查'))}">⌕</a>` : ''}</span>`;
 }
-const markBadge = s => (s.mark ? `<span class="uc-mark ${esc(s.mark)}" title="${esc(s.markNote || '')}">${esc(s.mark === 'untraced' ? t('〈未追蹤〉') : t('〈推測〉'))}${s.markNote ? `<small>${esc(s.markNote)}</small>` : ''}</span>` : '');
-function viaHtml(v) {
+export const markBadge = s => (s.mark ? `<span class="uc-mark ${esc(s.mark)}" title="${esc(s.markNote || '')}">${esc(s.mark === 'untraced' ? t('〈未追蹤〉') : t('〈推測〉'))}${s.markNote ? `<small>${esc(s.markNote)}</small>` : ''}</span>` : '');
+export function viaHtml(v) {
   const from = v.from ? `${esc(v.from.name || v.from.id)} → ` : '';
   return `<span class="uc-via">${from}${v.type ? `<b>${esc(v.type)}</b> ` : ''}<span class="mono">${esc(v.through || '')}</span>${v.throughRef ? ` ${itemChip(v.throughRef)}` : ''}</span>`;
 }

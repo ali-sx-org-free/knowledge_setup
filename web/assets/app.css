@@ -922,7 +922,54 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .uc-expand{display:inline-flex;align-items:center;gap:8px;margin:0 0 0 auto;font-size:12px;color:var(--muted)}
 .lk-indirect{margin-top:6px;padding:6px 10px;border-left:3px solid #d9dcfb;background:#fbfbff;border-radius:0 6px 6px 0;font-size:12px}
 .lk-indirect .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:3px 0}
-/* 用例頁（docs/design/usecase-readability.md、usecase-reading.md）：先看懂，再看細；讀的時候少捲動、不跳走 */
+/* 用例頁的原版風格（docs/design/usecase-style.md、usecase-classic.js） */
+.uc-facts{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;padding:12px 14px;margin:0 0 14px;border:1px solid var(--line);border-radius:8px;background:#fbfcfe}
+.uc-facts span{font-size:11px;color:var(--muted)}.uc-facts p{margin:2px 0 0;font-size:13px}.uc-facts code{font-size:11.5px;background:#fff;border:1px solid var(--line);border-radius:4px;padding:1px 6px}
+.uc-main-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 8px}.uc-main-head h2{margin:0}
+.prose .uc-h{margin:18px 0 8px;font-size:16px}
+.uc-steps{list-style:none;padding:0!important;margin:0 0 6px!important}
+.uc-step{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #f0f3f7;margin:0!important}.uc-step:last-child{border-bottom:0}
+.uc-step.flash{background:#fff9e6;transition:background .3s}
+.uc-step.mark-untraced .uc-n{background:#fff;border:1px dashed #b7c2d0;color:var(--muted)}.uc-step.mark-guess .uc-n{background:#fff7e8;color:var(--warn)}
+.uc-body{min-width:0;flex:1}.uc-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.uc-text{font-size:13.5px}
+.uc-branch{margin:10px 0;padding:8px 14px;border-left:3px solid #d5e3f3;background:#fafcff;border-radius:0 8px 8px 0}.uc-branch h3{margin:2px 0 4px;font-size:13px}
+.seq-wrap{overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px 0}
+.seq text{font-size:12px;fill:var(--ink)}.seq .seq-lane rect{fill:#fff;stroke:#d6dfeb}.seq .seq-lane.actor rect{fill:#f3f6fa}.seq .seq-lane line{stroke:#d6dfeb;stroke-dasharray:4 4}
+.seq .seq-lane-name{font-size:13px;font-weight:600}.seq .seq-lane-id{font-size:10.5px;fill:#8796aa;font-family:ui-monospace,monospace}
+.seq-arrow line{stroke:var(--blue);stroke-width:1.6}.seq-arrow path{fill:var(--blue)}.seq-arrow text{font-size:11px;fill:#1d5f9e;font-family:ui-monospace,monospace}
+.seq-arrow.async line{stroke-dasharray:6 4}.seq-arrow.untraced line{stroke:#9aa8ba;stroke-dasharray:5 4}.seq-arrow.untraced path{fill:#9aa8ba}.seq-arrow.untraced text{fill:#8796aa}
+.seq-box{cursor:pointer}.seq-box rect{fill:#f1f7ff;stroke:#b9d3ef}.seq-box circle{fill:var(--blue)}.seq-box .seq-n{fill:#fff;font-size:10.5px;font-weight:650}
+.seq-box.branch rect{fill:#f7f9fc;stroke:#d6dfeb}.seq-box.branch circle{fill:#dfe9f5}.seq-box.branch .seq-n{fill:#36557a}
+.seq-box.mark-guess rect{fill:#fffaf0;stroke:#f0dfb9}.seq-box.mark-guess circle{fill:#f7e3bd}.seq-box.mark-guess .seq-n{fill:var(--warn)}
+.seq-box.mark-untraced rect{fill:#fff;stroke:#b7c2d0;stroke-dasharray:4 3}.seq-box.mark-untraced circle{fill:#eef2f7}.seq-box.mark-untraced .seq-n{fill:var(--muted)}
+.seq-box:hover rect,.seq-box:focus rect{stroke:var(--blue);stroke-width:1.5}.seq-box:focus{outline:none}
+.seq-legend{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:11.5px;color:var(--muted);margin:8px 2px 12px}.seq-legend .lg{display:inline-block;width:24px;border-top:2px solid var(--blue);margin-right:-8px}.seq-legend .lg.async{border-top-style:dashed}.seq-legend .lg.untraced{border-top:2px dashed #9aa8ba}
+.uc-step.uc-inc>.uc-n{background:#eef0ff;color:#4b4fb8;border-radius:6px;width:auto;min-width:24px;padding:0 5px}
+.uc-step.uc-inc.mark-untraced>.uc-n,.uc-step.uc-inc.candidate>.uc-n{background:#fff;border:1px dashed #b7c2d0;color:var(--muted)}
+.uc-inc-box{margin:8px 0 2px;border:1px solid #dcdff7;border-radius:8px;background:#fcfcff;padding:2px 12px 8px}
+.uc-inc-head{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#4b4fb8;padding:6px 0 2px;border-bottom:1px dashed #e3e5f7}
+.uc-inc-head .grow{flex:1}
+.uc-inc-head .text-btn,.uc-inc-foot .text-btn{font-size:11.5px}
+.uc-inc-box .uc-step{padding:8px 0}
+.uc-inc-box .uc-n{width:auto;min-width:28px;padding:0 5px;border-radius:12px;font-size:10.5px}
+.uc-inc-foot{font-size:11.5px;color:var(--muted);padding-top:6px;border-top:1px dashed #e3e5f7;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.uc-toggle{font-size:11.5px;color:var(--blue-strong);background:none;border:0;padding:0;cursor:pointer}
+.uc-main-head .uc-expand-ctl{margin-left:auto}
+.seq-frame{cursor:pointer}.seq-frame:focus{outline:none}
+.seq-frame rect.fr{fill:rgba(238,240,255,.35);stroke:#8f93e0;stroke-width:1.3}
+.seq-frame path.tab{fill:#eef0ff;stroke:#8f93e0;stroke-width:1.3}
+.seq-frame text.tab-t{font-size:11px;font-weight:650;fill:#4b4fb8}
+.seq-frame text.tab-s{font-size:11px;fill:#6a6fc9}
+.seq-frame text.fr-t{font-size:12px;fill:#4b4fb8}
+.seq-frame:hover rect.fr,.seq-frame:focus rect.fr{stroke-width:2}
+.seq-frame.collapsed rect.fr{fill:#f7f7ff}
+.seq-frame.untraced rect.fr,.seq-frame.untraced path.tab{stroke:#9aa8ba;stroke-dasharray:5 4;fill:#fff}
+.seq-frame.untraced text.tab-t,.seq-frame.untraced text.tab-s,.seq-frame.untraced text.fr-t{fill:#7d8a9c}
+.seq-frame .changed{fill:#b5432f;font-size:11px}
+.seq-box.inner rect{fill:#fafaff;stroke:#c9ccf5}.seq-box.inner circle{fill:#8f93e0}
+.seq-legend .lg.frame{width:18px;height:10px;border:1.3px solid #8f93e0;background:#f3f4ff;border-radius:2px;margin-right:-6px}
+@media(max-width:700px){.uc-facts{grid-template-columns:1fr}}
+/* 用例頁的新版風格（docs/design/usecase-readability.md、usecase-reading.md）：先看懂，再看細；讀的時候少捲動、不跳走 */
 /* 面板的 overflow:hidden 會讓裡面的吸頂失效；clip 一樣裁圓角，但不影響吸頂 */
 .doc-article{overflow:clip}
 .doc-page.side-off{grid-template-columns:minmax(0,1fr)}.doc-page.side-off>.doc-side{display:none}

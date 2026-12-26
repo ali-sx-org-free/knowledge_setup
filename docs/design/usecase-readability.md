@@ -4,6 +4,8 @@
 
 用例和嵌套的設計見 [code-knowledge-usecases.md](code-knowledge-usecases.md)、[usecase-nesting.md](usecase-nesting.md)，父子聯審見 [usecase-review.md](usecase-review.md)。API 見 [../api/usecases.md](../api/usecases.md) §9，驗收步驟見 [驗收教程](../acceptance-guide.md) AA 節。示例裡的業務、系統和接口都是虛構的。
 
+改版前的頁面仍保留給舊用例，見 [用例頁的兩種風格](usecase-style.md)；本文說的都是新版。
+
 ## 0. 一頁摘要
 
 - **問題**：用例頁把主路徑和全部分支攤在一起，讀者看不出「這一次實際走了哪幾步、停在哪裡、下一次由誰繼續」。原來的時序圖只有一個入口，互斥的分支接連畫下來，看起來像先後順序。
