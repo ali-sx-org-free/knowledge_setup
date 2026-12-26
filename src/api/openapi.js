@@ -160,7 +160,7 @@ const ENDPOINTS = [
   E('get', '/code/object', tk('代碼引用對應的已升格客體（代碼符號、定時任務、頁面）；沒有時返回 null'), 'consumer', { tag: tk('代碼知識'), query: ['locator'] }),
   // 對外問答（docs/design/public-qa.md §10）：管理員全部可用；人類負責人自帶 qa:read、qa:confirm；其他金鑰按附加權限
   E('get', '/qa-services', tk('對外問答服務列表：狀態、鏈接、今天和近 7 天的提問、回答率、有用率、範圍計數'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
-  E('post', '/qa-services', tk('新建對外問答服務（草稿）：name、slug 必填；預設開放貼了「公開問答」標籤的文檔和主體，新內容確認後才用；訪問方式預設訪問碼'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: tk('鏈接名已被使用（duplicate_slug）'), body: { name: 'string', slug: 'string', audience: 'string', page: '{title,welcome,suggestions,contact,disclaimer,color,languages,defaultLanguage}', scope: 'object', answer: '{length,citations,followUps,recordGaps}', prompt: 'object', access: 'object' } }),
+  E('post', '/qa-services', tk('新建對外問答服務（草稿）：name、slug 必填；預設開放貼了「公開問答」標籤的文檔和主體，新內容確認後才用；訪問方式預設訪問碼。scope.all=true 建成「全庫」服務（整個知識庫都能查），只限管理員，必須用訪問碼，建好後不能改'), 'admin', { tag: tk('對外問答'), scopes: QA_MANAGE, conflict: tk('鏈接名已被使用（duplicate_slug）'), body: { name: 'string', slug: 'string', audience: 'string', page: '{title,welcome,suggestions,contact,disclaimer,color,languages,defaultLanguage}', scope: 'object', answer: '{length,citations,followUps,recordGaps}', prompt: 'object', access: 'object' } }),
   E('get', '/qa-services/me', tk('調用者在對外問答上的權限、對外端口是否啟用、是否配置了模型'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
   E('get', '/qa-services/options', tk('範圍規則的選項：現有的標籤、文件夾、主體類型和數量，文檔模板和它們的章節'), 'owner', { tag: tk('對外問答'), scopes: QA_READ, conflict: false }),
   E('get', '/qa-services/membership', tk('哪些服務用到這些文檔或主體（ids=DOC-…,S-…）：狀態和不對外的章節'), 'contributor', { tag: tk('對外問答'), query: ['ids'] }),

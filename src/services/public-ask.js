@@ -5,22 +5,30 @@
 // ⑤ 什麼都沒找到就答不了；問即時數據時只答靜態部分 ⑥ 清洗後的材料交給模型（沒配模型或失敗時用規則模板，並記下原因）
 // ⑦ 出口檢查：知識 ID、客體定位、屏蔽詞、網址、語言不對 → 帶著類別重寫一次 → 仍不通過就答不了（被攔截） ⑧ 返回答案和文字參考資料，寫對話記錄。
 // 語言：答案、來源名稱、選項、固定回覆都只用提問頁面選的語言（qa-lang.js、qa-page.js）。
+// 「全庫」服務（§16，只給管理員）在改寫追問之後走 askLibrary：模型看目錄挑資料、讀全文、不夠再挑，不用 ④～⑦。
 // 不調用 AskService.ask（它的缺口、取值、知識卡語義是內部的），也不調用任何取值 Action。
 import { createHash, createHmac } from 'node:crypto';
 import { RuleError } from '../store/validity.js';
 import { tr } from '../i18n/index.js';
 import { tokenize } from './doc-search.js';
 import { KNOWLEDGE_ID_RE, URL_RE, objectHits, blockedHits } from './qa-scope.js';
-import { buildPublicPrompt, retryPrompt, rewritePrompt, searchPrompt, translatePrompt, jsonOnlyPrompt } from './public-prompt.js';
+import { buildPublicPrompt, retryPrompt, rewritePrompt, searchPrompt, translatePrompt, jsonOnlyPrompt, promptDefaults } from './public-prompt.js';
 import { fold, hasHan, isZh, toScript, languageOk } from './qa-lang.js';
 import { fieldText, builtinTexts, visitorLang } from './qa-page.js';
 import { newRecordId, localDate } from './qa-records.js';
+import { directory, readItem, hideSecrets, markCode, placeCode, withoutCode, unknownNames, itemIds, STATUS_EN } from './qa-library.js';
 
 export const MAX_QUESTION = 300;
 // 檢索時去掉的問句詞（和內部問答 ask.js 的一致；不 import 它，避免循環依賴）
 const STOP_PHRASES = ['是什麼', '是什么', '什麼是', '什么是', '指什麼', '指什么', '什麼意思', '什么意思', '怎麼算', '怎么算', '如何計算', '如何计算', '怎麼', '怎么', '什麼', '什么', '為什麼', '为什么', '多少', '多久', '會不會', '会不会', '能不能', '可不可以', '可以', '是不是', '有沒有', '有没有', '請問', '请问', '一下', '嗎', '吗', '呢', '吧', '啊'];
 const SESSION_TTL = 30 * 60 * 1000;
 const TRIAL_DAILY = 200;
+// 「全庫」：最多挑三輪，一輪最多 6 份；讀進來的原文總共不超過這麼多字，免得超出模型一次能讀的長度
+const READ_ROUNDS = 3;
+const READ_PER_ROUND = 6;
+const READ_CHARS = 100000;
+// 一次要讀幾萬字，比平常慢：每次調用至少等兩分鐘
+const READ_TIMEOUT = 120000;
 export const PUBLIC_PRINCIPAL = Object.freeze({ id: 'public-qa', name: '對外問答', kind: 'system', role: 'consumer', isAdmin: false });
 
 // 個人資料遮罩：郵箱、身份證號、銀行卡號、手機號、座機（記錄和交給模型的都是遮罩後的）
@@ -256,6 +264,9 @@ const usageSum = list => {
   return out.total_tokens ? out : null;
 };
 
+/** 參考資料名稱後面的狀態，例如「（草稿）」；只有「全庫」服務的材料帶狀態。 */
+const statusNote = (status, lang) => (!status ? '' : isZh(lang) ? `（${toScript(status, lang)}）` : ` (${STATUS_EN[status] || status})`);
+
 /** 限流與每日上限（記憶體，重啟清零）：每 IP 每分鐘、每天；每個服務每天的總數；試問每個服務每天 200 次。 */
 export class QaLimiter {
   constructor() {
@@ -349,15 +360,15 @@ export class PublicAsk {
    * 調用模型並取回合格的 JSON。返回不合格時再要一次：被截斷就放寬長度，格式不對就說明只輸出 JSON。
    * 兩次都不是 JSON、但有完整的文字，就把文字當答案（asText 時）；否則拋出寫明原因的錯誤。
    */
-  async callJson(prompt, messages, { maxTokens, valid, usages, asText = false }) {
+  async callJson(prompt, messages, { maxTokens, valid, usages, asText = false, timeoutMs }) {
     const model = prompt.model || undefined;
-    const first = await this.llm.chatJson({ model, messages, maxTokens, think: false });
+    const first = await this.llm.chatJson({ model, messages, maxTokens, think: false, timeoutMs });
     usages.push(first.usage);
     if (valid(first.json)) return first;
     const cut = first.finishReason === 'length';
     const again = await this.llm.chatJson(cut
-      ? { model, messages, maxTokens: maxTokens * 3, think: false }
-      : { model, messages: [...messages, { role: 'assistant', content: first.content || '…' }, { role: 'user', content: jsonOnlyPrompt(prompt.language) }], maxTokens, think: false });
+      ? { model, messages, maxTokens: maxTokens * 3, think: false, timeoutMs }
+      : { model, messages: [...messages, { role: 'assistant', content: first.content || '…' }, { role: 'user', content: jsonOnlyPrompt(prompt.language) }], maxTokens, think: false, timeoutMs });
     usages.push(again.usage);
     if (valid(again.json)) return again;
     const text = String(again.content || '').trim();
@@ -433,7 +444,7 @@ export class PublicAsk {
     const prompt = { ...buildPublicPrompt(svc), ...(model !== undefined ? { model: model || null } : {}) };
     const started = Date.now();
     try {
-      const { json, model: used } = await this.callJson(prompt, [{ role: 'system', content: prompt.system }, { role: 'user', content: JSON.stringify({ question: '測試', history: [], materials: [{ n: 1, type: '知識', name: '測試', kind: '定義', text: '測試是確認東西能不能用。' }] }) }],
+      const { json, model: used } = await this.callJson(prompt, [{ role: 'system', content: prompt.system }, { role: 'user', content: JSON.stringify({ question: '測試', history: [], ...(svc.scope.all ? { left: 0 } : {}), materials: [{ n: 1, type: '知識', name: '測試', kind: '定義', text: '測試是確認東西能不能用。' }] }) }],
         { maxTokens: 1200, usages: [], valid: j => typeof j?.answer === 'string', asText: true });
       const entry = { ok: true, model: used, ms: Date.now() - started, reply: json.answer.slice(0, 200) };
       if (model === undefined) this.noteEngine(svc.id, { ok: true, model: used, test: true });
@@ -456,7 +467,9 @@ export class PublicAsk {
     // 試問可以選還沒準備好的語言（看看效果）；對外只用準備好的
     const lang = trial && svc.page.languages.includes(input?.lang) ? input.lang : visitorLang(svc, input?.lang);
     const prompt = buildPublicPrompt(svc, draft || svc.prompt, lang);
-    const question = maskPii(raw);
+    // 「全庫」是管理員自己查：單號、電話照原樣用，只去掉疑似密碼
+    const clean = svc.scope.all ? hideSecrets : maskPii;
+    const question = clean(raw);
     const r = this.scope.compute(svc);
     const st = this.store;
     const usages = [];
@@ -484,13 +497,14 @@ export class PublicAsk {
     if (turns.length && llmOn && !forced) {
       try {
         const out = await this.rewrite(question, turns, prompt, usages);
-        if (out !== question) base.rewritten = maskPii(out);
+        if (out !== question) base.rewritten = clean(out);
       } catch (err) {
         modelError = err.message;
         this.logger.warn?.(`[qa] ${tr('追問改寫失敗：{error}', { error: err.message })}`);
       }
     }
     asked = base.rewritten || question;
+    if (svc.scope.all) return this.askLibrary(base, turns);
 
     // ④ 檢索
     const resolution = forced ? { canonical: [forced], ambiguous: [] } : resolveOpen(st, r, asked);
@@ -595,6 +609,81 @@ export class PublicAsk {
     return this.finish(base, { result, answered, answer, materials, used, usedRefs, nameOf, composer, check });
   }
 
+  /**
+   * 「全庫」服務怎麼回答：把目錄給模型，它挑編號，讀出全文再給它，不夠就再挑（最多三輪），最後回答。
+   * 答案裡的 SQL 和代碼由系統換成原文；編號、表名在讀過的內容裡找不到時讓模型改一次，還有就在答案後面寫明。
+   */
+  async askLibrary(base, turns) {
+    const { svc, question, rewritten, lang, prompt, usages } = base;
+    const st = this.store;
+    const text = promptDefaults(lang, true);
+    const inLang = v => (isZh(lang) ? toScript(v, lang) : v);
+    const read = [];
+    const codes = [];
+    const maxTokens = Math.max(4000, 900 + Number(svc.answer.length) * 4);
+    const fail = error => {
+      this.logger.warn?.(`[qa] ${tr('「全庫」回答失敗：{error}', { error })}`);
+      this.noteEngine(svc.id, { ok: false, model: prompt.model || this.llm.model, error: error.slice(0, 300) });
+      return this.finish(base, { result: '答不了', answered: false, answer: text.failed(error), materials: [], used: read.map(x => x.ref), composer: { type: 'rule', reason: 'model_error', fallback: true, error: error.slice(0, 200), model: prompt.model || this.llm.model } });
+    };
+    if (!this.llm?.enabled) return fail(tr('還沒有填模型的 API Key：請管理員到 設定 › 自然語言 填寫'));
+    const dir = directory(st);
+    const history = turns.map(t => ({ q: t.q, a: t.a, ...(t.used?.length ? { used: t.used } : {}) }));
+    let out;
+    let model;
+    let check = { passed: true, hits: [], retried: false };
+    let missing = [];
+    try {
+      let size = 0;
+      let left = READ_ROUNDS;
+      let messages;
+      for (;;) {
+        messages = [{ role: 'system', content: `${prompt.system}\n\n${dir}` }, { role: 'user', content: JSON.stringify({ question, ...(rewritten ? { rewritten } : {}), history, materials: read.map(x => x.material), left }) }];
+        const r = await this.callJson(prompt, messages, { maxTokens, usages, asText: true, timeoutMs: READ_TIMEOUT, valid: j => typeof j?.answer === 'string' || (left > 0 && Array.isArray(j?.read)) });
+        model = r.model;
+        const had = new Set(read.map(x => x.ref.id));
+        const want = left > 0 ? itemIds(r.json.read || []).filter(id => !had.has(id)).slice(0, READ_PER_ROUND) : [];
+        if (!want.length && typeof r.json.answer === 'string') { out = r.json; break; }
+        for (const id of want) {
+          for (const x of await readItem(st, id, { question: rewritten || question, codes })) {
+            const room = Math.max(0, READ_CHARS - size);
+            const full = x.material.text;
+            if (full.length > room) x.material.text = `${full.slice(0, room)}\n（內容太多，後面 ${full.length - room} 字沒有放進來）`;
+            size += x.material.text.length;
+            read.push(x);
+          }
+        }
+        // 沒有挑到新的資料，就不再給挑的機會，直接要求回答
+        left = want.length ? left - 1 : 0;
+      }
+      const known = [dir, JSON.stringify(history), question, rewritten || '', ...read.map(x => `${x.material.name}\n${x.material.text}`)].join('\n');
+      const tidy = j => { const a = markCode(hideSecrets(j.answer), codes, text.notOriginal); missing = unknownNames(a, known); return { ...j, answer: a }; };
+      out = tidy(out);
+      if (missing.length) {
+        const again = await this.llm.chatJson({ model: prompt.model || undefined, messages: [...messages, { role: 'assistant', content: JSON.stringify({ answer: out.answer }) }, { role: 'user', content: text.unknownRetry(missing.join(text.sep)) }], maxTokens, think: false, timeoutMs: READ_TIMEOUT });
+        usages.push(again.usage);
+        if (typeof again.json?.answer === 'string') out = tidy({ ...out, ...again.json });
+        check = { passed: !missing.length, hits: ['unknown'], retried: true };
+      }
+    } catch (err) {
+      return fail(err.message);
+    }
+    this.noteEngine(svc.id, { ok: true, model });
+    const answered = out.answered !== false;
+    const body = inLang(out.answer.trim().slice(0, 8000)) || prompt.phrases.unanswerable;
+    const answer = [placeCode(body, codes, inLang), ...(missing.length ? [text.unknownNote(missing.join(text.sep))] : [])].join('\n\n');
+    // 參考資料：模型說用到的；沒寫或寫錯時，就是這次讀過的全部
+    const ids = new Set(read.map(x => x.material.id));
+    const cited = new Set((Array.isArray(out.sources) ? out.sources : []).flatMap(x => (ids.has(x) ? [x] : itemIds(x))));
+    const mine = read.filter(x => cited.has(x.material.id));
+    const usedRefs = answered ? (mine.length ? mine : read).map(x => x.ref) : [];
+    const result = out.realtime === true ? '問實時數據' : answered ? '已回答' : '答不了';
+    return this.finish(base, {
+      result, answered, answer, materials: read.map(x => ({ ...x.material, text: x.material.text.slice(0, 500) })), used: read.map(x => x.ref), usedRefs,
+      nameOf: new Map(usedRefs.map(u => [u.label, inLang(u.label)])), memo: withoutCode(answer).slice(0, 4000), composer: { type: 'openrouter', model }, check
+    });
+  }
+
   /** ⑧ 返回答案、寫記錄、記缺口、更新會話。 */
   async finish(base, res) {
     const { trial, svc, question, rewritten, lang, prompt, started, sess, ipHash, realtime } = base;
@@ -602,7 +691,7 @@ export class PublicAsk {
     const usedRefs = res.usedRefs || [];
     // 名稱沒有所選語言的寫法時不列（不夾帶別的語言）
     const nameOf = res.nameOf || new Map();
-    const sources = svc.answer.citations === 'names' ? [...new Set(usedRefs.map(u => { const n = nameOf.get(u.label); return n ? (u.kind === 'doc' && isZh(lang) ? `《${n}》` : n) : null; }).filter(Boolean))].slice(0, 3) : [];
+    const sources = svc.answer.citations === 'names' ? [...new Set(usedRefs.map(u => { const n = nameOf.get(u.label); return n ? `${u.kind === 'doc' && isZh(lang) ? `《${n}》` : n}${statusNote(u.status, lang)}` : null; }).filter(Boolean))].slice(0, svc.scope.all ? 8 : 3) : [];
     const composer = { ...(res.composer || { type: 'rule' }), usage: usageSum(base.usages) };
     const pub = {
       result: res.result === '被攔截' ? 'unanswerable' : { 已回答: 'answered', 答不了: 'unanswerable', 問實時數據: 'realtime', 多義: 'ambiguous' }[res.result],
@@ -618,8 +707,8 @@ export class PublicAsk {
       check: res.check || null, composer, promptVersion: prompt.version, ms: Date.now() - started, ipHash: ipHash || null, feedback: null, gapId: null
     };
     if (!trial) {
-      // 資料有、只是沒有模型翻譯的，不算知識缺口
-      if (res.result === '答不了' && svc.answer.recordGaps && meaningful(question) && !composer.language) {
+      // 資料有、只是沒有模型翻譯的，或模型調用失敗的，不算知識缺口
+      if (res.result === '答不了' && svc.answer.recordGaps && meaningful(question) && !composer.language && !(svc.scope.all && composer.error)) {
         const g = st.recordGap({ question, subjectIds: base.resolution.canonical, principal: PUBLIC_PRINCIPAL, reason: '對外問答答不了', source: '對外', serviceId: svc.id });
         if (g) record.gapId = g.id;
       }
@@ -627,7 +716,7 @@ export class PublicAsk {
       pub.recordId = record.id;
     }
     if (sess && res.result !== '多義' && svc.answer.followUps) {
-      sess.turns.push({ q: rewritten || question, a: String(res.answer || '').slice(0, 300) });
+      sess.turns.push({ q: rewritten || question, a: res.memo ?? String(res.answer || '').slice(0, 300), ...(svc.scope.all ? { used: usedRefs.map(u => u.id) } : {}) });
       sess.turns = sess.turns.slice(-svc.answer.followUps);
     }
     const internal = {

@@ -10,6 +10,8 @@ const BUILTIN = {
   'zh-CN': { welcome: '你好！有什么可以帮你？', disclaimer: '回答由 AI 根据公开资料整理，仅供参考。', thanks: '不客气，有其他问题可以继续问。' },
   en: { welcome: 'Hello! How can I help?', disclaimer: 'Answers are written by AI from published material and are for reference only.', thanks: 'You\'re welcome. Feel free to ask anything else.' }
 };
+// 「全庫」服務讀的是內部資料，還有草稿：聲明不說「公開資料」
+const ALL_DISCLAIMER = { 'zh-TW': '回答由 AI 根據知識庫整理，重要的決定請核對原文。', 'zh-CN': '回答由 AI 根据知识库整理，重要的决定请核对原文。', en: 'Answers are written by AI from the knowledge base. Check the original before any important decision.' };
 export const builtinTexts = lang => BUILTIN[lang] || BUILTIN['zh-TW'];
 
 const given = v => (Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim() !== '');
@@ -44,6 +46,7 @@ export function fieldText(svc, field, lang, prompt = null) {
     const other = lang === 'zh-TW' ? 'zh-CN' : 'zh-TW';
     if (other !== def && given(tr[other]?.[field])) return { value: conv(tr[other][field], other), from: 'converted' };
   }
+  if (field === 'disclaimer' && svc.scope?.all) return { value: ALL_DISCLAIMER[lang], from: 'builtin' };
   if (builtinTexts(lang)[field]) return { value: builtinTexts(lang)[field], from: 'builtin' };
   if (!given(src) || REPLY_FIELDS.includes(field)) return { value: list ? [] : '', from: REPLY_FIELDS.includes(field) ? 'builtin' : 'empty' };
   return { value: list ? [] : '', from: 'missing' };

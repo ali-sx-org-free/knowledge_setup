@@ -167,6 +167,16 @@ export function relationSentence(type, from, to) {
 
 const tagVia = (tags, wanted) => tags.filter(tg => wanted.has(lower(tg))).map(tg => `tag:${tg}`);
 
+/** 客體，不含文檔庫自己登記的那些（文檔本身已經算過）。 */
+export const ownObjects = store => [...store.objects.values()].filter(o => !store.docs.managedInfo(o));
+
+/** 「全庫」服務能查的資料有多少份。 */
+function librarySize(store) {
+  const docs = store.docs.docs.size;
+  const subjects = [...store.subjects.values()].filter(s => s.type !== '別名').length;
+  return { docs, subjects, pending: 0, errors: 0, inUse: docs + subjects + ownObjects(store).length + store.docs.files.files.size };
+}
+
 export class QaScope {
   constructor(store) {
     this.store = store;
@@ -186,6 +196,8 @@ export class QaScope {
   build(svc) {
     const st = this.store;
     const sc = svc.scope;
+    // 「全庫」不挑也不批准：由 qa-library.js 直接讀，這裡只給數量
+    if (sc.all) return { items: [], byId: new Map(), counts: librarySize(st), openSubjects: new Set(), openDocs: new Set(), assertionOpen: new Map() };
     const confirmed = new Map((sc.confirmed || []).map(c => [c.id, c]));
     const held = sc.held || {};
     const blocked = sc.blockedTerms || [];

@@ -30,16 +30,23 @@ export const quote = x => t('「{text}」', { text: x });
 export const docRef = (title, section) => t('《{title}》', { title }) + (section ? ` ${section}` : '');
 export const lead = text => `<p class="qa-lead">${esc(text)}</p>`;
 
-/** 對外答案的簡單排版：和對外頁面一樣只認段落、列表和粗體，不出鏈接。 */
+/** 對外答案的簡單排版：和對外頁面一樣只認段落、列表、粗體和服務端放進來的代碼原文，不出鏈接。 */
 export function renderPublicAnswer(text) {
   const out = [];
+  const codes = [];
+  const plain = String(text || '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '').replace(/^``` (.+)\n([\s\S]*?)\n```$/gm, (m, from, code) => `\n\n\u0000${codes.push({ from, code }) - 1}\n\n`);
   const inline = s => esc(s).replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
-  for (const block of String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/)) {
+  for (const block of plain.split(/\n{2,}/)) {
     const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines[0]?.[0] === '\u0000') {
+      const c = codes[Number(lines[0].slice(1))];
+      out.push(`<small class="muted">${esc(c.from)}</small><pre class="source">${esc(c.code)}</pre>`);
+      continue;
+    }
     let list = null;
     let para = [];
     const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
-    const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
+    const flushList = () => { if (list) out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ''}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
     for (const l of lines) {
       const ol = /^\d+[.、)]\s*(.+)$/.exec(l);
       const ul = /^[-*·•]\s+(.+)$/.exec(l);
@@ -47,7 +54,7 @@ export function renderPublicAnswer(text) {
         flushPara();
         const tg = ol ? 'ol' : 'ul';
         if (list && list.tag !== tg) flushList();
-        list ||= { tag: tg, items: [] };
+        list ||= { tag: tg, items: [], start: codes.length && ol ? parseInt(l, 10) : 1 };
         list.items.push((ol || ul)[1]);
       } else { flushList(); para.push(l); }
     }
@@ -76,6 +83,7 @@ export async function save(st, body, extra = {}) {
 /** 這個答案是怎麼來的：用了哪個模型；沒用模型時寫明原因。 */
 export function composerText(c) {
   if (!c) return '—';
+  if (c.reason === 'model_error' && c.type === 'rule') return t('調用模型 {model} 失敗：{error}', { model: c.model || t('模型'), error: c.error || t('原因不明') });
   if (c.type === 'openrouter') return t('模型 {model}', { model: c.model });
   const lang = c.language ? t('；資料不是這種語言，沒有模型就翻譯不了，所以答不了') : '';
   if (c.type === 'template') return (c.fallback ? t('沒用到模型：調用 {model} 失敗，改用規則摘錄（{error}）', { model: c.model || t('模型'), error: c.error || t('原因不明') }) : t('沒用到模型：還沒填 API Key，用規則摘錄')) + lang;
@@ -97,6 +105,11 @@ export function engineHtml(e, { action = '', here = false } = {}) {
     failing: ['red', t('現在沒用到模型：{model} 調用失敗', { model: e.last?.model || e.model }), t('答案改由規則直接摘錄資料。{time} 的錯誤：{error}', { time: when, error: e.last?.error || '' })],
     off: ['amber', t('現在沒用到模型：還沒填 API Key'), t('答案由規則直接摘錄資料：語句生硬、不支持追問，也不能用英文回答中文資料。')]
   };
+  // 「全庫」沒有規則可以頂替：模型不能用就答不了
+  if (e.all) Object.assign(V, {
+    failing: ['red', t('現在答不了：{model} 調用失敗', { model: e.last?.model || e.model }), t('{time} 的錯誤：{error}', { time: when, error: e.last?.error || '' })],
+    off: ['amber', t('現在答不了：還沒填 API Key'), t('「全庫」要用模型找資料和回答。')]
+  });
   const [color, title, text] = V[e.state] || V.untested;
   const n = e.recent || {};
   const total = (n.model || 0) + (n.failed || 0) + (n.template || 0) + (n.none || 0);

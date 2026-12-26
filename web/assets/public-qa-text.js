@@ -48,6 +48,7 @@ export async function pageTab(box, st) {
     if (from === 'converted') return { value: text(x.texts[k]), note: t('留空就用灰字：由另一種中文自動轉換') };
     if (from === 'builtin') return { value: text(x.texts[k]), note: t('留空就用灰字這句') };
     if (k === 'title') return { value: st.svc.name, note: t('留空就用服務名稱') };
+    if (k === 'contact' && st.svc.scope.all) return { value: text(x.texts[k]), note: t('可以不填') };
     return { value: text(x.texts[k]), note: k !== 'contact' || text(x.texts[k]) ? '' : isDef(l) ? t('上線前必須填') : t('預設語言填好後會自動轉換'), miss: k === 'contact' && isDef(l) && !text(x.texts[k]) };
   };
 
@@ -160,6 +161,8 @@ const PROMPT_FIELDS = [
 ];
 // 提示詞變數三種寫法都認（public-prompt.js）；按介面語言顯示
 const PROMPT_VARS = { 'zh-TW': '{頁面標題}、{受眾}、{答案長度}、{聯繫方式}', 'zh-CN': '{页面标题}、{受众}、{答案长度}、{联系方式}', en: '{title}, {audience}, {length}, {contact}' };
+// 「全庫」服務的答案可以更長
+const LENGTHS_ALL = [[400, tk('長：可以分步驟說明')], [800, tk('詳細：步驟多也寫得下')], [2000, tk('很長：盡量寫全')]];
 const LENGTHS = [[100, tk('短：一兩句話')], [200, tk('適中：一小段')], [400, tk('長：可以分步驟說明')]];
 
 export async function answerTab(box, st) {
@@ -171,7 +174,9 @@ export async function answerTab(box, st) {
   const a = svc.answer;
   const termsText = Object.entries(c.terms || {}).map(([k, v]) => `${k} = ${v}`).join('\n');
   const customized = PROMPT_FIELDS.some(([k]) => c[k]) || termsText;
-  const lengths = LENGTHS.some(([n]) => n === a.length) ? LENGTHS.map(([n, l]) => [n, t(l)]) : [...LENGTHS.map(([n, l]) => [n, t(l)]), [a.length, t('自訂：大約 {n} 字', { n: a.length })]];
+  const all = svc.scope.all;
+  const base = all ? LENGTHS_ALL : LENGTHS;
+  const lengths = base.some(([n]) => n === a.length) ? base.map(([n, l]) => [n, t(l)]) : [...base.map(([n, l]) => [n, t(l)]), [a.length, t('自訂：大約 {n} 字', { n: a.length })]];
   box.innerHTML = `<div class="stack">${panel(esc(t('現在用什麼回答')), `<div class="panel-body"><div id="qa-eng"></div><div id="qa-engtest"></div></div>`)}
   <form id="qa-prompt" class="two-col"><div class="stack">
     ${panel(esc(t('怎麼回答')), `<div class="panel-body">
@@ -183,7 +188,7 @@ export async function answerTab(box, st) {
       ${field(t('模型'), input('model', c.model || '', `placeholder="${esc(t('留空：跟著 設定 › 自然語言 走，現在是 {model}', { model: engine.settingsModel }))}" ${ro}`), t('只有這個服務想用不同的模型時才填；要是 設定 › 自然語言 裡那個模型服務有的名稱'))}
     </div>`)}
     <details class="panel qa-adv" ${customized ? 'open' : ''}><summary>${esc(t('進階：改提示詞'))}<small>${esc(customized ? t('已經改過') : t('用的是預設的，一般不用改'))}</small></summary><div class="panel-body">
-      ${lead(t('提示詞是發給模型的指示。留空就用灰字的預設。可以用的變數：{vars}。「只根據公開的內容回答、不給鏈接和內部編號」是固定的，改不掉。', { vars: PROMPT_VARS[locale()] || PROMPT_VARS['zh-TW'] }))}
+      ${lead((all ? t('提示詞是發給模型的指示。留空就用灰字的預設。可以用的變數：{vars}。「只根據知識庫回答、SQL 和代碼放原文」是固定的，改不掉。', { vars: PROMPT_VARS[locale()] || PROMPT_VARS['zh-TW'] }) : t('提示詞是發給模型的指示。留空就用灰字的預設。可以用的變數：{vars}。「只根據公開的內容回答、不給鏈接和內部編號」是固定的，改不掉。', { vars: PROMPT_VARS[locale()] || PROMPT_VARS['zh-TW'] })))}
       ${PROMPT_FIELDS.map(([k, label, why, rows]) => field(t(label), `<textarea name="${k}" rows="${rows}" placeholder="${esc(view.defaults[k] || '')}" ${ro}>${esc(c[k] || '')}</textarea>`, t(why))).join('')}
       ${field(t('換個說法'), textarea('terms', termsText, `rows="3" placeholder="${esc(t('例如：ATP = 可承諾量'))}" ${ro}`), t('每行一條：左邊是內部的叫法，右邊是要對外部說的'))}
       <div id="qa-plint"></div></div></details>
