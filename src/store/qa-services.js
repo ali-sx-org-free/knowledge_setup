@@ -23,6 +23,9 @@ const RESERVED_SLUGS = new Set(['_qa', 'api', 'admin', 'assets', 'qa', 'static',
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const HARD_CAP = 10000;
+// 「全庫」服務（scope.all，設計 §16）：給管理員自己用，答案可以更長；自己定的訪問碼至少這麼多個字元
+const ALL_LENGTH_MAX = 2000;
+export const ALL_CODE_MIN = 8;
 
 // 提示詞定制各項的長度上限（超過只是 T3 提示，見 public-prompt.js）；硬上限 10,000 字防止濫用
 export const PROMPT_LIMITS = { role: 500, style: 1000, extra: 2000, unanswerable: 300, realtime: 300, pending: 50, terms: 100, testQuestions: 20 };
@@ -46,6 +49,7 @@ export function defaultService() {
     audience: '',
     page: { title: '', welcome: '', suggestions: [], contact: '', disclaimer: '', color: '#1F6FEB', languages: [...QA_LANGS], defaultLanguage: 'zh-TW', translations: {} },
     scope: {
+      all: false,
       docs: { tags: [DEFAULT_TAG], folders: [], include: [], exclude: [], excludeTemplates: [...DEFAULT_EXCLUDE_TEMPLATES], excludeSections: structuredClone(DEFAULT_EXCLUDE_SECTIONS), sections: {} },
       subjects: { tags: [DEFAULT_TAG], include: [], exclude: [], assertionTypes: ['定義', '規則', '約束'], allowL1: false },
       confirmNew: true,
@@ -82,6 +86,8 @@ export function normalizeService(doc) {
   const svc = fill(doc, defaultService(), STRUCT);
   // 早期版本把內置聲明寫進了每個服務；當成沒填，才會按語言用各自的內置說法
   if (svc.page.disclaimer === LEGACY_DISCLAIMER) svc.page.disclaimer = '';
+  // 「全庫」一定要訪問碼：在 Git 裡直接改成公開也不算數
+  if (svc.scope.all) svc.access.mode = 'code';
   return svc;
 }
 
@@ -181,6 +187,8 @@ export function mergeService(base, input, store) {
   if (i.scope !== undefined) {
     if (!i.scope || typeof i.scope !== 'object') throw bad(tr('{field} 必須為物件', { field: 'scope' }));
     const sc = i.scope;
+    // 舊訪問碼、舊記錄都是按原來的範圍給出去的，所以「全庫」建好後不能開也不能關
+    if (sc.all !== undefined && bool(sc.all, 'scope.all') !== out.scope.all) throw bad(tr('「全庫」只能在新建服務時選，之後不能改；要換就新建一個服務'), 'scope_all_fixed', 409);
     const tags = v => (v === undefined ? undefined : store.docs.normalizeTags(list(v, 'tags', { max: 50, itemMax: 40 })));
     if (sc.docs !== undefined) {
       const d = sc.docs || {};
@@ -213,7 +221,7 @@ export function mergeService(base, input, store) {
   if (i.answer !== undefined) {
     const a = i.answer || {};
     const set = (k, v) => { if (v !== undefined) out.answer[k] = v; };
-    set('length', int(a.length, 'answer.length', 50, 600));
+    set('length', int(a.length, 'answer.length', 50, out.scope.all ? ALL_LENGTH_MAX : 600));
     if (a.citations !== undefined) {
       if (!['names', 'none'].includes(a.citations)) throw bad(tr('{field} 只能是 {values}，至少一種', { field: 'answer.citations', values: 'names / none' }));
       out.answer.citations = a.citations;
@@ -345,6 +353,16 @@ function trackIncluded(svc, before, principal) {
   svc.scope.includedBy = map;
 }
 
+/** 「全庫」服務什麼都看得到，所以設定、試問和記錄都只有管理員能碰。 */
+export const canSeeService = (svc, principal) => !svc.scope.all || !!principal?.isAdmin;
+export const assertCanSee = (svc, principal) => {
+  if (!canSeeService(svc, principal)) throw new RuleError(tr('「全庫」問答服務只有管理員能在後台查看和管理'), 403, 'admin_only');
+};
+/** 訪問方式的底線：「全庫」必須用訪問碼。 */
+export function assertAccessMode(svc, mode) {
+  if (svc.scope.all && mode === 'public') throw new RuleError(tr('「全庫」服務必須用訪問碼，不能改成任何人都能問'), 409, 'scope_all_needs_code');
+}
+
 /** 削弱把關的設定（關掉「新內容要確認」「只接受人確認」）只有管理員能改。 */
 function assertAdminOnly(before, after, principal) {
   if (principal?.isAdmin) return;
@@ -357,7 +375,14 @@ function assertAdminOnly(before, after, principal) {
 
 export function createService(store, t, input, principal) {
   const base = { id: null, name: '', slug: '', ...defaultService() };
+  if (input?.scope?.all === true) {
+    // 給管理員查資料用：答案長一些，記錄留最久，答不了的問題不自動進大家都看得到的知識缺口
+    base.scope.all = true;
+    Object.assign(base.answer, { length: 800, recordGaps: false });
+    base.access.retentionDays = 365;
+  }
   const svc = mergeService(base, input, store);
+  assertCanSee(svc, principal);
   if (!svc.name) throw bad(tr('{field} 必填', { field: 'name' }));
   if (!svc.slug) throw bad(tr('{field} 必填', { field: 'slug' }));
   assertSlugFree(store, svc.slug, null);

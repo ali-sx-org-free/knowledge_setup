@@ -7,6 +7,7 @@ import { RuleError } from '../store/validity.js';
 import { tr, tk } from '../i18n/index.js';
 import {
   getService, createService, updateService, publicService, serviceEtag, changedText, viaText, accessLimits, mergePrompt, mergeService,
+  canSeeService, assertCanSee, assertAccessMode, ALL_CODE_MIN,
   QA_STATUS, QA_SCOPE_STATES
 } from '../store/qa-services.js';
 import { buildPublicPrompt, lintPrompt, defaultPromptTexts, CUSTOM_FIELDS } from '../services/public-prompt.js';
@@ -24,6 +25,7 @@ const FIELD_LABEL = { title: tk('頁面標題'), contact: tk('聯繫方式'), su
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const ok = (res, data, extra = {}, status = 200) => res.status(status).json({ data, ...extra });
+const longEnough = code => { if (String(code).trim().length < ALL_CODE_MIN) throw new HttpError(400, tr('「全庫」服務的訪問碼至少 {n} 個字元', { n: ALL_CODE_MIN }), 'invalid_input'); };
 const newCode = () => Array.from(crypto.randomBytes(8), b => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
 
 /** 對外鏈接的根地址：PUBLIC_QA_BASE_URL；否則按模式推算（獨立端口：同一主機 + 對外端口；同端口：/qa）。 */
@@ -65,7 +67,7 @@ export function qaServiceRoutes(r, ctx) {
     const last = seen.filter(x => x.at > since).sort((a, b) => b.at.localeCompare(a.at))[0] || null;
     const state = !ctx.llm.enabled ? 'off' : !last ? 'untested' : last.ok ? 'ok' : 'failing';
     return {
-      state, uses: state === 'off' || state === 'failing' ? 'template' : 'model', keySet: ctx.llm.enabled,
+      all: svc.scope.all, state, uses: state !== 'off' && state !== 'failing' ? 'model' : svc.scope.all ? 'none' : 'template', keySet: ctx.llm.enabled,
       model: svc.prompt.model || ctx.llm.model, modelFrom: svc.prompt.model ? 'service' : 'settings', settingsModel: ctx.llm.model,
       last, recent: { days: 7, model: recent.model, failed: recent.failed, template: recent.template, none: recent.none }
     };
@@ -73,6 +75,7 @@ export function qaServiceRoutes(r, ctx) {
 
   /** 上線前檢查（設計 §9.2）：必須項不通過不能上線；建議項只提示。 */
   const launchCheck = async svc => {
+    const all = svc.scope.all;
     const r = scopeOf(svc);
     const problems = [];
     const hints = [];
@@ -81,7 +84,7 @@ export function qaServiceRoutes(r, ctx) {
     // 有錯誤的內容本來就不會用來回答：提醒處理，但不擋上線
     if (errored.length) hints.push({ code: 'lint_error', message: tr('{n} 項內容有問題，不會用來回答：{list}', { n: errored.length, list: errored.slice(0, 5).map(i => (i.kind === 'doc' ? i.title : i.name)).join(tr('、')) }), ids: errored.map(i => i.id) });
     if (r.counts.pending - errored.filter(i => i.state === '待確認').length > 0) hints.push({ code: 'pending', message: tr('還有 {n} 項內容等你批准，批准前不會用來回答', { n: r.counts.pending - errored.filter(i => i.state === '待確認').length }) });
-    if (!svc.page.contact) problems.push({ code: 'contact_missing', message: tr('還沒有填聯繫方式') });
+    if (!svc.page.contact && !all) problems.push({ code: 'contact_missing', message: tr('還沒有填聯繫方式') });
     if (!ctx.publicQa?.enabled) problems.push({ code: 'port_disabled', message: tr('對外端口沒有啟用：伺服器要設定環境變數 PUBLIC_QA_PORT（或 PUBLIC_QA_MODE=path）') });
     if (svc.access.mode === 'code' && !ctx.settings.qaAccessOf(svc.id)) problems.push({ code: 'code_missing', message: tr('訪問方式是訪問碼，但還沒有設定訪問碼') });
     const trial = await ctx.qaRecords.trialInfo(svc.id);
@@ -94,11 +97,13 @@ export function qaServiceRoutes(r, ctx) {
       hints.push({ code: 'language_not_ready', lang: l, message: tr('{lang} 頁面還缺{list}：補齊之前，外部的人選不到這種語言', { lang: LANG_LABEL[l], list: pageTexts(svc, l).missing.filter(f => f !== 'suggestions').map(f => tr(FIELD_LABEL[f] || f)).join(tr('、')) }) });
     }
     const engine = await engineView(svc);
-    if (engine.state === 'off') hints.push({ code: 'llm_missing', message: tr('沒有配置模型（設定 › 自然語言 還沒填 API Key）：答案由規則直接摘錄資料，比較生硬，不支持追問，也不能用英文回答中文資料') });
-    if (engine.state === 'failing') hints.push({ code: 'llm_failing', message: tr('最近一次調用模型 {model} 失敗，現在實際用的是規則模板：{error}', { model: engine.model, error: engine.last.error }) });
+    if (engine.state === 'off' && all) problems.push({ code: 'llm_missing', message: tr('「全庫」要用模型找資料和回答：先到 設定 › 自然語言 填 API Key') });
+    else if (engine.state === 'off') hints.push({ code: 'llm_missing', message: tr('沒有配置模型（設定 › 自然語言 還沒填 API Key）：答案由規則直接摘錄資料，比較生硬，不支持追問，也不能用英文回答中文資料') });
+    if (engine.state === 'failing' && all) hints.push({ code: 'llm_failing', message: tr('最近一次調用模型 {model} 失敗：{error}', { model: engine.model, error: engine.last.error }) });
+    else if (engine.state === 'failing') hints.push({ code: 'llm_failing', message: tr('最近一次調用模型 {model} 失敗，現在實際用的是規則模板：{error}', { model: engine.model, error: engine.last.error }) });
     const pl = lintPrompt(S(), svc).filter(x => x.level === 'error');
     if (pl.length) problems.push({ code: 'prompt_lint', message: tr('提示詞有 {n} 項體檢錯誤（T1）', { n: pl.length }) });
-    const unanswerable = svc.page.suggestions.filter(q => {
+    const unanswerable = all ? [] : svc.page.suggestions.filter(q => {
       const res = resolveOpen(S(), r, q);
       return !res.canonical.length && !res.ambiguous.length && !searchFacts(S(), r, q).length && !searchSections(S(), r, q, []).length;
     });
@@ -110,17 +115,25 @@ export function qaServiceRoutes(r, ctx) {
     const r = scopeOf(svc);
     const stats = await ctx.qaRecords.stats(svc.id, { days: 7 });
     return {
-      id: svc.id, name: svc.name, slug: svc.slug, status: svc.status, url: urlOf(req, svc), accessMode: svc.access.mode,
+      id: svc.id, name: svc.name, slug: svc.slug, all: svc.scope.all, status: svc.status, url: urlOf(req, svc), accessMode: svc.access.mode,
       today: stats.today.asks, week: stats.totals.asks, answerRate: stats.totals.answerRate, helpfulRate: stats.totals.helpfulRate, lastAt: stats.lastAt,
       inUse: r.counts.inUse, pending: r.counts.pending, errors: r.counts.errors, updatedAt: svc.updatedAt
     };
   };
+
+  // ---- 「全庫」服務：下面每一個 /qa-services/{id}… 都先過這一關，不是管理員一律 403
+  r.use('/qa-services/:id', (req, res, next) => {
+    const svc = S().qaServices.get(req.params.id);
+    if (svc && req.principal) assertCanSee(svc, req.principal);
+    next();
+  });
 
   // ---- 文檔頁、主體頁的標記：哪些服務在用、待確認（作者要知道內容會公開）
   r.get('/qa-services/membership', requireRole('contributor'), (req, res) => {
     const ids = String(req.query.ids || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 200);
     const out = Object.fromEntries(ids.map(id => [id, []]));
     for (const svc of S().qaServices.values()) {
+      if (svc.scope.all) continue;
       const r = scopeOf(svc);
       for (const id of ids) {
         const item = r.byId.get(id);
@@ -139,11 +152,12 @@ export function qaServiceRoutes(r, ctx) {
 
   r.get('/qa-services', READ, async (req, res) => {
     const rows = [];
-    for (const svc of [...S().qaServices.values()].sort((a, b) => a.id.localeCompare(b.id))) rows.push(await listRow(req, svc));
+    for (const svc of [...S().qaServices.values()].filter(x => canSeeService(x, req.principal)).sort((a, b) => a.id.localeCompare(b.id))) rows.push(await listRow(req, svc));
     ok(res, rows, { publicQa: { enabled: !!ctx.publicQa?.enabled, mode: ctx.publicQa?.mode || null, base: publicBase(ctx, req) } });
   });
 
   r.post('/qa-services', MANAGE, async (req, res) => {
+    if (req.body?.scope?.all === true && req.body.access?.code) longEnough(req.body.access.code);
     const out = await S().tx(req.principal, svc => commitMsg(svc, `新建「${svc.name}」（鏈接 ${svc.slug}）`, req), t => createService(S(), t, req.body || {}, req.principal));
     const svc = out.result;
     if (svc.access.mode === 'code' && req.body?.access?.code) ctx.settings.setQaAccessCode(svc.id, String(req.body.access.code));
@@ -195,10 +209,12 @@ export function qaServiceRoutes(r, ctx) {
     if (b.mode !== undefined && !['public', 'code'].includes(b.mode)) throw new HttpError(400, tr('{field} 只能是 {values}，至少一種', { field: 'mode', values: 'public / code' }), 'invalid_input');
     const limits = accessLimits(b);
     const mode = b.mode ?? svc.access.mode;
+    assertAccessMode(svc, mode);
     let code = null;
     if (b.code !== undefined && b.code !== null) {
       code = String(b.code).trim();
       if (code.length < 4 || code.length > 32 || /\s/.test(code)) throw new HttpError(400, tr('訪問碼要 4～32 個字元，不能有空白'), 'invalid_input');
+      if (svc.scope.all) longEnough(code);
     } else if (mode === 'code' && (b.regenerate === true || !ctx.settings.qaAccessOf(svc.id))) code = newCode();
     const msg = commitMsg(svc, [b.mode && b.mode !== svc.access.mode ? `訪問方式改為${mode === 'code' ? '訪問碼' : '公開'}` : null, code ? '重設訪問碼' : null, Object.keys(limits).length ? '修改限流' : null].filter(Boolean).join('、') || '訪問設定', req);
     const out = await S().tx(req.principal, () => msg, t => {
@@ -338,7 +354,7 @@ export function qaServiceRoutes(r, ctx) {
     const effective = buildPublicPrompt(svc, draft || svc.prompt, QA_LANGS.includes(lang) ? lang : null);
     return {
       language: effective.language,
-      defaults: defaultPromptTexts(effective.language),
+      defaults: defaultPromptTexts(effective.language, svc.scope.all),
       custom: draft || svc.prompt,
       effective: { system: effective.system, sections: effective.sections, rewrite: effective.rewrite, retry: effective.retry, phrases: effective.phrases, version: effective.version, model: ctx.llm.enabled ? effective.model || ctx.llm.model : null },
       lint: lintPrompt(S(), svc, draft || svc.prompt),

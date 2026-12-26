@@ -35,6 +35,9 @@ button{cursor:pointer}
 .bubble ol,.bubble ul{padding-left:1.4em;margin-bottom:0}
 .bubble li+li{margin-top:2px}
 .bubble strong{font-weight:650}
+.bubble figure{margin:10px 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.bubble figcaption{padding:7px 12px;font-size:13px;line-height:1.5;color:var(--sub);background:#fafbfc;border-bottom:1px solid var(--line)}
+.bubble pre{margin:0;padding:10px 12px;overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .refs{display:flex;gap:6px;align-items:flex-start;margin-top:10px;padding-top:9px;border-top:1px dashed var(--line);font-size:14px;line-height:1.55;color:var(--muted)}
 .refs svg{width:14px;height:14px;flex:none;margin-top:3px}
 .fb{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;color:var(--muted);flex-wrap:wrap}

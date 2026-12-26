@@ -1546,7 +1546,7 @@ export default {
   "此操作需要對外問答權限 {scopes}（由管理員在「API 金鑰」頁授予）": "This operation requires the public Q&A permission {scopes} (granted by an admin on the API keys page)",
   "對外問答服務列表：狀態、鏈接、今天和近 7 天的提問、回答率、有用率、範圍計數": "List public Q&A services: status, link, questions today and in the last 7 days, answer rate, helpful rate, scope counts",
   "對外問答": "Public Q&A",
-  "新建對外問答服務（草稿）：name、slug 必填；預設開放貼了「公開問答」標籤的文檔和主體，新內容確認後才用；訪問方式預設訪問碼": "Create a public Q&A service (draft): name and slug are required; by default it opens documents and subjects tagged “公開問答”, new content is used only after approval, and access defaults to an access code",
+  "新建對外問答服務（草稿）：name、slug 必填；預設開放貼了「公開問答」標籤的文檔和主體，新內容確認後才用；訪問方式預設訪問碼。scope.all=true 建成「全庫」服務（整個知識庫都能查），只限管理員，必須用訪問碼，建好後不能改": "Create a public Q&A service (draft): name and slug are required; by default it opens documents and subjects tagged “公開問答”, new content is used only after approval, and access defaults to an access code. scope.all=true creates a whole-library service (searches the entire knowledge base): administrator only, access code required, and it cannot be changed later",
   "鏈接名已被使用（duplicate_slug）": "Link name already in use (duplicate_slug)",
   "調用者在對外問答上的權限、對外端口是否啟用、是否配置了模型": "The caller's public Q&A permissions, whether the public port is enabled, and whether a model is configured",
   "哪些服務用到這些文檔或主體（ids=DOC-…,S-…）：狀態和不對外的章節": "Which services use these documents or subjects (ids=DOC-…,S-…): state and sections not shown publicly",
@@ -1849,5 +1849,12 @@ export default {
   "{message}；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}": "{message}; or ask an administrator to grant the extra permission {scope} on an “agent + contributor” key",
   "智能體和管道不能生成手冊：手冊直接發布，由人觸發；「智能體 + 貢獻者」金鑰同時持有 {manage} 和 {publish} 時也可以": "Agents and pipelines cannot generate handbooks: they are published directly, so a person starts them; an “agent + contributor” key that holds both {manage} and {publish} can as well",
   "智能體和管道不能退回、廢止或複審文檔，也不能改指定審閱人：這些操作由負責人（人）執行；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}": "Agents and pipelines cannot send back, retire or review documents, or change their designated reviewers: owners (people) do these; or ask an administrator to grant the extra permission {scope} on an “agent + contributor” key",
-  "只有負責人（人）可以執行此操作；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}": "Only an owner (a person) can do this; or ask an administrator to grant the extra permission {scope} on an “agent + contributor” key"
+  "只有負責人（人）可以執行此操作；或請管理員在「智能體 + 貢獻者」金鑰上授予附加權限 {scope}": "Only an owner (a person) can do this; or ask an administrator to grant the extra permission {scope} on an “agent + contributor” key",
+  "「全庫」服務的訪問碼至少 {n} 個字元": "The access code of a whole-library service needs at least {n} characters",
+  "「全庫」要用模型找資料和回答：先到 設定 › 自然語言 填 API Key": "A whole-library service needs a model to find material and answer: enter an API key under Settings › Natural language first",
+  "最近一次調用模型 {model} 失敗：{error}": "The latest call to {model} failed: {error}",
+  "「全庫」回答失敗：{error}": "Whole-library answer failed: {error}",
+  "「全庫」只能在新建服務時選，之後不能改；要換就新建一個服務": "Whole library can only be chosen when a service is created and cannot be changed later; create a new service instead",
+  "「全庫」問答服務只有管理員能在後台查看和管理": "Only the administrator can view and manage a whole-library service",
+  "「全庫」服務必須用訪問碼，不能改成任何人都能問": "A whole-library service must use an access code and cannot be opened to everyone"
 };

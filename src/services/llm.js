@@ -34,8 +34,9 @@ export class LlmClient {
   /**
    * think: false 表示這次不需要模型先思考（材料已經找好，只要照著寫）。DeepSeek 預設先思考，
    * 思考的字數算在 max_tokens 裡，上限用完時答案是空的，所以明確關掉；其他服務不傳這個參數。
+   * timeoutMs：這次至少等多久（設定裡的超時更長就用設定的）。
    */
-  async chat({ messages, model, temperature, json = true, maxTokens = 1500, think = true }) {
+  async chat({ messages, model, temperature, json = true, maxTokens = 1500, think = true, timeoutMs = 0 }) {
     const cfg = this.config;
     if (!cfg.apiKey) throw Object.assign(new Error(tr('未配置 OpenRouter API Key')), { status: 503, code: 'llm_not_configured' });
     const body = { model: model || this.model, messages, temperature: temperature ?? Number(cfg.temperature ?? 0.1), max_tokens: maxTokens };
@@ -51,7 +52,7 @@ export class LlmClient {
     if (publicBase) headers['HTTP-Referer'] = publicBase;
     let res;
     try {
-      res = await this.fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(Number(cfg.timeoutMs) || 45000) });
+      res = await this.fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(Math.max(Number(cfg.timeoutMs) || 45000, timeoutMs)) });
     } catch (err) {
       throw Object.assign(new Error(tr('{service} 請求失敗：{error}', { service: this.service, error: err.message })), { status: 502, code: 'llm_unreachable' });
     }
@@ -61,7 +62,7 @@ export class LlmClient {
     if (!res.ok) {
       const msg = data?.error?.message || text.slice(0, 300);
       // 部分模型不支援 response_format：去掉後重試一次。
-      if (json && res.status === 400 && /response_format|json/i.test(msg)) return this.chat({ messages, model, temperature, json: false, maxTokens, think });
+      if (json && res.status === 400 && /response_format|json/i.test(msg)) return this.chat({ messages, model, temperature, json: false, maxTokens, think, timeoutMs });
       throw Object.assign(new Error(tr('{service} 返回 {status}：{error}', { service: this.service, status: res.status, error: msg })), { status: 502, code: 'llm_error' });
     }
     // OpenRouter 有時以 200 返回上游的錯誤（頂層或 choices[0].error）：照樣當失敗，不要變成「空答案」

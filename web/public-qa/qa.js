@@ -52,18 +52,25 @@ const T = (key, params) => {
   return typeof s === 'string' && params ? s.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m) : s;
 };
 
-/** 答案的純文字渲染：先轉義，再認段落、編號列表、短列表和粗體。 */
+/** 答案的純文字渲染：先轉義，再認段落、編號列表、短列表、粗體，和服務端放進來的代碼原文（``` 空格 出處）。 */
 export function renderAnswer(text) {
-  const blocks = String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
+  const codes = [];
+  const plain = String(text || '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '').replace(/^``` (.+)\n([\s\S]*?)\n```$/gm, (m, from, code) => `\n\n\u0000${codes.push({ from, code }) - 1}\n\n`);
+  const blocks = plain.split(/\n{2,}/);
   const inline = s => esc(s).replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
   const out = [];
   for (const block of blocks) {
     const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
     if (!lines.length) continue;
+    if (lines[0][0] === '\u0000') {
+      const c = codes[Number(lines[0].slice(1))];
+      out.push(`<figure><figcaption>${esc(c.from)}</figcaption><pre tabindex="0"><code>${esc(c.code)}</code></pre></figure>`);
+      continue;
+    }
     let list = null;
     let para = [];
     const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
-    const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
+    const flushList = () => { if (list) out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ''}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
     for (const l of lines) {
       const ol = /^\d+[.、)]\s*(.+)$/.exec(l);
       const ul = /^[-*·•]\s+(.+)$/.exec(l);
@@ -72,7 +79,8 @@ export function renderAnswer(text) {
         flushPara();
         const tag = ol ? 'ol' : 'ul';
         if (list && list.tag !== tag) flushList();
-        list ||= { tag, items: [] };
+        // 步驟中間放了代碼時，後面的編號接著數
+        list ||= { tag, items: [], start: codes.length && ol ? parseInt(l, 10) : 1 };
         list.items.push(m[1]);
       } else {
         flushList();
