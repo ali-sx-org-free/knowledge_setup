@@ -1,6 +1,6 @@
 // 主體工作台（設計 §3–§10）、新增主體的預填與查重（§12）、批量導入（第二期）、批量整理與撤銷（§8）。
 // 主體頁本身仍在 app.js（沿用條目操作與對話框）；列表上下文條與主體頁快捷鍵由這裡提供。
-import { $, $$, esc, toast, modal, showError, download, copy, api, get, post, patch, level, pill, fmtTime, ago, field, input, select, formData, LEVEL_TEXT, structuredValueText } from './core.js';
+import { $, $$, esc, longText, toast, modal, showError, download, copy, api, get, post, patch, level, pill, fmtTime, ago, field, input, select, formData, LEVEL_TEXT, structuredValueText } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { mountWorkspace, multiParam, recentIds, pushRecent, prefsNow, listContext, local } from './workspace.js';
 import { kbd, setPageKeys } from './keys.js';
@@ -156,7 +156,7 @@ async function saveField(r, body, ws) {
 
 // ------------------------------------------------------------------ 預覽（§6）
 function previewHead(r) {
-  return `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${r.type === '別名' ? pill(t('別名')) : level(r.level)}<span class="badge">${esc(tv(r.type))} · ${esc(r.domain)}</span></div><h2>${esc(r.name)}</h2><p class="muted small">${esc(r.definition || (r.type === '別名' ? '' : t('（未填寫定義）')))}</p></div>`;
+  return `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${r.type === '別名' ? pill(t('別名')) : level(r.level)}<span class="badge">${esc(tv(r.type))} · ${esc(r.domain)}</span></div><h2>${esc(r.name)}</h2><p class="muted small">${longText(r.definition || (r.type === '別名' ? '' : t('（未填寫定義）')))}</p></div>`;
 }
 let previewSeq = 0;
 async function preview(r, el, ws, { from = null } = {}) {
@@ -182,7 +182,7 @@ async function preview(r, el, ws, { from = null } = {}) {
   const active = card.assertions.filter(a => a.level !== 'E1');
   const sec = (k, label, n) => `<a href="#subject/${esc(s.id)}?sec=${k}" class="ws-pv-count" data-pv-open><strong>${n}</strong><small>${esc(label)}</small></a>`;
   el.innerHTML = `${back}${previewHead({ ...r, ...s })}
-    ${pending.length ? `<div class="ws-pv-sec ws-pv-pending"><h3>${esc(t('待處理（{n}）', { n: pending.length }))}</h3>${pending.slice(0, 6).map(p => `<div class="ws-pv-item"><div><a href="#item/${esc(p.id)}" class="mono">${esc(p.id)}</a> ${pill(C.pendingLabel(p.v.pending), 'amber')}<span class="cell-sub">${esc(p.text)}</span></div>${C.rowOps(p.id, p.level)}</div>`).join('')}${pending.length > 6 ? `<a class="text-btn" href="#subject/${esc(s.id)}" data-pv-open>${esc(t('另外 {n} 條…', { n: pending.length - 6 }))}</a>` : ''}</div>` : ''}
+    ${pending.length ? `<div class="ws-pv-sec ws-pv-pending"><h3>${esc(t('待處理（{n}）', { n: pending.length }))}</h3>${pending.slice(0, 6).map(p => `<div class="ws-pv-item"><div><a href="#item/${esc(p.id)}" class="mono">${esc(p.id)}</a> ${pill(C.pendingLabel(p.v.pending), 'amber')}<span class="cell-sub">${longText(p.text)}</span></div>${C.rowOps(p.id, p.level)}</div>`).join('')}${pending.length > 6 ? `<a class="text-btn" href="#subject/${esc(s.id)}" data-pv-open>${esc(t('另外 {n} 條…', { n: pending.length - 6 }))}</a>` : ''}</div>` : ''}
     <div class="ws-pv-sec"><dl class="kv">
       <dt>${t('負責人')}</dt><dd><button type="button" class="text-btn ws-pv-edit" data-pv-owner>${esc(s.owner || t('（無）'))} ✎</button></dd>
       <dt>${t('出錯代價')}</dt><dd>${s.errorCost} / 5</dd>
@@ -379,8 +379,8 @@ const KIND_ORDER = ['assertion', 'binding', 'relation'];
 /** 確認對話框的內容欄：斷言另顯示結構化值；內容為空時明確標出（服務端也不讓它確認），不會看起來像顯示出錯。 */
 function confirmSummary(x) {
   const text = String(x.summary ?? '').trim();
-  const main = text ? esc(text) : `<span class="muted">${esc(t('（內容為空）'))}</span>`;
-  return main + (x.structured ? `<span class="cell-sub mono">${esc(x.structured.key)} = ${esc(structuredValueText(x.structured.value))}</span>` : '');
+  const main = text ? longText(text) : `<span class="muted">${esc(t('（內容為空）'))}</span>`;
+  return main + (x.structured ? `<span class="cell-sub mono">${esc(x.structured.key)} = ${longText(structuredValueText(x.structured.value))}</span>` : '');
 }
 
 /**

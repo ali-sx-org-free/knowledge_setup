@@ -270,3 +270,41 @@ ui('問答測試：指定主體、規則模板、消歧、實時取值；提問�
   await p.page.click(`${F} [type=submit]`);
   await p.page.locator('#ask-result', { hasText: '揀貨中' }).waitFor();
 });
+
+ui('取值結果是建表語句：調用對話框、執行記錄和問答都保留換行、不放大，複製得到原文', async t => {
+  const ddl = `CREATE TABLE \`replenish_apply\` (\n${Array.from({ length: 40 }, (_, i) => `  \`col_${i}\` varchar(64) COMMENT '說明 ${i}, <b>備註</b>'`).join(',\n')}\n) ENGINE=InnoDB`;
+  const pipe = await api('POST', '/pipelines', { name: '元數據（測試）', type: 'mock', routes: [{ method: 'GET', path: '/ddl', status: 200, body: { ddl } }] });
+  const act = await api('POST', '/actions', {
+    name: '補貨申請表：建表語句查詢', kind: '取值', pipelineId: pipe.id, objectKinds: ['數據表'], request: { method: 'GET', path: '/ddl' }, inputs: [],
+    output: { path: 'ddl', label: '建表語句' }, result: { shape: 'value', fields: [{ name: 'ddl', label: '建表語句', type: 'text' }] },
+    answers: { questions: ['補貨單的建表語句現在是什麼？'], keywords: ['建表語句'] }, permission: 'consumer', enabled: true
+  });
+  const o = await api('GET', `/objects/${ids.roHead}`);
+  await u.server().admin('PATCH', `${V1}/objects/${ids.roHead}`, { actionIds: [...o.actionIds, act.id] });
+  const p = await open(t, `object/${ids.roHead}`);
+  const check = async pre => {
+    await pre.waitFor();
+    assert.equal(await pre.textContent(), ddl, '內容、換行和縮排同原文');
+    const box = await pre.evaluate(el => { const c = getComputedStyle(el); return { size: parseFloat(c.fontSize), space: c.whiteSpace, scroll: el.scrollHeight > el.clientHeight, over: el.scrollWidth - el.clientWidth, tab: el.tabIndex }; });
+    assert.ok(box.size <= 13, `不放大（${box.size}px）`);
+    assert.deepEqual([box.space, box.scroll, box.over, box.tab], ['pre-wrap', true, 0, 0], '保留換行，方框裡捲動，可以用鍵盤');
+  };
+  await p.page.click(`[data-op="invoke"][data-id="${act.id}"]`);
+  await p.opened(act.id);
+  await p.submit('#dialog-action', 'POST', `${V1}/actions/${act.id}/invoke`);
+  await check(p.page.locator('#invoke-result .value-block pre'));
+  await p.page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async s => { window.copied = s; } } }));
+  await p.page.click('#invoke-result [data-op="copyValue"]');
+  await p.page.locator('#toast', { hasText: '已複製' }).waitFor();
+  assert.equal(await p.page.evaluate(() => window.copied), ddl);
+
+  await p.page.click('#invoke-result [data-op="showExecution"]');
+  await check(p.page.locator('#exec-box .value-block pre'));
+
+  await p.goto('playground');
+  await p.fill({ question: '補貨單的建表語句現在是什麼？' }, '#ask-form');
+  await p.page.selectOption('#ask-form [name=compose]', 'template');
+  await p.submit('#ask-form [type=submit]', 'POST', `${V1}/ask`);
+  await check(p.page.locator('#ask-result .answer .value-block pre'));
+  assert.doesNotMatch(await p.page.locator('#ask-result .answer').textContent(), /```/);
+});

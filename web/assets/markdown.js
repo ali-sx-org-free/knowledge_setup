@@ -217,7 +217,8 @@ function inline(text, opts) {
 
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-const cellsOf = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+/** 表格的一行 → 各格的文字（格子裡的 \| 還原成 |）。 */
+export const cellsOf = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
 
 function renderList(lines, opts) {
   // lines：連續的列表行（含縮排的續行）；按第一個標記的縮排分項，更深的縮排遞歸成子列表

@@ -4,6 +4,12 @@ export const $ = (s, root = document) => root.querySelector(s);
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/** 人和智能體寫的多行或很長的文字（說明、建表語句…）：保留換行和縮排，最多約十行高，其餘在框裡捲動；短文字照舊。 */
+export const longText = value => {
+  const s = String(value ?? '').trim();
+  return s.includes('\n') || s.length > 300 ? `<span class="long-text">${esc(s)}</span>` : esc(s);
+};
+
 /** 結構化值保留標量原文；枚舉映射顯示編碼與含義，陣列和巢狀值保留 JSON 結構。返回純文字，渲染時仍須 esc()。 */
 export function structuredValueText(value) {
   if (value === undefined) return '';
@@ -61,7 +67,9 @@ export function shell(config, route) {
 
 export function setHeading(title, desc, crumb) {
   $('#title').textContent = title;
-  $('#description').textContent = desc || '';
+  const text = desc || '';
+  $('#description').textContent = text;
+  $('#description').title = text.length > 80 || text.includes('\n') ? text : ''; // 頁頭最多顯示四行，移上去看全文
   if (crumb) $('#crumb').textContent = crumb;
 }
 

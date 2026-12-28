@@ -5,6 +5,8 @@
 //  - 校驗 Action 直接改種類成取值的對話框（按場景分組，表結構組批量確認，SQL 組逐個打開編輯器）。
 import { $, $$, esc, toast, modal, showError, get, post, put, api, pill, table, field, input, select, textarea, fmtTime } from './core.js';
 import { t, tk, tv } from './i18n.js';
+import { cellsOf } from './markdown.js';
+import { valueView, isBlock, textWidth } from './value-view.js';
 import { locatorGroups, renderExample, typedValue, specText, guardOutputs, keptKinds } from './power.js';
 
 // ------------------------------------------------------------------ 純函數（test/fetch-ui.test.js）
@@ -16,8 +18,36 @@ export function citeClass(cite) {
   return 'cite-kn';
 }
 
-/** 答案文字 → HTML：轉義後把〔…〕換成帶顏色的引用。 */
-export const answerHtml = text => esc(text).replace(/〔[^〔〕]{1,80}〕/g, m => `<span class="${citeClass(m)}">${m}</span>`);
+/** 一段答案文字：轉義後把〔…〕換成帶顏色的引用，**粗體** 換成粗體；138**1234 這種遮掉的號碼不是粗體，照原樣顯示。 */
+const answerText = s => esc(s).replace(/(^|[^A-Za-z0-9*])\*\*(?!\s)([^*\n]+?)\*\*(?![A-Za-z0-9*])/g, '$1<strong>$2</strong>').replace(/〔[^〔〕]{1,80}〕/g, m => `<span class="${citeClass(m)}">${m}</span>`);
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_SEP = /^\s*\|(\s*:?-{3,}:?\s*\|)+\s*$/;
+
+/** 答案文字 → HTML：代碼塊和表格換成方框和表格，其餘文字保留換行。 */
+export function answerHtml(text) {
+  const lines = String(text ?? '').split('\n');
+  const out = [];
+  let buf = [];
+  const flush = () => { if (buf.length) out.push(answerText(buf.join('\n'))); buf = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const fence = /^\s*(`{3,})[^`]*$/.exec(lines[i]);
+    const end = fence ? lines.findIndex((l, j) => j > i && l.trim() === fence[1]) : -1;
+    if (end > 0) {
+      flush();
+      out.push(valueBlock(lines.slice(i + 1, end).join('\n')));
+      i = end;
+    } else if (TABLE_ROW.test(lines[i]) && TABLE_SEP.test(lines[i + 1] || '')) {
+      flush();
+      const head = cellsOf(lines[i]);
+      const rows = [];
+      for (i += 2; i < lines.length && TABLE_ROW.test(lines[i]); i++) rows.push(cellsOf(lines[i]));
+      i--;
+      out.push(gridHtml(head.map(esc), rows.map(r => head.map((_, c) => ({ value: r[c] ?? '', html: answerText(r[c] ?? '') })))));
+    } else buf.push(lines[i]);
+  }
+  flush();
+  return out.join('');
+}
 
 /** 一格的顯示文字：值（單位），代碼後面帶翻譯。 */
 export function cellText(value, field = {}, display = null) {
@@ -71,6 +101,26 @@ export function sqlExample(sql, examples = {}, groups = {}, defs = []) {
 
 // ------------------------------------------------------------------ 實時取值卡片
 const isNum = v => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)));
+const isEmpty = v => v === null || v === undefined || v === '' || v === '—';
+
+/** 長文字的方框：等寬字、保留換行和縮排、限高捲動，複製得到原文。瀏覽器會吃掉 <pre> 後面的第一個換行，所以先補一個。 */
+export function valueBlock(text) {
+  return `<div class="value-block"><div class="value-bar"><span>${esc(t('{n} 行', { n: text.split('\n').length }))}</span><button type="button" class="text-btn" data-op="copyValue">${esc(t('複製'))}</button></div><pre tabindex="0">\n${esc(text)}</pre></div>`;
+}
+
+/** 表格的一格：短值不折行，一句話折行，長文字放進限高的方框。html 是短值的內容。 */
+export function valueCell(value, html = esc(cellText(value)), cls = '') {
+  const view = valueView(value);
+  if (isBlock(view)) return `<td class="wrap"><pre class="cell-block" tabindex="0">\n${esc(view.text)}</pre></td>`;
+  return `<td class="${[view.kind === 'line' ? 'wrap' : '', cls].filter(Boolean).join(' ')}">${html}</td>`;
+}
+
+/** 結果表格：整列都是數字時，表頭和內容一起靠右。head 是表頭 HTML，格子是 { value, html }。 */
+function gridHtml(head, rows) {
+  const num = head.map((_, c) => rows.some(r => !isEmpty(r[c].value)) && rows.every(r => isEmpty(r[c].value) || isNum(r[c].value)));
+  return `<div class="table-scroll"><table class="value-grid"><thead><tr>${head.map((h, c) => `<th${num[c] ? ' class="numeric"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((x, c) => valueCell(x.value, x.html, num[c] ? 'numeric' : '')).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
 const params = inputs => Object.entries(inputs || {}).filter(([k]) => !k.startsWith('_')).map(([k, v]) => `<code>${esc(k)}=${esc(Array.isArray(v) ? v.join(',') : v)}</code>`).join(' ');
 const runLinkHtml = s => (s?.runId ? (s.portalUrl ? `<a href="${esc(s.portalUrl)}" target="_blank" rel="noopener">${esc(t('RPA 運行 {id}', { id: s.runId }))}</a>` : esc(t('RPA 運行 {id}', { id: s.runId }))) : '');
 
@@ -81,10 +131,15 @@ function rtFoot(rt) {
 function rtTable(rt) {
   const fields = rt.fields || [];
   const rows = (rt.rows || []).slice(0, 10);
-  const head = `<thead><tr>${fields.map(f => `<th>${esc(f.label || f.name)}${f.unit ? ` <span class="muted">${esc(f.unit)}</span>` : ''}</th>`).join('')}</tr></thead>`;
-  const body = rows.map((row, i) => `<tr>${fields.map(f => `<td class="${isNum(row[f.name]) ? 'numeric' : 'wrap'}">${esc(cellText(row[f.name], { ...f, unit: null }, rt.display?.[i]?.[f.name]))}</td>`).join('')}</tr>`).join('');
+  // 只有一行、又有長文字（例如 SHOW CREATE TABLE）：按一條記錄顯示，不擠在表格的一格裡
+  if (rows.length === 1 && !(rt.rowCount > 1) && fields.some(f => isBlock(valueView(rows[0][f.name], f.type)))) return rtRecord({ ...rt, record: rows[0], display: rt.display?.[0], primary: null });
+  const head = fields.map(f => `${esc(f.label || f.name)}${f.unit ? ` <span class="muted">${esc(f.unit)}</span>` : ''}`);
+  const cells = rows.map((row, i) => fields.map(f => {
+    const text = cellText(row[f.name], { ...f, unit: null }, rt.display?.[i]?.[f.name]);
+    return { value: text === cellText(row[f.name]) ? row[f.name] : text, html: esc(text) };
+  }));
   const more = rt.rowCount > rows.length ? `<p class="muted small rt-more">${esc(t('共 {n} 行，這裡顯示前 {m} 行', { n: rt.rowCount, m: rows.length }))}${rt.truncated ? esc(t('；超過行數上限的沒有返回')) : ''}</p>` : '';
-  return `<div class="table-scroll"><table>${head}<tbody>${body}</tbody></table></div>${more}`;
+  return gridHtml(head, cells) + more;
 }
 
 function rtRecord(rt) {
@@ -94,10 +149,18 @@ function rtRecord(rt) {
   const pname = rt.primary?.field || fields[0]?.name;
   const pf = fields.find(f => f.name === pname);
   const pv = pf ? rec[pf.name] : rt.value;
-  const primary = `<div class="rt-primary"><small class="muted">${esc(pf?.label || pf?.name || rt.label || t('值'))}</small><div class="v">${esc(disp[pname] ?? (pv === null || pv === undefined ? '—' : typeof pv === 'object' ? JSON.stringify(pv) : String(pv)))}${pf?.unit ? ` <small class="unit">${esc(pf.unit)}</small>` : ''}</div>${disp[pname] !== undefined && String(disp[pname]) !== String(pv) ? `<span class="code">${esc(pv)}</span>` : ''}</div>`;
+  const mapped = disp[pname] !== undefined && String(disp[pname]) !== String(pv);
+  const view = valueView(disp[pname] ?? pv, mapped ? null : pf?.type);
+  const raw = mapped ? valueView(pv) : null;
+  const unit = pf?.unit ? ` <small class="unit">${esc(pf.unit)}</small>` : '';
+  const size = view.kind === 'line' ? ' line' : textWidth(view.text) > 16 ? ' mid' : '';
+  const value = isBlock(view) ? valueBlock(view.text) : `<div class="v${size}">${esc(view.text)}${unit}</div>`;
+  const primary = `<div class="rt-primary"><small class="muted">${esc(pf?.label || pf?.name || rt.label || t('值'))}${isBlock(view) ? unit : ''}</small>${value}${raw ? (isBlock(raw) ? valueBlock(raw.text) : `<span class="code">${esc(raw.text)}</span>`) : ''}</div>`;
   const rest = fields.filter(f => f !== pf);
-  const long = f => f.type === 'text' || String(rec[f.name] ?? '').length > 120;
-  return `<div class="rt-body${rest.length ? '' : ' single'}">${primary}${rest.length ? `<dl class="rt-fields">${rest.map(f => `<dt>${esc(f.label || f.name)}</dt><dd>${long(f) ? `<pre class="mono-block rt-text">${esc(rec[f.name] ?? '—')}</pre>` : esc(cellText(rec[f.name], f, disp[f.name]))}</dd>`).join('')}</dl>` : ''}</div>`;
+  const views = new Map(rest.map(f => [f, valueView(rec[f.name], f.type)]));
+  const wide = isBlock(view) || (raw && isBlock(raw)) || [...views.values()].some(isBlock);
+  const item = f => (isBlock(views.get(f)) ? `<dt class="full">${esc(f.label || f.name)}</dt><dd class="full">${valueBlock(views.get(f).text)}</dd>` : `<dt>${esc(f.label || f.name)}</dt><dd>${esc(cellText(rec[f.name], f, disp[f.name]))}</dd>`);
+  return `<div class="rt-body${rest.length && !wide ? '' : ' single'}">${primary}${rest.length ? `<dl class="rt-fields">${rest.map(item).join('')}</dl>` : ''}</div>`;
 }
 
 /** 一個實時取值的卡片（§6.4 的結果）。 */
@@ -493,7 +556,7 @@ export async function fetchEditor(ctx, { mode = 'create', base, pipelineId, scen
           if (!$('#fe-trial-out')) return;
           if (rt.unfiltered && rt.columns?.length) { st.trialColumns = rt.columns; $('#fe-from-trial').hidden = false; }
           else if (rt.columns?.length) st.trialColumns = rt.columns;
-          $('#fe-trial-out').innerHTML = `${realtimeCard(rt)}<p class="muted small rt-msg">${esc(t('耗時 {n} 秒', { n: Math.round((Date.now() - started) / 100) / 10 }))}${d.sql ? ` · <code>${esc(d.sql)}</code>` : ''}</p>`;
+          $('#fe-trial-out').innerHTML = `${realtimeCard(rt)}<p class="muted small rt-msg">${esc(t('耗時 {n} 秒', { n: Math.round((Date.now() - started) / 100) / 10 }))}</p>${d.sql ? `<details class="rt-sql"><summary>${esc(t('代入後的 SQL'))}</summary><pre class="mono-block">${esc(d.sql)}</pre></details>` : ''}`;
         };
         if (d.executionId && d.realtime && !d.realtime.terminal) { show(d.realtime); pollExecution(d.executionId, show).catch(err => showError(err, $('#dialog-content'))); } else show(d.realtime || d);
       }

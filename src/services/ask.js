@@ -8,6 +8,7 @@ import { tokenize, snippet, plainDocText } from './doc-search.js';
 import { callerDefs, resultSpec, needsObject, shortTime } from './fetch.js';
 import { withoutPrivate } from '../store/fetch-spec.js';
 import { newAskId } from './asks.js';
+import { valueView, isBlock, fenced } from '../../web/assets/value-view.js';
 
 export const DYNAMIC_RE = /多少|幾個|几个|幾件|几件|還有|还有|剩餘|剩余|當前|当前|目前|現在|现在|實時|实时|此刻|狀態|状态|在途|餘量|余量|how many|current|status/i;
 // 較弱的動態信號：只有候選的取值 Action 有分數（找到參數、關鍵詞）時才取值（設計 fetch-actions.md §7.3）
@@ -387,6 +388,8 @@ export class AskService {
       const d = (Array.isArray(rt.display) ? null : rt.display)?.[f.name];
       return `${d && d !== shownRaw ? `${d}（${shownRaw}）` : shownRaw}${f.unit && shownRaw !== '—' ? f.unit : ''}`;
     };
+    // 建表語句、JSON 這類長文字放進代碼塊，不接在句子後面
+    const blockOf = value => (isBlock(valueView(value)) ? fenced(value) : null);
     for (const rt of realtime) {
       const inputs = Object.entries(rt.inputs || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(tr('，'));
       const args = inputs ? tr('（{inputs}）', { inputs }) : '';
@@ -403,16 +406,24 @@ export class AskService {
         lines.push(tr('實時取值：{name}{args}共 {n} 行{cite}：', { name: rt.name, args, n: rt.rowCount, cite }));
         const shown = (rt.rows || []).slice(0, 10);
         lines.push(`| ${fields.map(f => f.label || f.name).join(' | ')} |`, `| ${fields.map(() => '---').join(' | ')} |`);
-        shown.forEach((row, i) => lines.push(`| ${fields.map(f => text({ display: rt.display?.[i] }, f, row).replace(/\|/g, '\\|')).join(' | ')} |`));
+        shown.forEach((row, i) => lines.push(`| ${fields.map(f => text({ display: rt.display?.[i] }, f, row).replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|')).join(' | ')} |`));
         if (rt.rowCount > shown.length) lines.push(tr('另有 {n} 行。', { n: rt.rowCount - shown.length }));
       } else if (rt.shape === 'record' && (rt.fields || []).length > 1) {
         const pf = rt.primary ? rt.fields.find(f => f.name === rt.primary.field) : null;
-        lines.push(pf ? tr('實時取值：{name}{args}：{label}是 {value}{cite}。', { name: rt.name, args, label: pf.label || pf.name, value: text(rt, pf, rt.record), cite }) : tr('實時取值：{name}{args}{cite}：', { name: rt.name, args, cite }));
-        for (const f of rt.fields) if (f !== pf) lines.push(tr('· {label}：{value}', { label: f.label || f.name, value: text(rt, f, rt.record) }));
+        const main = pf && blockOf(rt.record?.[pf.name]);
+        if (main) lines.push(tr('實時取值：{name}{args}的{label}{cite}：', { name: rt.name, args, label: pf.label || pf.name, cite }), main);
+        else lines.push(pf ? tr('實時取值：{name}{args}：{label}是 {value}{cite}。', { name: rt.name, args, label: pf.label || pf.name, value: text(rt, pf, rt.record), cite }) : tr('實時取值：{name}{args}{cite}：', { name: rt.name, args, cite }));
+        for (const f of rt.fields) {
+          if (f === pf) continue;
+          const block = blockOf(rt.record?.[f.name]);
+          lines.push(tr('· {label}：{value}', { label: f.label || f.name, value: block ? `\n${block}` : text(rt, f, rt.record) }));
+        }
       } else {
         const f = (rt.fields || [])[0] || { name: 'value', unit: rt.unit };
         const value = rt.record ? text(rt, f, rt.record) : `${rt.value}${rt.unit || ''}`;
-        lines.push(tr('實時取值：{label}{args}＝ {value}{cite}。', { label: rt.label || f.label || rt.name, args, value, cite }));
+        const block = blockOf(rt.record ? rt.record[f.name] : rt.value);
+        if (block) lines.push(tr('實時取值：{name}{args}的{label}{cite}：', { name: rt.name, args, label: rt.label || f.label || rt.name, cite }), block);
+        else lines.push(tr('實時取值：{label}{args}＝ {value}{cite}。', { label: rt.label || f.label || rt.name, args, value, cite }));
       }
       const when = rt.cached ? tr('{sec} 秒內的取值結果，取於 {at}', { sec: rt.cacheSec || 60, at: shortTime(rt.fetchedAt) }) : tr('於 {at} 讀取', { at: shortTime(rt.fetchedAt) });
       const run = rt.source?.runId ? tr('（RPA 運行 {run}）', { run: rt.source.runId }) : '';

@@ -1417,6 +1417,7 @@ export default {
   "實時取值：{name}{args}共 {n} 行{cite}：": "Live value: {name}{args}: {n} rows {cite}:",
   "另有 {n} 行。": "{n} more rows.",
   "實時取值：{name}{args}：{label}是 {value}{cite}。": "Live value: {name}{args}: {label} is {value} {cite}.",
+  "實時取值：{name}{args}的{label}{cite}：": "Live value: {name}{args}: {label} {cite}:",
   "實時取值：{name}{args}{cite}：": "Live value: {name}{args} {cite}:",
   "· {label}：{value}": "· {label}: {value}",
   "實時取值：{label}{args}＝ {value}{cite}。": "Live value: {label}{args} = {value} {cite}.",

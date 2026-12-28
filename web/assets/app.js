@@ -1,7 +1,7 @@
 // 管理後台：知識管理與可視化。頁面只填內容區，Portal 外殼與樣式沿用視覺樣式包。
 // 介面文字一律經 t() 取譯文（繁體原文即字典鍵，見 i18n.js）；枚舉值經 tv()，服務端寫入倉庫的固定措辭經 td()。
 import {
-  $, $$, esc, structuredValueText, icon, shell, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del,
+  $, $$, esc, longText, structuredValueText, icon, shell, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del,
   setUnauthorizedHandler, level, pill, vpill, tag, idLink, fmtTime, ago, pct, panel, table, formData, field, input, select, textarea, markdown, LEVEL_TEXT
 } from './core.js';
 import { renderNeighborhood } from './graph.js';
@@ -17,7 +17,7 @@ import { registerSubjectPages, subjectDialog, subjectContext, subjectPageKeys, u
 import { registerListPages } from './lists.js';
 import { registerUsecasePages, subjectUsecasesPanel, codeReposPanel, parseCodeRepos } from './usecases.js';
 import { registerPowerPages } from './power.js';
-import { answerHtml, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
+import { answerHtml, valueCell, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
 import { openPalette, setupPalette } from './palette.js';
 import { registerPublicQaPages, canSeePublicQa, qaMembershipHtml, publicQaDashboardPanel } from './public-qa.js';
 
@@ -244,8 +244,8 @@ const OPS = {
   async resolveConflict(id) {
     const c = (await get('/api/v1/conflicts')).find(x => x.id === id);
     const [a, b] = await Promise.all([get(`/api/v1/items/${c.a}`), get(`/api/v1/items/${c.b}`)]);
-    const desc = x => esc(x.content || (x.kind === 'relation' ? `${x.fromSubject?.name} –${tv(x.type, 'rel')}→ ${x.toSubject?.name}` : x.objectId));
-    modal(t('裁決衝突 {id}', { id }), `<p class="notice">${t('勝出方回到 L0（負責人確認），另一方轉為 E1 並指向勝出方。')}</p><label class="check"><input type="radio" name="winner" value="${esc(c.a)}" checked> ${esc(c.a)}${t('：')}${desc(a)}</label><label class="check"><input type="radio" name="winner" value="${esc(c.b)}"> ${esc(c.b)}${t('：')}${desc(b)}</label>${field(t('裁決理由'), textarea('reason'))}`, {
+    const desc = x => longText(x.content || (x.kind === 'relation' ? `${x.fromSubject?.name} –${tv(x.type, 'rel')}→ ${x.toSubject?.name}` : x.objectId));
+    modal(t('裁決衝突 {id}', { id }), `<p class="notice">${t('勝出方回到 L0（負責人確認），另一方轉為 E1 並指向勝出方。')}</p><label class="check"><input type="radio" name="winner" value="${esc(c.a)}" checked> <span class="check-text">${esc(c.a)}${t('：')}${desc(a)}</span></label><label class="check"><input type="radio" name="winner" value="${esc(c.b)}"> <span class="check-text">${esc(c.b)}${t('：')}${desc(b)}</span></label>${field(t('裁決理由'), textarea('reason'))}`, {
       label: t('提交裁決'),
       run: async () => { const winner = $('#dialog-content input[name=winner]:checked').value; await post(`/api/v1/conflicts/${id}/resolve`, { winner, reason: $('#dialog-content textarea').value }); toast(t('已裁決')); render(); }
     });
@@ -258,13 +258,14 @@ OPS.viewEvidenceSource = (_id, data) => {
   modal(t('證據來源'), `${info.href ? `<p><a href="${esc(info.href)}" target="_blank" rel="noopener noreferrer">${esc(t('打開原始來源'))} ↗</a></p>` : ''}<label class="field"><span>${t('完整來源')}</span><textarea class="evidence-source-full" readonly rows="5">${esc(info.text)}</textarea></label>`, { label: t('複製來源'), run: async () => { await copy(info.text); return true; } });
 };
 OPS.copyEvidenceSource = (_id, data) => copy(data.sourceRef);
+OPS.copyValue = (_id, _data, button) => copy(button.closest('.value-block').querySelector('pre').textContent);
 
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-op]');
   if (!b || !OPS[b.dataset.op]) return;
   e.preventDefault();
   b.disabled = true;
-  try { await OPS[b.dataset.op](b.dataset.id, b.dataset); } catch (err) { showError(err); } finally { b.disabled = false; }
+  try { await OPS[b.dataset.op](b.dataset.id, b.dataset, b); } catch (err) { showError(err); } finally { b.disabled = false; }
 });
 
 // ------------------------------------------------------------------ 頁面
@@ -383,10 +384,10 @@ PAGES.subject = async ({ param }) => {
     subjectPageKeys({ id: s.id, ctx: ctxBar, sections: [{ id: 'sec-history', label: t('版本歷史') }] });
   } else {
     setActions(`<a class="button" href="#graph/${esc(s.id)}">${t('在圖譜中查看')}</a>${moreMenu(`${canWrite ? `<button type="button" id="edit-subject">${t('編輯')} ${kbd('e')}</button>` : ''}<button type="button" id="copy-id">${t('複製主體 ID')} ${kbd('y')}</button>${me.isAdmin ? `<button type="button" id="del-subject" style="color:var(--danger)">${t('刪除')}</button>` : ''}`)}${canWrite ? `<details class="menu" id="new-menu"><summary class="button primary">+ ${t('新增')} ${kbd('n')}</summary><div class="menu-list"><button type="button" id="add-assertion">${t('斷言')}</button><button type="button" id="add-binding">${t('綁定客體')}</button><button type="button" id="add-relation">${t('關係')}</button><button type="button" id="add-alias">${t('別名')}</button><button type="button" id="add-doc">${t('為這個主體寫文檔')}</button></div></details>` : ''}`);
-    const assertionRow = a => `<tr><td>${idLink(a.id)}</td><td>${esc(tv(a.type))}</td><td class="wrap">${esc(a.content)}${a.structured ? `<span class="cell-sub mono">${esc(a.structured.key)} = ${esc(structuredValueText(a.structured.value))}</span>` : ''}${a.level === 'E1' ? `<span class="cell-sub">${esc(t('失效原因：{reason}', { reason: td(a.invalidReason) || '—' }))}${a.replacedBy ? `${t('；替代者 ')}${idLink(a.replacedBy)}` : ''}</span>` : ''}</td><td>${level(a.level)} ${pendingCell(a.validity)}</td><td class="wrap">${evidenceCell(a.validity)}</td><td>${rowOps(a.id, a.level)}</td></tr>`;
+    const assertionRow = a => `<tr><td>${idLink(a.id)}</td><td>${esc(tv(a.type))}</td><td class="wrap">${longText(a.content)}${a.structured ? `<span class="cell-sub mono">${esc(a.structured.key)} = ${longText(structuredValueText(a.structured.value))}</span>` : ''}${a.level === 'E1' ? `<span class="cell-sub">${esc(t('失效原因：{reason}', { reason: td(a.invalidReason) || '—' }))}${a.replacedBy ? `${t('；替代者 ')}${idLink(a.replacedBy)}` : ''}</span>` : ''}</td><td>${level(a.level)} ${pendingCell(a.validity)}</td><td class="wrap">${evidenceCell(a.validity)}</td><td>${rowOps(a.id, a.level)}</td></tr>`;
     const verifyText = v => (v.method === 'auto' ? t('Action 校驗（{by}）', { by: v.verifiedBy || '' }) : v.method === 'manual' ? t('負責人確認（{by}）', { by: v.verifiedBy || '' }) : v.method === 'delegated' ? t('授權確認（{by}）', { by: v.verifiedBy || '' }) : t('未驗證'));
     const bindingRows = card.bindings.map(b => `<tr><td>${idLink(b.id)}</td><td class="wrap">${idLink(b.object.id)} ${esc(b.object.name)}<span class="cell-sub">${esc(tv(b.object.category))} · ${esc(tv(b.object.kind) || '')} ${b.object.locator ? '· ' + esc(b.object.locator) : ''}</span></td><td>${statusPill(b.object.status)}</td><td>${level(b.level)} ${pendingCell(b.validity)}</td><td>${esc(verifyText(b.validity))}<span class="cell-sub">${b.validity.expiresAt ? esc(t('有效期至 {date}', { date: fmtTime(b.validity.expiresAt) })) : ''}</span></td><td>${rowOps(b.id, b.level)}</td></tr>`);
-    const relRow = (r, dir) => `<tr><td>${idLink(r.id)}</td><td>${dir === 'out' ? `<strong>${esc(s.name)}</strong>` : `${idLink(r.from.id)} ${esc(r.from.name)}`}</td><td>${vpill(r.type, 'blue', 'rel')}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}</td><td>${dir === 'out' ? `${idLink(r.to.id)} ${esc(r.to.name)}` : `<strong>${esc(s.name)}</strong>`}</td><td>${level(r.level)} ${pendingCell(r.validity)}</td><td>${rowOps(r.id, r.level)}</td></tr>`;
+    const relRow = (r, dir) => `<tr><td>${idLink(r.id)}</td><td>${dir === 'out' ? `<strong>${esc(s.name)}</strong>` : `${idLink(r.from.id)} ${esc(r.from.name)}`}</td><td>${vpill(r.type, 'blue', 'rel')}${r.note ? `<div class="muted rel-note">${esc(r.note)}</div>` : ''}</td><td>${dir === 'out' ? `${idLink(r.to.id)} ${esc(r.to.name)}` : `<strong>${esc(s.name)}</strong>`}</td><td>${level(r.level)} ${pendingCell(r.validity)}</td><td>${rowOps(r.id, r.level)}</td></tr>`;
     const relCount = card.relations.outgoing.length + card.relations.incoming.length;
     // 待處理條：這個主體所有待重驗的條目，每條帶就地操作；處理完自動消失
     const pendingItems = [
@@ -395,7 +396,7 @@ PAGES.subject = async ({ param }) => {
       ...card.relations.outgoing.map(r => ({ id: r.id, level: r.level, v: r.validity, kind: 'relation', text: `${s.name} –${tv(r.type, 'rel')}→ ${r.to.name}` })),
       ...card.relations.incoming.map(r => ({ id: r.id, level: r.level, v: r.validity, kind: 'relation', text: `${r.from.name} –${tv(r.type, 'rel')}→ ${s.name}` }))
     ].filter(x => x.v?.pending);
-    const pendingStrip = pendingItems.length ? `<section class="panel pending-strip" aria-label="${esc(t('待處理'))}"><div class="panel-header"><h2>${esc(t('待處理（{n}）', { n: pendingItems.length }))}</h2><span class="muted small">${t('處理完會自動消失')}</span></div><div class="panel-body stack-sm">${pendingItems.map(p => `<div class="pending-row"><div class="grow">${idLink(p.id)} <span class="muted small">${esc(mapText(ITEM_KIND_SHORT, p.kind))}</span> ${pill(pendingLabel(p.v.pending), 'amber')}<span class="cell-sub">${esc(p.text)}</span></div>${rowOps(p.id, p.level)}</div>`).join('')}</div></section>` : '';
+    const pendingStrip = pendingItems.length ? `<section class="panel pending-strip" aria-label="${esc(t('待處理'))}"><div class="panel-header"><h2>${esc(t('待處理（{n}）', { n: pendingItems.length }))}</h2><span class="muted small">${t('處理完會自動消失')}</span></div><div class="panel-body stack-sm">${pendingItems.map(p => `<div class="pending-row"><div class="grow">${idLink(p.id)} <span class="muted small">${esc(mapText(ITEM_KIND_SHORT, p.kind))}</span> ${pill(pendingLabel(p.v.pending), 'amber')}<span class="cell-sub">${longText(p.text)}</span></div>${rowOps(p.id, p.level)}</div>`).join('')}</div></section>` : '';
     const docs = card.documents || [];
     const e1Count = card.assertions.filter(a => a.level === 'E1').length;
     const sections = [
@@ -410,7 +411,7 @@ PAGES.subject = async ({ param }) => {
     const tabs = `<nav class="sec-tabs" aria-label="${esc(t('區塊'))}">${sections.map((x, i) => `<a href="#subject/${esc(s.id)}?sec=${x.id}" data-sec="${x.id}">${esc(x.label)}${x.n !== null ? ` <small>${x.n}</small>` : ''} <kbd>${i + 1}</kbd></a>`).join('')}</nav>`;
     const editable = (k, html, label) => (canWrite ? `<button type="button" class="inline-edit" data-inline="${k}" title="${esc(t('點擊修改'))}" aria-label="${esc(t('修改{name}', { name: label }))}">${html} <span class="pen" aria-hidden="true">✎</span></button>` : html);
     const info = `<dl class="kv" id="subject-info"><dt>ID</dt><dd>${tag(s.id)}</dd><dt>${t('類型 / 領域')}</dt><dd>${esc(tv(s.type))} · ${esc(s.domain)}</dd><dt>${t('綜合層級')}</dt><dd>${level(s.level)}<span class="cell-sub">${esc(s.levelNote)}</span></dd>
-      <dt>${t('定義')}</dt><dd data-field="definition">${editable('definition', esc(s.definition || t('（未填寫定義）')), t('定義'))}</dd>
+      <dt>${t('定義')}</dt><dd data-field="definition">${editable('definition', longText(s.definition || t('（未填寫定義）')), t('定義'))}</dd>
       <dt>${t('負責人')}</dt><dd data-field="owner">${editable('owner', esc(s.owner || '—'), t('負責人'))}</dd>
       <dt>${t('出錯代價')}</dt><dd data-field="errorCost">${editable('errorCost', `${s.errorCost} / 5`, t('出錯代價'))}</dd>
       <dt>${t('標籤')}</dt><dd data-field="tags">${editable('tags', (s.tags || []).map(x => `<span class="tag-chip">${esc(x)}</span>`).join(' ') || '—', t('標籤'))}</dd>
@@ -589,7 +590,7 @@ PAGES.item = async ({ param: id }) => {
     ${panel(t('有效性'), `<div class="panel-body"><dl class="kv">
       <dt>${t('層級')}</dt><dd>${level(v.level)} ${pendingCell(v)}</dd>
       <dt>${t('所屬主體')}</dt><dd>${it.subject ? `${idLink(it.subject.id)} ${esc(it.subject.name)}` : '—'}</dd>
-      ${it.kind === 'assertion' ? `<dt>${t('類型')}</dt><dd>${esc(tv(it.type))}</dd><dt>${t('內容')}</dt><dd>${esc(it.content)}</dd>${it.structured ? `<dt>${t('結構化值')}</dt><dd class="mono">${esc(it.structured.key)} = ${esc(structuredValueText(it.structured.value))}</dd>` : ''}` : ''}
+      ${it.kind === 'assertion' ? `<dt>${t('類型')}</dt><dd>${esc(tv(it.type))}</dd><dt>${t('內容')}</dt><dd>${longText(it.content)}</dd>${it.structured ? `<dt>${t('結構化值')}</dt><dd class="mono">${esc(it.structured.key)} = ${longText(structuredValueText(it.structured.value))}</dd>` : ''}` : ''}
       ${it.kind === 'relation' ? `<dt>${t('關係')}</dt><dd>${idLink(it.from)} ${esc(it.fromSubject?.name)} –${esc(tv(it.type, 'rel'))}→ ${idLink(it.to)} ${esc(it.toSubject?.name)}</dd>` : ''}
       ${it.kind === 'binding' ? `<dt>${t('客體')}</dt><dd>${idLink(it.objectId)}</dd>` : ''}
       <dt>${t('證據')}</dt><dd>${evidenceCell(v)}</dd>
@@ -623,7 +624,7 @@ PAGES.object = async ({ param: id }) => {
   setHeading(o.name, `${tv(o.category)} · ${tv(o.kind) || ''}`, `${t('知識庫')} › ${t('客體')} › ${o.id}`);
   setActions(`${o.status !== '下線' && !o.managedBy ? `<button class="button danger" data-op="offline" data-id="${esc(o.id)}">${t('標記下線')}</button>` : ''}${o.managedBy ? `<a class="button" href="#doc/${esc(o.managedBy.id)}">${t('打開文檔')}</a>` : ''}<button class="button" id="edit-actions">${t('設定可用 Action')}</button>`);
   const od = objectDocsHtml(o);
-  content().innerHTML = `${od.managed}<div class="two-col"><div class="stack">${panel(t('客體資訊'), `<div class="panel-body"><dl class="kv"><dt>ID</dt><dd>${tag(o.id)}</dd><dt>${t('類別 / 種類')}</dt><dd>${esc(tv(o.category))} · ${esc(tv(o.kind) || '—')}</dd><dt>${t('定位')}</dt><dd class="mono">${esc(o.locator || '—')}</dd><dt>${t('狀態')}</dt><dd>${o.status === '下線' ? `${statusPill('下線')} ${esc(td(o.offlineReason) || '')} ${fmtTime(o.offlineAt)}` : statusPill('在用')}</dd><dt>${t('說明')}</dt><dd>${esc(o.description || '—')}</dd><dt>${t('登記者')}</dt><dd>${esc(o.createdBy?.name || '—')} · ${fmtTime(o.createdAt)}</dd></dl></div>`)}
+  content().innerHTML = `${od.managed}<div class="two-col"><div class="stack">${panel(t('客體資訊'), `<div class="panel-body"><dl class="kv"><dt>ID</dt><dd>${tag(o.id)}</dd><dt>${t('類別 / 種類')}</dt><dd>${esc(tv(o.category))} · ${esc(tv(o.kind) || '—')}</dd><dt>${t('定位')}</dt><dd class="mono">${esc(o.locator || '—')}</dd><dt>${t('狀態')}</dt><dd>${o.status === '下線' ? `${statusPill('下線')} ${esc(td(o.offlineReason) || '')} ${fmtTime(o.offlineAt)}` : statusPill('在用')}</dd><dt>${t('說明')}</dt><dd>${longText(o.description || '—')}</dd><dt>${t('登記者')}</dt><dd>${esc(o.createdBy?.name || '—')} · ${fmtTime(o.createdAt)}</dd></dl></div>`)}
     ${panel(t('綁定的主體'), table([t('主體'), t('綁定'), t('層級')], o.boundSubjects.map(s => `<tr><td>${idLink(s.id)} ${esc(s.name)}</td><td>${idLink(s.bindingId)}</td><td>${level(s.bindingLevel)}</td></tr>`), t('尚未綁定')))}${od.docs}</div>
     <div>${realtimePanel(o.actions)}${panel(t('可用 Action'), `<div class="panel-body stack-sm">${actionLibrary(o.actions) || `<p class="muted">${t('未配置')}</p>`}</div>`)}</div></div>`;
   $('#edit-actions').onclick = async () => {
@@ -662,13 +663,13 @@ PAGES.levels = async () => {
 PAGES.conflicts = async () => {
   const list = await get('/api/v1/conflicts');
   setActions(`<button class="button primary" id="add-conflict">${t('登記衝突')}</button>`);
-  content().innerHTML = panel(t('衝突（{n}）', { n: list.length }), table(['ID', t('知識 A'), t('知識 B'), t('說明'), t('狀態'), t('col|登記'), t('操作')], list.map(c => `<tr><td>${tag(c.id)}</td><td>${idLink(c.a)}${c.winner === c.a ? ' ' + pill(t('勝出'), 'green') : ''}</td><td>${idLink(c.b)}${c.winner === c.b ? ' ' + pill(t('勝出'), 'green') : ''}</td><td class="wrap">${esc(c.note || '—')}${c.reason ? `<span class="cell-sub">${esc(t('裁決：{reason}', { reason: td(c.reason) }))}</span>` : ''}</td><td>${c.status === 'open' ? pill(t('待裁決'), 'amber') : pill(t('已裁決'), 'green')}</td><td>${esc(c.reportedBy?.name || '')}<span class="cell-sub">${fmtTime(c.createdAt)}</span></td><td>${c.status === 'open' && isOwner() ? `<button class="text-btn" data-op="resolveConflict" data-id="${esc(c.id)}">${t('裁決')}</button>` : ''}</td></tr>`), t('沒有衝突')));
+  content().innerHTML = panel(t('衝突（{n}）', { n: list.length }), table(['ID', t('知識 A'), t('知識 B'), t('說明'), t('狀態'), t('col|登記'), t('操作')], list.map(c => `<tr><td>${tag(c.id)}</td><td>${idLink(c.a)}${c.winner === c.a ? ' ' + pill(t('勝出'), 'green') : ''}</td><td>${idLink(c.b)}${c.winner === c.b ? ' ' + pill(t('勝出'), 'green') : ''}</td><td class="wrap">${longText(c.note || '—')}${c.reason ? `<span class="cell-sub">${longText(t('裁決：{reason}', { reason: td(c.reason) }))}</span>` : ''}</td><td>${c.status === 'open' ? pill(t('待裁決'), 'amber') : pill(t('已裁決'), 'green')}</td><td>${esc(c.reportedBy?.name || '')}<span class="cell-sub">${fmtTime(c.createdAt)}</span></td><td>${c.status === 'open' && isOwner() ? `<button class="text-btn" data-op="resolveConflict" data-id="${esc(c.id)}">${t('裁決')}</button>` : ''}</td></tr>`), t('沒有衝突')));
   $('#add-conflict').onclick = () => modal(t('登記衝突'), `<p class="notice warn">${t('兩條知識互相矛盾時，雙方都降為 L1，並通知負責人裁決。')}</p><div class="field-pair">${field(t('知識 A（ID）'), input('a', '', 'required placeholder="A-0001"'))}${field(t('知識 B（ID）'), input('b', '', 'required placeholder="A-0007"'))}</div>${field(t('說明'), textarea('note'))}`, { label: t('登記'), run: async () => { await post('/api/v1/conflicts', formData($('#dialog-content'))); render(); } });
 };
 
 PAGES.feedback = async () => {
   const list = await get('/api/v1/feedback');
-  content().innerHTML = panel(t('反饋（{n}）', { n: list.length }), table(['ID', t('目標'), t('原層級'), t('反饋'), t('來源'), t('狀態'), t('操作')], list.map(f => `<tr><td>${tag(f.id)}</td><td>${idLink(f.targetId)}</td><td>${level(f.wasLevel)}</td><td class="wrap">${esc(f.comment)}${f.question ? `<span class="cell-sub">${esc(t('問題：{text}', { text: f.question }))}</span>` : ''}${f.resolution ? `<span class="cell-sub">${esc(t('處理：{text}', { text: td(f.resolution) }))}</span>` : ''}</td><td>${esc(f.source?.name || '')}<span class="cell-sub">${fmtTime(f.createdAt)}</span></td><td>${f.status === 'open' ? pill(t('待處理'), 'amber') : pill(t('已處理'), 'green')}</td><td>${f.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeFeedback" data-id="${esc(f.id)}">${t('關閉')}</button>` : ''}</td></tr>`), t('沒有反饋')));
+  content().innerHTML = panel(t('反饋（{n}）', { n: list.length }), table(['ID', t('目標'), t('原層級'), t('反饋'), t('來源'), t('狀態'), t('操作')], list.map(f => `<tr><td>${tag(f.id)}</td><td>${idLink(f.targetId)}</td><td>${level(f.wasLevel)}</td><td class="wrap">${longText(f.comment)}${f.question ? `<span class="cell-sub">${esc(t('問題：{text}', { text: f.question }))}</span>` : ''}${f.resolution ? `<span class="cell-sub">${esc(t('處理：{text}', { text: td(f.resolution) }))}</span>` : ''}</td><td>${esc(f.source?.name || '')}<span class="cell-sub">${fmtTime(f.createdAt)}</span></td><td>${f.status === 'open' ? pill(t('待處理'), 'amber') : pill(t('已處理'), 'green')}</td><td>${f.status === 'open' && isOwner() ? `<button class="text-btn" data-op="closeFeedback" data-id="${esc(f.id)}">${t('關閉')}</button>` : ''}</td></tr>`), t('沒有反饋')));
 };
 
 PAGES.gaps = async () => {
@@ -716,6 +717,9 @@ function execOps(e) {
   return ops.join('');
 }
 
+// 期望值和實際值按 JSON 寫（分得出文字和數字）；長文字和代碼保留換行
+const failureRows = list => list.map(f => `<tr><td class="mono">${esc(f.output)}</td><td>${esc(f.rule)}</td>${[f.expected, f.actual].map(v => valueCell(v, esc(JSON.stringify(v)), 'mono')).join('')}</tr>`);
+
 function fetchExecutionHtml(e) {
   const rows = [
     [t('狀態'), `${execState(e)}${e.terminal ? '' : ` <span class="muted">${t('（後台執行中，關閉此窗口不影響）')}</span>`}`],
@@ -728,7 +732,7 @@ function fetchExecutionHtml(e) {
   if (e.rpa) rows.push([t('RPA 運行'), `${runLink(e.rpa)}${e.rpa.status ? ` · ${esc(e.rpa.status)}` : ''}${e.rpa.expectedRevision ? ` · ${esc(t('{scene} 審閱 v{expected}', { scene: e.rpa.sceneId, expected: e.rpa.expectedRevision }))}` : ''}`]);
   if (e.sql) rows.push(['SQL', `<pre class="mono-block">${esc(e.sql)}</pre>`]);
   else if (e.inputs && e.rpa) rows.push([t('入參'), `<pre class="mono-block">${esc(JSON.stringify(e.inputs, null, 2))}</pre>`]);
-  if (e.failures?.length) rows.push([t('守衛不符'), table([t('出參'), t('規則'), t('期望'), t('實際')], e.failures.map(f => `<tr><td class="mono">${esc(f.output)}</td><td>${esc(f.rule)}</td><td class="mono">${esc(JSON.stringify(f.expected))}</td><td class="mono">${esc(JSON.stringify(f.actual))}</td></tr>`))]);
+  if (e.failures?.length) rows.push([t('守衛不符'), table([t('出參'), t('規則'), t('期望'), t('實際')], failureRows(e.failures))]);
   if (e.realtime && e.terminal) rows.push([t('結果'), `${realtimeCard(e.realtime)}<p class="muted small">${esc(t('數值只保留 24 小時；什麼都不寫進 Git。'))}</p>`]);
   rows.push([t('時間'), [`${t('受理')} ${fmtTime(e.createdAt)}`, e.finishedAt ? `${t('結束')} ${fmtTime(e.finishedAt)}` : ''].filter(Boolean).join(' · ')]);
   return `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
@@ -748,7 +752,7 @@ function executionHtml(e) {
   ];
   if (e.reasonText && detailOf(e) && detailOf(e) !== e.reasonText && e.verdict !== 'pass') rows.push([t('細節'), esc(detailOf(e))]);
   if (e.problems?.length) rows.push([t('入參問題'), e.problems.map(p => `${esc(p.name || p.field)}：${esc(p.message)}`).join('<br>')]);
-  if (e.failures?.length) rows.push([t('守衛不符'), table([t('出參'), t('規則'), t('期望'), t('實際')], e.failures.map(f => `<tr><td class="mono">${esc(f.output)}</td><td>${esc(f.rule)}</td><td class="mono">${esc(JSON.stringify(f.expected))}</td><td class="mono">${esc(JSON.stringify(f.actual))}</td></tr>`))]);
+  if (e.failures?.length) rows.push([t('守衛不符'), table([t('出參'), t('規則'), t('期望'), t('實際')], failureRows(e.failures))]);
   if (e.evidence) rows.push([t('證據'), evidenceSummary(e.evidence) || '—']);
   if (e.effect) rows.push([t('寫回'), `${esc(effectText(e))}${e.commit ? ` · ${t('commit|提交')} <span class="mono">${esc(String(e.commit).slice(0, 8))}</span>` : ''}`]);
   if (e.lastError && !e.terminal) rows.push([t('最近錯誤'), esc(e.lastError)]);
