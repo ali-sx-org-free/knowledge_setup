@@ -1417,6 +1417,7 @@ export default {
   "實時取值：{name}{args}共 {n} 行{cite}：": "实时取值：{name}{args}共 {n} 行{cite}：",
   "另有 {n} 行。": "另有 {n} 行。",
   "實時取值：{name}{args}：{label}是 {value}{cite}。": "实时取值：{name}{args}：{label}是 {value}{cite}。",
+  "實時取值：{name}{args}的{label}{cite}：": "实时取值：{name}{args}的{label}{cite}：",
   "實時取值：{name}{args}{cite}：": "实时取值：{name}{args}{cite}：",
   "· {label}：{value}": "· {label}：{value}",
   "實時取值：{label}{args}＝ {value}{cite}。": "实时取值：{label}{args}＝ {value}{cite}。",

@@ -1,7 +1,7 @@
 // 文檔庫後台（設計文件 §10、§13）：文檔庫三欄頁、文檔頁、編輯器、歷史與差異、發布與廢止、模板頁、標籤頁，
 // 以及主體頁、客體頁、健康指標、重驗隊列用到的小部件。由 app.js 調用 registerDocPages(PAGES, ctx) 註冊。
 // 介面文字經 t()；狀態等枚舉值經 tv()；文檔內容按原文顯示，不翻譯。
-import { $, $$, esc, icon, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del, level, pill, vpill, idLink, fmtTime, ago, panel, table, formData, field, input, select, textarea, LEVEL_TEXT, ApiError } from './core.js';
+import { $, $$, esc, longText, icon, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del, level, pill, vpill, idLink, fmtTime, ago, panel, table, formData, field, input, select, textarea, LEVEL_TEXT, ApiError } from './core.js';
 import { t, tk, tv, td, locale } from './i18n.js';
 import { qaMembershipHtml } from './public-qa.js';
 import { renderMarkdown, parseSections } from './markdown.js';
@@ -864,7 +864,7 @@ async function pageLibrary() {
       box.innerHTML = `<div class="panel-body docs-preview-body">
         <div class="chip-row">${idLink(d.id)} ${statusBadges(d)}</div>
         <h2 class="preview-title">${esc(d.title)}</h2>
-        ${d.summary ? `<p class="muted preview-summary">${esc(d.summary)}</p>` : ''}
+        ${d.summary ? `<p class="muted preview-summary pre-line">${esc(d.summary)}</p>` : ''}
         ${reviewBoxHtml(d)}
         ${d.usecase ? `<div data-ucv></div>` : ''}
         ${d.subjectInfo?.length ? `<div><h3>${t('關聯主體（{n}）', { n: d.subjectInfo.length })}</h3><div class="preview-subjects">${d.subjectInfo.map(x => (x.missing ? `<span class="muted mono">${esc(x.id)}</span>` : `<button type="button" class="subj-chip" data-subject-filter="${esc(x.id)}" title="${esc(t('只看關聯了「{name}」的文檔', { name: x.name }))}">${esc(x.name)}</button>`)).join('')}</div></div>` : ''}
@@ -1527,7 +1527,7 @@ function printDoc(d, html) {
   const w = window.open('', '_blank');
   if (!w) return toast(t('瀏覽器攔截了新視窗，請允許彈出視窗後重試'));
   const meta = [d.id, tplLabel(d.template), d.version ? `v${d.version}` : tv(d.status), d.change?.publishedAt ? day(d.change.publishedAt) : null, d.owner].filter(Boolean).join(' · ');
-  const css = 'body{font:14px/1.75 system-ui,sans-serif;color:#24334a;max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:22px;margin:0 0 4px}header p{margin:0;color:#64758b}.summary{margin-top:8px;color:#24334a}h2{font-size:17px;margin:22px 0 8px}h3{font-size:15px}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d7dee8;padding:5px 8px;text-align:left}pre{background:#f6f8fb;padding:10px;white-space:pre-wrap}.ref{color:inherit;text-decoration:none;border-bottom:1px dotted #8aa}.ref-id{font:11px ui-monospace,monospace;color:#64758b;margin-right:3px}.ref-level{font-size:10px;margin-left:3px;color:#248569}.ref-e1{text-decoration:line-through}.file-dl,.file-card-actions,.file-card-preview{display:none}.file-ref-name,.file-card a{color:inherit;text-decoration:none}.file-badge{font:700 9px ui-monospace,monospace;border:1px solid #8aa;border-radius:3px;padding:0 3px;margin-right:4px}.file-ver{font-size:11px;color:#64758b;margin-left:4px}.file-card{border:1px solid #d7dee8;border-radius:6px;padding:8px 10px;margin:8px 0}.file-card-meta{font-size:12px;color:#64758b}img{max-width:100%}footer{margin-top:32px;font-size:11px;color:#8896a8;border-top:1px solid #e3e8ef;padding-top:8px}.anchor-link{display:none}'
+  const css = 'body{font:14px/1.75 system-ui,sans-serif;color:#24334a;max-width:760px;margin:32px auto;padding:0 16px;overflow-wrap:break-word}h1{font-size:22px;margin:0 0 4px}header p{margin:0;color:#64758b}.summary{margin-top:8px;color:#24334a;white-space:pre-line}h2{font-size:17px;margin:22px 0 8px}h3{font-size:15px}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d7dee8;padding:5px 8px;text-align:left}pre{background:#f6f8fb;padding:10px;white-space:pre-wrap}.ref{color:inherit;text-decoration:none;border-bottom:1px dotted #8aa}.ref-id{font:11px ui-monospace,monospace;color:#64758b;margin-right:3px}.ref-level{font-size:10px;margin-left:3px;color:#248569}.ref-e1{text-decoration:line-through}.file-dl,.file-card-actions,.file-card-preview{display:none}.file-ref-name,.file-card a{color:inherit;text-decoration:none}.file-badge{font:700 9px ui-monospace,monospace;border:1px solid #8aa;border-radius:3px;padding:0 3px;margin-right:4px}.file-ver{font-size:11px;color:#64758b;margin-left:4px}.file-card{border:1px solid #d7dee8;border-radius:6px;padding:8px 10px;margin:8px 0}.file-card-meta{font-size:12px;color:#64758b}img{max-width:100%}footer{margin-top:32px;font-size:11px;color:#8896a8;border-top:1px solid #e3e8ef;padding-top:8px}.anchor-link{display:none}'
     // 用例：時序圖和全部步驟的詳情
     + '.uc-flow{border:1px solid #d7dee8;border-radius:6px;padding:8px 12px;margin:10px 0}.uc-flow i{display:none}.uc-flow small{color:#64758b;margin-right:8px}.uc-brief>div{margin:4px 0}figure{margin:12px 0;break-inside:auto}figure svg{max-width:100%;height:auto}.ucv ol{list-style:none;margin:0;padding:0}.ucv ol.in,.ucv .br{margin-left:22px;border-left:1px dashed #b9c5d4;padding-left:10px}.ucv .row{padding:4px 0;border-top:1px solid #eef1f5}.ucv .line{display:flex;gap:8px}.ucv .no{font-weight:700}.ucv .sy{font-weight:600;min-width:90px}.ucv .sy small{display:block;font:10px ui-monospace,monospace;color:#64758b}.ucv .chev,.ucv .rq>header{display:none}.ucv .then{margin-left:8px;color:#64758b}.ucv .det{margin-left:22px;font-size:12px}.uc-row{display:flex;gap:8px}.uc-k{color:#64758b;min-width:36px}.ucv-mark{border:1px dashed #8aa;border-radius:3px;padding:0 4px;font-size:11px;margin-left:4px}.uc-code-icon,.uc-code-find{display:none}.uc-code-repo:after{content:" · "}.uc-code-obj:before{content:" "}.uc-v>*+*{margin-left:6px}';
   w.document.open();
@@ -1653,7 +1653,7 @@ async function pageDoc({ param }) {
   // 新版用例的正文要寬度：窄於 1680 時右欄預設收起，按「資訊欄」打開；選過的記住。原版的右欄一直都在
   const sideOn = !modern || (local.get('usecase.side') ?? window.innerWidth >= 1680);
   content().innerHTML = `<div id="doc-root"${modern ? ' class="uc-doc"' : ''}>${queueBar}${usecase ? usecaseTrailHtml(d.id) : ''}<div class="doc-notes">${notes.join('')}<div id="qa-membership"></div></div><div class="doc-page${sideOn ? '' : ' side-off'}">
-    <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary && !usecase ? `<p class="doc-summary">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
+    <article class="panel doc-article"><div class="panel-body prose doc-prose" id="doc-prose">${d.summary && !usecase ? `<p class="doc-summary pre-line">${esc(d.summary)}</p>` : ''}${html || `<p class="muted">${t('正文為空')}</p>`}</div></article>
     <aside class="stack doc-side">
       ${usecase ? trustPanel(d, { reviewHtml: classic && d.review ? reviewCell(d) : reviewHtml }) + hierarchyPanel(d) + pathSubjectsPanel(d) : ''}${modern ? '' : fieldsPanel}
       ${docFilesPanel(d, { historical })}
@@ -2352,7 +2352,7 @@ export function docsDashboardPanel(h) {
 
 /** 重驗隊列、層級歷史的備註：「DOC-0001 v5 重大修訂：…」鏈接到該版本的差異。 */
 export function docNoteHtml(note) {
-  const text = esc(td(note) || '');
+  const text = longText(td(note) || '');
   return text.replace(/(DOC-\d+) v(\d+)/, (m, id, v) => `<a href="#doc/${id}?diff=${v}">${id} v${v}</a>`);
 }
 

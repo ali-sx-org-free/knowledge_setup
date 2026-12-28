@@ -1,5 +1,5 @@
 // 斷言、客體、關係、重驗隊列也用同一個列表工作台（設計 §14，第二期）：資料一次載入，在瀏覽器裡篩選與計數。
-import { $$, esc, toast, modal, showError, download, get, post, level, pill, vpill, tag, fmtTime, field, input, structuredValueText } from './core.js';
+import { $$, esc, longText, toast, modal, showError, download, get, post, level, pill, vpill, tag, fmtTime, field, input, structuredValueText } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { mountWorkspace, localSource, setListContext } from './workspace.js';
 import { ddlCommentPriority, compareDdlCommentsFirst } from './assertion-order.js';
@@ -106,7 +106,7 @@ async function pageAssertions() {
       { key: 'id', label: 'ID', def: true, sort: 'id', render: r => `<a class="ws-open mono" href="#item/${esc(r.id)}">${esc(r.id)}</a>` },
       { key: 'subject', label: t('主體'), def: true, sort: 'subject', render: r => subjectLink(r.subject) },
       { key: 'type', label: t('類型'), def: true, render: r => esc(tv(r.type)) },
-      { key: 'content', label: t('內容'), always: true, cls: 'wrap', render: r => `${esc(r.content)}${r.structured ? `<span class="cell-sub mono">${esc(r.structured.key)} = ${esc(structuredValueText(r.structured.value))}</span>` : ''}` },
+      { key: 'content', label: t('內容'), always: true, cls: 'wrap', render: r => `${longText(r.content)}${r.structured ? `<span class="cell-sub mono">${esc(r.structured.key)} = ${longText(structuredValueText(r.structured.value))}</span>` : ''}` },
       { key: 'level', label: t('層級'), def: true, sort: 'level', render: r => `${level(r.validity.level)} ${C.pendingCell(r.validity)}` },
       { key: 'evidence', label: t('證據'), def: true, cls: 'wrap', render: r => C.evidenceCell(r.validity) },
       { key: 'expires', label: t('有效期至'), sort: 'expires', render: r => fmtTime(r.validity.expiresAt) },
@@ -114,7 +114,7 @@ async function pageAssertions() {
     ],
     sorts: [['ddl_comment', t('原始 DDL 注釋優先')], ['id', 'ID'], ['subject', t('主體')], ['level', t('層級')], ['expires', t('有效期至')]], defaultSort: 'ddl_comment',
     groupBy: [['subject', t('主體'), r => [r.subject?.id, r.subject?.name || '—']], ['type', t('類型'), r => [r.type, tv(r.type)]], ['level', t('層級'), r => [r.validity.level, r.validity.level]]],
-    preview: (r, el) => itemPreview(r, el, esc(r.content)),
+    preview: (r, el) => itemPreview(r, el, longText(r.content)),
     bulk: [
       ...(contributor() ? [{ key: 'validate', label: t('校驗'), keys: 'v', run: (ids, ws) => validateItems(ids, ws) }] : []),
       ...(isOwner() ? [{ key: 'confirm', label: t('確認為 L0'), keys: 'c', run: (ids, ws) => confirmItems(pickRows(ws, ids), ws, r => esc(r.content)) }] : []),
@@ -169,7 +169,7 @@ async function pageObjects() {
     groupBy: [['category', t('類別'), r => [r.category, tv(r.category)]], ['kind', t('種類'), r => [r.kind || '—', tv(r.kind) || '—']]],
     preview: (r, el) => {
       el.innerHTML = `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${C.statusPill(r.status)}<span class="badge">${esc(tv(r.category))} · ${esc(tv(r.kind) || '')}</span></div><h2>${esc(r.name)}</h2><p class="muted small mono">${esc(r.locator || '')}</p></div>
-        <div class="ws-pv-sec"><dl class="kv"><dt>${t('說明')}</dt><dd>${esc(r.description || '—')}</dd><dt>${t('可用 Action')}</dt><dd>${(r.actionIds || []).map(tag).join(' ') || '—'}</dd><dt>${t('綁定主體')}</dt><dd>${r.boundSubjects.map(s => `${C.idLink(s.id, s.name)} ${level(s.bindingLevel)}`).join('<br>') || '—'}</dd></dl></div>
+        <div class="ws-pv-sec"><dl class="kv"><dt>${t('說明')}</dt><dd>${longText(r.description || '—')}</dd><dt>${t('可用 Action')}</dt><dd>${(r.actionIds || []).map(tag).join(' ') || '—'}</dd><dt>${t('綁定主體')}</dt><dd>${r.boundSubjects.map(s => `${C.idLink(s.id, s.name)} ${level(s.bindingLevel)}`).join('<br>') || '—'}</dd></dl></div>
         <div class="ws-pv-actions"><a class="button primary" href="#object/${esc(r.id)}">${t('打開')}</a></div>`;
     },
     bulk: [{ key: 'export', label: t('導出 CSV'), run: (ids, ws) => exportRows('objects', [['ID', r => r.id], [t('名稱'), r => r.name], [t('類別'), r => r.category], [t('種類'), r => r.kind], [t('定位'), r => r.locator], [t('狀態'), r => r.status], [t('綁定主體'), r => r.boundSubjects.map(s => s.id).join(' ')]], pickRows(ws, ids)) }],
@@ -263,8 +263,8 @@ async function pageQueue() {
       { key: 'priority', label: '#' + t('優先級'), def: true, sort: 'priority', cls: 'numeric', render: r => `${r.priority}` },
       { key: 'id', label: t('條目'), def: true, sort: 'id', render: r => `<a class="mono" href="#item/${esc(r.id)}">${esc(r.id)}</a><span class="cell-sub">${esc(t(KIND[r.kind] || r.kind))}</span>` },
       { key: 'subject', label: t('主體'), always: true, render: r => (r.subject ? `<a class="ws-open" href="#subject/${esc(r.subject.id)}">${esc(r.subject.name)}</a><span class="cell-sub mono">${esc(r.subject.id)}</span>` : '—') },
-      { key: 'summary', label: t('內容'), def: true, cls: 'wrap', render: r => esc(r.summary) },
-      { key: 'reason', label: t('原因'), def: true, sort: 'at', render: r => `${pill(C.pendingLabel(r.pending), 'amber')}<span class="cell-sub">${C.docNoteHtml(r.pending.note)} ${C.ago(r.pending.at)}</span>` },
+      { key: 'summary', label: t('內容'), def: true, cls: 'wrap', render: r => longText(r.summary) },
+      { key: 'reason', label: t('原因'), def: true, sort: 'at', cls: 'wrap-sm', render: r => `${pill(C.pendingLabel(r.pending), 'amber')}<span class="cell-sub">${C.docNoteHtml(r.pending.note)} ${C.ago(r.pending.at)}</span>` },
       { key: 'level', label: t('層級'), def: true, render: r => level(r.level) },
       { key: 'owner', label: t('負責人'), def: true, render: r => esc(r.owner || '—') },
       { key: 'usage', label: '#' + t('使用 × 代價'), def: true, cls: 'numeric', render: r => `${r.usage} × ${r.errorCost}` },
@@ -273,7 +273,7 @@ async function pageQueue() {
     sorts: [['priority', t('優先級')], ['at', t('進入隊列時間')], ['id', 'ID']], defaultSort: '-priority',
     groupBy: [['subject', t('主體'), r => [r.subject?.id || '—', r.subject?.name || '—']], ['reason', t('原因'), r => [r.pending?.reason, C.pendingLabel(r.pending)]], ['owner', t('負責人'), r => [r.owner || 'none', r.owner || t('（無負責人）')]]],
     preview: (r, el) => {
-      el.innerHTML = `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${level(r.level)}${pill(C.pendingLabel(r.pending), 'amber')}</div><h2 class="wrap">${esc(r.summary)}</h2><p class="muted small">${r.subject ? `${esc(r.subject.name)} · ${esc(r.subject.id)}` : ''}</p></div>
+      el.innerHTML = `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${level(r.level)}${pill(C.pendingLabel(r.pending), 'amber')}</div><h2 class="wrap">${longText(r.summary)}</h2><p class="muted small">${r.subject ? `${esc(r.subject.name)} · ${esc(r.subject.id)}` : ''}</p></div>
         <div class="ws-pv-sec"><dl class="kv"><dt>${t('原因')}</dt><dd>${esc(C.pendingLabel(r.pending))}<span class="cell-sub">${C.docNoteHtml(r.pending.note)}</span></dd><dt>${t('進入隊列')}</dt><dd>${fmtTime(r.pending.at)}</dd><dt>${t('負責人')}</dt><dd>${esc(r.owner || '—')}</dd><dt>${t('使用 × 代價')}</dt><dd>${r.usage} × ${r.errorCost}</dd><dt>${t('可自動校驗')}</dt><dd>${r.hasValidateAction ? t('是') : t('否')}</dd></dl></div>
         <div class="ws-pv-actions">${C.rowOps(r.id, r.level, { full: true })}${r.subject ? `<a class="button" href="#subject/${esc(r.subject.id)}" data-subject-link="${esc(r.subject.id)}">${t('打開主體')}</a>` : ''}</div>`;
     },

@@ -695,7 +695,7 @@ export function usecaseArticleHtml(d, renderMd) {
   // 「顧客（經商城 App）」照原文顯示；入口是代碼、接口路徑，用等寬字
   const cell = (label, html) => `<div><small>${esc(label)}</small>${html}</div>`;
   const arrow = '<i aria-hidden="true">→</i>';
-  const flow = f.actor || f.trigger || systems.length || f.result ? `<div class="uc-flow">${cell(t('誰發起'), `<b>${esc(f.actor || '—')}</b>`)}${arrow}${cell(f.entry ? t('從哪進來（{kind}）', { kind: tv(f.entry) }) : t('從哪進來'), f.trigger ? `<code>${esc(f.trigger)}</code>` : '<b>—</b>')}${arrow}${cell(t('經過'), `<b>${esc(systems.map(x => x.name || x.id).join(t('、')) || '—')}</b>`)}${arrow}${cell(t('最後'), `<b>${esc(f.result || '—')}</b>`)}</div>` : '';
+  const flow = f.actor || f.trigger || systems.length || f.result ? `<div class="uc-flow-box"><div class="uc-flow">${cell(t('誰發起'), `<b>${esc(f.actor || '—')}</b>`)}${arrow}${cell(f.entry ? t('從哪進來（{kind}）', { kind: tv(f.entry) }) : t('從哪進來'), f.trigger ? `<code>${esc(f.trigger)}</code>` : '<b>—</b>')}${arrow}${cell(t('經過'), `<b>${esc(systems.map(x => x.name || x.id).join(t('、')) || '—')}</b>`)}${arrow}${cell(t('最後'), `<b>${esc(f.result || '—')}</b>`)}</div></div>` : '';
   const anchor = h => (h ? `<span class="uc-anchor" id="sec-${esc(h)}"></span>` : '');
   const lead = parts.overview.trim() ? `<div class="uc-lead">${anchor(view.sections?.overview?.heading)}${renderMd(parts.overview)}</div>` : d.summary ? `<div class="uc-lead"><p>${esc(d.summary)}</p></div>` : '';
   const brief = [f.goal ? `<div><b>${esc(t('uc|目標'))}</b><div>${esc(f.goal)}</div></div>` : '', parts.preconditions.trim() ? `<div><b>${anchor(view.sections?.preconditions?.heading)}${esc(t('前提'))}</b><div>${renderMd(parts.preconditions)}</div></div>` : ''].join('');
