@@ -108,7 +108,7 @@ knowledge/
   subjects/S-INV-0012.yaml 主體；其下掛客體綁定 bindings 與斷言 assertions
   objects/O-0001.yaml      客體（數字 / 制度 / 物理）
   relations/R-0001.yaml    主體之間的關係（11 種閉集），帶有效性
-  actions/ACT-0001.yaml    Action（校驗 / 取值，只讀；RPA Action 鎖定審閱過的場景版本）
+  actions/ACT-0001.yaml    Action（校驗 / 取值，只讀；RPA Action 鎖定審閱過的場景版本；受控寫入見下文）
   pipelines/P-0001.yaml    管道（http / mock / rpa；憑證以 ${env:變數} 引用，不入庫）
   governance/              衝突 C-、反饋 F-、知識缺口 G-
   stats/usage.yaml         主體被使用次數（重驗優先級、L0 覆蓋率）
@@ -186,6 +186,15 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **在後台建。** **動力層 › 場景目錄** 裡場景的 **詳情** › **新建取值 Action** 打開取值編輯器：查詢（SQL 即時檢查和代入示例）、調用者入參、返回欄位（試取值後從返回的列生成）、守衛、試取值與試問。主體頁、客體頁有「實時查詢」一節。**設定 › 自然語言** 可以關掉「實時數據交給模型組織答案」，關掉後有實時值的問答改用規則模板。
 - **現有的校驗 Action 直接轉成取值。** 在 **動力層 › Action** 勾選後點 **轉成取值**：ID、場景、定位和「等於」守衛不變，證據、排程和數據欄位上的「非空」守衛去掉，只讀確認要重做。表結構這類沒有調用者入參的可以整組 **轉成取值並確認只讀**（一次 Git 提交）；SQL 取樣這類要逐個打開編輯器寫查詢條件、挑返回欄位；預發環境的不預設勾選；還有沒結束的執行時拒絕。API 是 `POST /api/v1/actions/convert-plan` 和 `POST /api/v1/actions/convert`（授權金鑰要逐個附計劃的 `reviewVersion`）。
 
+## 受控寫入：建臨時表
+
+會寫入數據的 RPA 場景不能登記成校驗或取值，問答也不會調用它。要用時走另一條流程，預設關閉，完整說明見 [docs/api/action-write.md](docs/api/action-write.md)。
+
+- **先由運維批准場景。** 策略檔（`KNOWLEDGE_WRITE_POLICY_FILE`）寫明場景版本、目標專案、表名規則、生命週期、來源表和查詢上限；沒有策略、格式不對或摘要對不上就不接受任何寫入。後台和 API 都不能改它。
+- **註冊、發布、執行是三項權限。** 後兩項是 `actions:publish-write` 和 `actions:execute-write`，在 **接入 › API 金鑰** 的 **寫入權限** 單獨授予；已有的金鑰和負責人不會自動得到。
+- **先預檢再發布。** **動力層 › 場景目錄** 裡標「寫入場景」的一行，點 **新建寫入 Action**：存為草稿，或 **預檢** 後 **確認受控寫入並發布**。
+- **每次執行都要重新輸入表名。** 試跑草稿也會真的建表。同一張表只能提交一次；斷線或重啟時不自動重送，標「提交結果不明」，由人核對。主要結果是任務實例 ID，最終狀態要另外查。
+
 ## 文檔庫
 
 設計見 [docs/design/document-library.md](docs/design/document-library.md)，已實作第一期和第二期（§19），列表與審閱見 §22。驗收步驟見 [驗收教程](docs/acceptance-guide.md) 的 L、M、Y 節。
@@ -245,7 +254,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 
 | 設計要求 | 實作位置 |
 | --- | --- |
-| 6 個概念、6 種主體類型、11 種關係類型（含方向）、2 種 Action、L0/L1/L2/E1 | `src/store/model.js` |
+| 6 個概念、6 種主體類型、11 種關係類型（含方向）、3 種 Action（校驗、取值只讀；寫入受控）、L0/L1/L2/E1 | `src/store/model.js` |
 | 有效性字段附在綁定、斷言、關係三處 | `src/store/validity.js` |
 | 主體綜合層級 = 有效綁定中的最高層級，無有效綁定為 L2（只讀，不入庫） | `KnowledgeStore.subjectLevel` |
 | 寫入上限：人或智能體附證據最高 L1、無證據 L2、不能寫 L0；管道按校驗結果定級 | `capSubmittedLevel` |
@@ -257,7 +266,8 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 每個業務對象或指標只有一條 L0「擁有」關係 | `assertSingleOwner` |
 | 別名三條規則（只經別名關係、可一詞多義、檢索先解析） | `createSubject`、`resolveTerms` |
 | 有效期初值 30 / 90 / 180 天，負責人可按主體調整 | `config.yaml`、主體 `expiryDays` |
-| 動態值不存儲，經取值 Action 實時獲取；MVP 只讀 | `src/services/actions.js` |
+| 動態值不存儲，經取值 Action 實時獲取，只讀 | `src/services/actions.js` |
+| 受控寫入：伺服器上的可信策略、單條 SELECT 檢查、預檢與發布審核、每次重新輸入表名、只派發一次、結果不明等人核對（[設計與接口](docs/api/action-write.md)） | `src/store/write-policy.js`、`src/store/write-sql.js`、`src/store/write-action.js`、`src/services/writes.js`、`web/assets/write.js` |
 | 取值 Action：調用者入參、SQL 模板、結構化結果、RPA 取值、問答規劃與輪詢、校驗 → 取值轉換（[設計](docs/design/fetch-actions.md)） | `src/store/fetch-spec.js`、`src/services/fetch.js`、`src/services/ask.js`、`src/services/fetch-convert.js`、`web/assets/fetch.js` |
 | RPA 管道與校驗 Action：場景契約、草稿、版本鎖定、異步執行與判定、寫回前的過期檢查 | `src/store/rpa.js`、`src/services/rpa.js`、`src/services/executions.js`、`KnowledgeStore.applyExecutionResult` |
 | 註冊和修改 Action 只限負責人，除非管理員在「智能體 + 貢獻者」金鑰上疊加 `actions:register`（dryRun 後必須附審閱版本，啟用時向 RPA 核對版本與映射；管道本身仍只限負責人，見 [授權註冊](docs/api/action-register.md)） | `actionMode`、`planAction`、`upsertAction`、`requireActionRegister` |
@@ -334,4 +344,4 @@ npm run ssh-key # 顯示 SSH 部署金鑰的公鑰（沒有時產生）
 
 ## MVP 不做（與設計文件一致）
 
-寫型 Action、自動推理生成新知識、多來源衝突的自動裁決、細粒度權限。設計文件中的待決問題（試點子域、負責人名單、存儲選型、有效期細分、引用格式）在本實作中的處理：試點按庫存域示例；負責人為主體上的文本字段，可選綁定負責人金鑰；存儲採用 Git + 記憶體索引（50–150 個主體的規模足夠）；有效期按條目類型細分並可按主體覆蓋；引用格式為 `〔ID·層級〕`，未收錄問題記入 `governance/gaps/`。
+通用的寫型 Action（只有上面的受控寫入，限於建臨時表）、自動推理生成新知識、多來源衝突的自動裁決、細粒度權限。設計文件中的待決問題（試點子域、負責人名單、存儲選型、有效期細分、引用格式）在本實作中的處理：試點按庫存域示例；負責人為主體上的文本字段，可選綁定負責人金鑰；存儲採用 Git + 記憶體索引（50–150 個主體的規模足夠）；有效期按條目類型細分並可按主體覆蓋；引用格式為 `〔ID·層級〕`，未收錄問題記入 `governance/gaps/`。

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { tr, LOCALES } from './i18n/index.js';
-import { API_KEY_SCOPES, QA_SCOPES } from './store/model.js';
+import { API_KEY_SCOPES, OWNER_KEY_SCOPES } from './store/model.js';
 
 const ENV_MAP = {
   'git.url': 'KNOWLEDGE_GIT_URL',
@@ -192,7 +192,8 @@ export class Settings {
   // ---- API 金鑰 ----
   /**
    * 附加權限（scopes）的校驗：只認 API_KEY_SCOPES 中的值；只能疊加在「智能體 + 貢獻者」金鑰上（不新增類型或角色）。
-   * 例外：對外問答的權限（qa:*）也可以疊加在「人 + 負責人」金鑰上（docs/design/public-qa.md §10.1）。
+   * 例外：對外問答的權限（qa:*，docs/design/public-qa.md §10.1）和寫入 Action 的發布、執行（docs/api/action-write.md）
+   * 也可以疊加在「人 + 負責人」金鑰上。
    */
   normalizeScopes(scopes, kind, role) {
     if (scopes == null) return [];
@@ -201,7 +202,7 @@ export class Settings {
     const unknown = out.filter(x => !API_KEY_SCOPES.includes(x));
     if (unknown.length) throw Object.assign(new Error(tr('未知的金鑰權限 {scopes}；可用：{values}', { scopes: unknown.join(', '), values: API_KEY_SCOPES.join(', ') })), { status: 400, code: 'invalid_scope' });
     if (kind === 'human' && role === 'owner') {
-      if (out.some(x => !QA_SCOPES.includes(x))) throw Object.assign(new Error(tr('附加權限只能疊加在「智能體 + 貢獻者」金鑰上；人類負責人的金鑰只能另外授予對外問答的權限（{scopes}）', { scopes: QA_SCOPES.join(', ') })), { status: 400, code: 'invalid_scope' });
+      if (out.some(x => !OWNER_KEY_SCOPES.includes(x))) throw Object.assign(new Error(tr('附加權限只能疊加在「智能體 + 貢獻者」金鑰上；人類負責人的金鑰只能另外授予 {scopes}', { scopes: OWNER_KEY_SCOPES.join(', ') })), { status: 400, code: 'invalid_scope' });
       return out;
     }
     if (out.length && !(kind === 'agent' && role === 'contributor')) throw Object.assign(new Error(tr('附加權限只能疊加在「智能體 + 貢獻者」金鑰上')), { status: 400, code: 'invalid_scope' });
@@ -237,6 +238,11 @@ export class Settings {
     return this.data.apiKeys.find(k => !k.disabled && k.hash === h) || null;
   }
 
+  /** 按 ID 讀金鑰（含已停用的）；會話和排隊中的寫入按它重新核對目前的權限。 */
+  apiKeyById(id) {
+    return this.data.apiKeys.find(k => k.id === id) || null;
+  }
+
   touchApiKey(id) {
     const k = this.data.apiKeys.find(x => x.id === id);
     if (!k) return;
@@ -251,10 +257,18 @@ export class Settings {
     return this.updateApiKey(id, { disabled: !!disabled });
   }
 
-  /** 修改金鑰：只改傳入的欄位（disabled、scopes）。scopes 是完整列表，[] 表示收回全部附加權限；立即生效。 */
-  updateApiKey(id, { disabled, scopes } = {}) {
+  /**
+   * 修改金鑰：只改傳入的欄位（disabled、scopes）。scopes 是完整列表，[] 表示收回全部附加權限；立即生效。
+   * grant / revoke 只加、只減列出的權限，其他權限按保存當下的列表保留（兩個人同時改不會互相蓋掉）。
+   */
+  updateApiKey(id, { disabled, scopes, grant, revoke } = {}) {
     const k = this.data.apiKeys.find(x => x.id === id);
     if (!k) throw Object.assign(new Error(tr('找不到該金鑰')), { status: 404, code: 'not_found' });
+    if (scopes === undefined && (grant !== undefined || revoke !== undefined)) {
+      const listOf = v => { if (v !== undefined && !Array.isArray(v)) throw Object.assign(new Error(tr('scopes 必須為字串陣列')), { status: 400, code: 'invalid_input' }); return v || []; };
+      const drop = listOf(revoke);
+      scopes = [...(k.scopes || []).filter(s => !drop.includes(s)), ...listOf(grant)];
+    }
     const next = scopes === undefined ? null : this.normalizeScopes(scopes, k.kind, k.role);
     if (disabled !== undefined) k.disabled = !!disabled;
     if (next) {

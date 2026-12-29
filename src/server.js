@@ -11,6 +11,8 @@ import { KnowledgeStore } from './store/store.js';
 import { RuleError } from './store/validity.js';
 import { ActionRunner } from './services/actions.js';
 import { ExecutionService } from './services/executions.js';
+import { WriteService, WriteApprovals } from './services/writes.js';
+import { WritePolicy } from './store/write-policy.js';
 import { DocAi } from './services/doc-ai.js';
 import { AskService } from './services/ask.js';
 import { FetchService } from './services/fetch.js';
@@ -40,6 +42,8 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
   ctx.auth = new Auth(ctx);
   // SSH 部署金鑰（ssh 倉庫地址時使用）：DATA_DIR/ssh/，或由 KNOWLEDGE_GIT_SSH_KEY_FILE 指定私鑰檔
   ctx.ssh = new SshKeys({ dir: path.join(dataDir, 'ssh'), keyFile: env.KNOWLEDGE_GIT_SSH_KEY_FILE });
+  // 受控寫入的可信策略：伺服器上的檔案，不在知識倉庫裡，沒有接口能改（docs/api/action-write.md §3）
+  ctx.writePolicy = new WritePolicy({ file: env.KNOWLEDGE_WRITE_POLICY_FILE, pin: env.KNOWLEDGE_WRITE_POLICY_SHA256, logger });
   // 每個登入身份的後台偏好與「我的視圖」（本地，不進知識倉庫）
   ctx.prefs = new Prefs(path.join(dataDir, 'prefs'));
 
@@ -49,13 +53,18 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     const slug = crypto.createHash('sha1').update(`${g.url || 'local'}#${g.branch}`).digest('hex').slice(0, 12);
     const dir = env.KNOWLEDGE_REPO_DIR || path.join(dataDir, 'repos', slug);
     const repo = new GitRepo({ dir, url: g.url, branch: g.branch, token: g.token, username: g.username, ssh: ctx.ssh, authorName: g.authorName, authorEmail: g.authorEmail });
-    const store = new KnowledgeStore({ repo, subdir: g.subdir, autoPush: g.autoPush !== false, logger });
+    const store = new KnowledgeStore({ repo, subdir: g.subdir, autoPush: g.autoPush !== false, logger, writePolicy: ctx.writePolicy });
     await store.init();
     if (ctx.store) await ctx.store.flushLazy().catch(() => {});
     ctx.store = store;
     // RPA 校驗的執行記錄按倉庫分目錄（本地營運數據，不進 Git）
     if (ctx.executions) await ctx.executions.stop();
     ctx.executions = await new ExecutionService({ store, dir: path.join(dataDir, 'executions', slug), env, fetchImpl, logger, ...executions }).init();
+    // 受控寫入：單獨的執行服務、記錄和發布審核（都在 DATA_DIR，不進 Git）
+    if (ctx.writes) await ctx.writes.stop();
+    const approvals = await new WriteApprovals(path.join(dataDir, 'write-approvals', `${slug}.json`)).init();
+    const { fetchKeepHours, maxRecords, lookups, ...timing } = executions;
+    ctx.writes = await new WriteService({ store, approvals, dir: path.join(dataDir, 'writes', slug), principalOf: ref => ctx.auth.livePrincipal(ref), env, fetchImpl, logger, ...timing }).init();
     ctx.actions = new ActionRunner({ store, env, fetchImpl, executions: ctx.executions });
     // 取值（fetch-actions.md）：入參解析、快取、限流；RPA 取值經執行服務異步執行
     ctx.fetcher = new FetchService({ store, runner: ctx.actions, executions: ctx.executions, logger });
@@ -121,7 +130,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     if (err.missing) body.error.missing = err.missing;
     if (err.problems) body.error.problems = err.problems;
     if (err.current) body.error.current = err.current;
-    for (const k of ['line', 'lines', 'existing', 'blocked', 'usecase', 'errors', 'realtime']) if (err[k] !== undefined) body.error[k] = err[k];
+    for (const k of ['line', 'lines', 'existing', 'blocked', 'usecase', 'errors', 'realtime', 'failures']) if (err[k] !== undefined) body.error[k] = err[k];
     res.status(status).json(body);
   });
 
@@ -165,6 +174,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     async close() {
       timers.forEach(clearInterval);
       await ctx.executions?.stop();
+      await ctx.writes?.stop();
       await ctx.store.flushLazy().catch(() => {});
       await ctx.store.flushPush().catch(() => {});
       if (qaServer) await new Promise(r => qaServer.close(r));

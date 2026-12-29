@@ -1,4 +1,4 @@
-// 動力層：管道（數據源連接）與 Action（校驗 / 取值）。MVP 只讀不寫。
+// 動力層：管道（數據源連接）與只讀的 Action（校驗 / 取值）。受控寫入走另一條路（services/writes.js），這裡不執行任何寫入。
 import { RuleError } from '../store/validity.js';
 import { renderTemplate, getPath } from './template.js';
 import { RpaClient, REQUIRED_SCOPES, EXCESS_SCOPES } from './rpa.js';
@@ -35,6 +35,8 @@ export class ActionRunner {
     if (pipeline.type === 'rpa') throw new RuleError(tr('Action {id} 走 RPA 管道，只能經校驗異步執行（POST /validate/{條目}）', { id: action.id }), 422, 'async_only');
     const ctx = { input: inputs, object: object || {}, item: item || {} };
     const reqPath = renderTemplate(action.request?.path || '/', ctx, this.env);
+    const write = this.store.writeSceneProblem?.({ kind: action.kind, request: { path: reqPath } });
+    if (write) throw new RuleError(write.message, 409, write.code);
     const query = Object.fromEntries(Object.entries(renderTemplate(action.request?.query || {}, ctx, this.env)).filter(([, v]) => v !== '' && v !== undefined));
     const method = (action.request?.method || 'GET').toUpperCase();
     const body = action.request?.body ? renderTemplate(action.request.body, ctx, this.env) : null;

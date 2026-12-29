@@ -29,6 +29,8 @@ export const EXECUTION_STATES = {
   needs_login: { name: tk('需要登入'), terminal: true },
   rejected: { name: tk('已拒絕'), terminal: true },
   expired: { name: tk('已逾時'), terminal: true },
+  // 只有受控寫入會用到（services/writes.js）：不知道 RPA 有沒有收到，不自動重送，等人核對
+  unconfirmed: { name: tk('提交結果不明'), terminal: true },
   done: { name: tk('已完成'), terminal: true }
 };
 
@@ -47,6 +49,7 @@ export const EXECUTION_REASONS = {
   rpa_failed: tk('RPA 運行失敗'),
   rpa_timed_out: tk('RPA 運行逾時'),
   rpa_cancelled: tk('RPA 運行已取消'),
+  write_scene: tk('場景會寫入數據，不能當作只讀執行'),
   internal_error: tk('知識庫內部錯誤'),
   http_failed: tk('管道返回錯誤'),
   result_invalid: tk('返回結果無法整理成宣告的形狀')
@@ -207,6 +210,12 @@ export class ExecutionService {
     return this.contracts.get(`${pipeline.id}|${pipeline.baseUrl}|${action.rpa.sceneId}|${action.rpa.revision}`)?.contract || null;
   }
 
+  /** 這裡只跑只讀的 Action：寫入種類、已知的寫入場景、寫入語句一律不受理。 */
+  assertReadOnly(action) {
+    const p = this.store.writeSceneProblem?.(action);
+    if (p) throw new RuleError(p.message, 409, p.code);
+  }
+
   /**
    * 受理一次校驗（同步檢查都已在調用者完成：權限、掛載、客體種類、適用性）。
    * 定位解析失敗 400 locator_invalid；入參渲染出問題 400 inputs_invalid。同一個（條目, Action）
@@ -215,6 +224,7 @@ export class ExecutionService {
   start({ ref, action, object, principal, dryRun = false }) {
     const pipeline = this.store.pipelines.get(action.pipelineId);
     if (pipeline?.type !== 'rpa') throw new RuleError(tr('Action {id} 的管道不是 RPA 管道', { id: action.id }), 422, 'pipeline_missing');
+    this.assertReadOnly(action);
     const itemId = ref?.item?.id || null;
     if (!dryRun) {
       const active = this.activeFor(itemId, action.id);
@@ -272,6 +282,7 @@ export class ExecutionService {
   startFetch({ action, object = null, inputs = {}, principal, dryRun = false, askId = null, adhoc = false }) {
     const pipeline = this.store.pipelines.get(action.pipelineId);
     if (pipeline?.type !== 'rpa') throw new RuleError(tr('Action {id} 的管道不是 RPA 管道', { id: action.id }), 422, 'pipeline_missing');
+    this.assertReadOnly(action);
     const hash = actionHash(action);
     const fetchKey = `${action.id}|${hash}|${object?.id || ''}|${JSON.stringify(Object.keys(inputs).sort().map(k => [k, inputs[k]]))}`;
     if (!dryRun) {
@@ -495,6 +506,9 @@ export class ExecutionService {
       if (Number(scene.publishedRevision) !== action.rpa.revision) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('場景已發布 v{actual}，Action 審閱的是 v{expected}；請負責人審閱新版本'), { actual: scene.publishedRevision, expected: action.rpa.revision }) });
       const { contentHash, contract } = await this.contractFor(pipeline, action);
       if (contentHash && contentHash !== action.rpa.contentHash) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('v{n} 的內容雜湊與審閱時不同（{actual} ≠ {expected}）'), { n: action.rpa.revision, actual: contentHash.slice(0, 12), expected: String(action.rpa.contentHash).slice(0, 12) }) });
+      // 受理之後策略可能變了；讀到契約後再認一次改了 ID 的寫入場景
+      const write = this.store.writeSceneProblem?.({ ...action, contract });
+      if (write) return this.finish(exec, 'rejected', { reason: 'write_scene', detail: write.message });
       // 按場景入參宣告轉型與檢查
       const rendered = renderSceneInputs(action, { object: { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator }, groups: exec.groups, input: exec.callerInputs || {} }, contract);
       if (rendered.problems.length) return this.finish(exec, 'rejected', { reason: 'inputs_invalid', detail: rendered.problems.map(p => `${p.name} ${p.message}`), problems: rendered.problems });

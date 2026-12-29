@@ -31,23 +31,31 @@ export class RpaClient {
     this.base = String(pipeline.baseUrl || '').replace(/\/+$/, '');
   }
 
+  /** 錯誤訊息裡去掉這條管道的標頭值和環境變數的值：對方可能把收到的憑據原樣放進錯誤裡。 */
+  redact(text, headers) {
+    const secrets = Object.values(headers || {}).map(String).flatMap(v => [v, v.replace(/^\S+\s+/, '')]).filter(v => v.length >= 6);
+    return [...new Set(secrets)].sort((a, b) => b.length - a.length).reduce((s, v) => s.split(v).join('***'), String(text ?? ''));
+  }
+
   async request(method, path, body) {
     const headers = renderTemplate(this.pipeline.headers || {}, {}, this.env);
+    const credentials = { ...headers };
     if (body !== undefined) headers['content-type'] = 'application/json';
     let res;
+    let text;
     try {
       res = await this.fetch(this.base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.pipeline.timeoutMs || 10000) });
+      text = await res.text();
     } catch (err) {
       const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
-      throw new RpaError(timeout ? tr('RPA 請求逾時（{ms} ms）：{request}', { ms: this.pipeline.timeoutMs || 10000, request: `${method} ${path}` }) : tr('RPA 不可達：{message}', { message: err.message }), { code: timeout ? 'rpa_timeout' : 'rpa_unreachable' });
+      throw new RpaError(timeout ? tr('RPA 請求逾時（{ms} ms）：{request}', { ms: this.pipeline.timeoutMs || 10000, request: `${method} ${path}` }) : tr('RPA 不可達：{message}', { message: this.redact(err.message, credentials) }), { code: timeout ? 'rpa_timeout' : 'rpa_unreachable' });
     }
-    const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
     if (!res.ok) {
       const e = data?.error || {};
       const { code, message, ...details } = e;
-      throw new RpaError(tr('RPA 返回 {status}：{message}', { status: code ? `${res.status} ${code}` : res.status, message: message || text.slice(0, 200) || res.statusText }), { status: res.status, code: code || `http_${res.status}`, details });
+      throw new RpaError(tr('RPA 返回 {status}：{message}', { status: code ? `${res.status} ${code}` : res.status, message: this.redact(message || text.slice(0, 200) || res.statusText, credentials) }), { status: res.status, code: code || `http_${res.status}`, details });
     }
     if (data === null) throw new RpaError(tr('RPA 返回的不是 JSON：{request}', { request: `${method} ${path}` }), { status: res.status, code: 'rpa_bad_response' });
     return data;

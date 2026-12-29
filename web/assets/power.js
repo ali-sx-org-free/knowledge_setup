@@ -7,6 +7,7 @@
 import { $, $$, esc, longText, toast, modal, showError, get, post, put, api, pill, vpill, tag, panel, table, field, input, select, textarea, setHeading, fmtTime } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { fetchEditor, editFetchAction, openConvert } from './fetch.js';
+import { writeEditor, editWriteAction, writeDetailHtml, writeDetailOps, registerWriteOps } from './write.js';
 
 // ------------------------------------------------------------------ 純函數（test/power.test.js）
 /** RPA Action 的版本狀態（與服務端 src/services/rpa-review.js 的 reviewState 對應）。checking：還在讀 RPA。 */
@@ -18,13 +19,18 @@ export const STATE_INFO = {
   archived: [tk('場景已歸檔'), 'red'],
   scene_missing: [tk('場景不存在'), 'red'],
   unknown: [tk('讀不到 RPA'), ''],
+  // 受控寫入（kind 寫入）：不能批量審閱，只能逐個預檢並發布（write.js）
+  write_draft: [tk('寫入草稿'), 'amber'],
+  write_outdated: [tk('寫入待重新發布'), 'amber'],
+  write_unapproved: [tk('寫入未獲批准'), 'red'],
   checking: [tk('檢查中…'), '']
 };
 export const REVIEWABLE = new Set(['outdated', 'draft']);
 const PROBLEM = new Set(['unpublished', 'archived', 'scene_missing', 'unknown']);
+const WRITE_STATES = new Set(['write_draft', 'write_outdated', 'write_unapproved']);
 
 /** 還沒讀到 RPA 時的狀態：沒確認只讀的是草稿，其餘先標「檢查中」。 */
-export const localState = a => (!a.rpa ? 'none' : a.review?.readOnly !== true ? 'draft' : 'checking');
+export const localState = a => (!a.rpa ? 'none' : a.kind === '寫入' ? (a.enabled === false ? 'write_draft' : 'checking') : a.review?.readOnly !== true ? 'draft' : 'checking');
 
 /** 合併 Action 與版本狀態（GET /actions/status）。 */
 export function mergeStatus(actions, status) {
@@ -35,16 +41,17 @@ export function mergeStatus(actions, status) {
   });
 }
 
-/** 篩選分組：待審閱、最新、不可用、其他管道（非 RPA）。 */
+/** 篩選分組：待審閱、最新、寫入待發布、不可用、其他管道（非 RPA）。 */
 export function bucketOf(row) {
   if (!row.rpa) return 'other';
   if (REVIEWABLE.has(row.state)) return 'review';
+  if (WRITE_STATES.has(row.state)) return 'write';
   if (row.state === 'current') return 'current';
   return PROBLEM.has(row.state) ? 'problem' : 'checking';
 }
 
 export function countBuckets(rows) {
-  const n = { all: rows.length, review: 0, current: 0, problem: 0, other: 0, checking: 0, outdated: 0, draft: 0 };
+  const n = { all: rows.length, review: 0, current: 0, write: 0, problem: 0, other: 0, checking: 0, outdated: 0, draft: 0 };
   for (const r of rows) {
     n[bucketOf(r)] += 1;
     if (r.state === 'outdated' || r.state === 'draft') n[r.state] += 1;
@@ -397,6 +404,7 @@ export async function actionEditor(ctx, { mode, base, pipelineId, sceneId, scene
 /** 編輯已登記的 RPA Action：讀它鎖定版本的契約。 */
 async function editRpaAction(ctx, a) {
   if (a.kind === '取值') return editFetchAction(ctx, a);
+  if (a.kind === '寫入') return editWriteAction(ctx, a);
   const sc = await get(`/api/v1/pipelines/${encodeURIComponent(a.pipelineId)}/scenes/${encodeURIComponent(a.rpa.sceneId)}?revision=${a.rpa.revision}`);
   if (!sc.contract) throw new Error(t('讀不到場景 {id} v{n} 的契約', { id: a.rpa.sceneId, n: a.rpa.revision }));
   return actionEditor(ctx, { mode: 'edit', base: a, pipelineId: a.pipelineId, sceneId: a.rpa.sceneId, sceneName: sc.scene?.name, revision: { number: a.rpa.revision, contentHash: a.rpa.contentHash }, contract: sc.contract });
@@ -441,10 +449,11 @@ function actionDetail(a, row, ctx, pipeName) {
     a.kind === '取值' && owner ? `<button class="button" type="button" data-op="trialFetch" data-id="${esc(a.id)}">${esc(t('試取值'))}</button>` : '',
     a.rpa || a.kind === '取值' ? `<a class="button" href="#executions/${esc(a.id)}">${esc(t('執行記錄'))}</a>` : '',
     a.kind === '取值' && a.enabled !== false ? `<button class="button" type="button" data-op="invoke" data-id="${esc(a.id)}">${esc(t('調用'))}</button>` : '',
+    a.kind === '寫入' ? writeDetailOps(a, row, ctx) : '',
     owner && canConvert(a) ? `<button class="button" type="button" data-detail-convert="${esc(a.id)}">${esc(t('轉成取值'))}</button>` : '',
     owner && !a.builtin ? `<button class="button" type="button" data-detail-edit="${esc(a.id)}">${esc(a.rpa ? t('修改') : t('編輯 JSON'))}</button>` : ''
   ].join('');
-  const body = a.rpa ? rpaDetailHtml(a, row, ctx, pipeName) : `<dl class="kv">${[
+  const body = a.kind === '寫入' ? writeDetailHtml(a, row, ctx, pipeName, statePill) : a.rpa ? rpaDetailHtml(a, row, ctx, pipeName) : `<dl class="kv">${[
     [t('名稱'), esc(a.name)],
     [t('說明'), `<div class="action-description">${esc(a.description || '—')}</div>`],
     [t('種類'), `${vpill(a.kind, a.kind === '校驗' ? 'blue' : 'green', 'act')}${a.check ? ` <span class="muted">${esc(a.check.mode)}</span>` : ''}`],
@@ -462,7 +471,7 @@ const pipelineTemplate = () => ({ name: t('API 網關'), type: 'http', baseUrl: 
 const rpaPipelineTemplate = () => ({ name: t('RPA（生產）'), type: 'rpa', baseUrl: 'http://rpa.internal:8081/agent-api/v1', headers: { Authorization: 'Bearer ${env:RPA_KB_TOKEN}' }, timeoutMs: 10000, rpa: { portalUrl: 'http://rpa.internal:8080', target: null, workerId: null, pollIntervalMs: 3000, maxPollIntervalMs: 15000, queueTimeoutSec: 300, deadlineSec: null, maxConcurrent: 2 }, description: t('知識庫專用的 API 用戶端：scenes:read、runs:execute、runs:read') });
 
 function jsonDialog(ctx, title, value, save) {
-  modal(title, `${field(t('定義（JSON）'), textarea('json', JSON.stringify(value, null, 2), 'class="code" spellcheck="false"'))}<p class="muted" style="font-size:12px;margin-top:6px">${t('模板變量：{input.x}、{object.locator}、{item.structured.value}；管道憑證用 ${env:變數名}。MVP 只讀不寫。')}</p>`, {
+  modal(title, `${field(t('定義（JSON）'), textarea('json', JSON.stringify(value, null, 2), 'class="code" spellcheck="false"'))}<p class="muted" style="font-size:12px;margin-top:6px">${t('模板變量：{input.x}、{object.locator}、{item.structured.value}；管道憑證用 ${env:變數名}。這裡只登記只讀的請求；會寫入數據的場景從「場景目錄」登記成寫入 Action。')}</p>`, {
     label: t('保存'),
     run: async () => {
       let body;
@@ -476,7 +485,7 @@ function jsonDialog(ctx, title, value, save) {
 }
 
 // ------------------------------------------------------------------ Action 頁
-const BUCKETS = [['all', tk('全部')], ['review', tk('待審閱')], ['current', tk('最新')], ['problem', tk('不可用')], ['other', tk('其他管道')]];
+const BUCKETS = [['all', tk('全部')], ['review', tk('待審閱')], ['current', tk('最新')], ['write', tk('寫入待發布')], ['problem', tk('不可用')], ['other', tk('其他管道')]];
 
 async function actionsPage(ctx) {
   const params = hashParams();
@@ -487,7 +496,7 @@ async function actionsPage(ctx) {
   const st = { bucket: params.get('state') || 'all', q: params.get('q') || '', pipeline: params.get('pipeline') || '', scene: params.get('scene') || '', kind: params.get('kind') || '', picked: new Set(), status: null, statusPipes: [] };
   let rows = mergeStatus(list, null);
   ctx.setActions(owner ? `${rpaPipes.length ? `<a class="button" href="#${rpaPipes.length === 1 ? `scenes/${esc(rpaPipes[0].id)}` : 'pipelines'}">${t('從 RPA 場景新建')}</a>` : ''}<button class="button primary" id="add-action">${t('新增 Action（JSON）')}</button>` : '');
-  ctx.content().innerHTML = `<div id="act-banner"></div><section class="panel act-panel"><div class="panel-header"><h2 id="act-title"></h2><div class="actions act-tools"><input type="search" id="act-q" placeholder="${esc(t('搜索名稱、ID、場景'))}" value="${esc(st.q)}" aria-label="${esc(t('搜索 Action'))}">${select('kind', [['', t('全部種類')], ['校驗', tv('校驗', 'act')], ['取值', tv('取值', 'act')]], st.kind, `id="act-kind" aria-label="${esc(t('種類'))}"`)}${pipelines.length > 1 ? select('pipeline', [['', t('全部管道')], ...pipelines.map(p => [p.id, `${p.id} ${p.name}`])], st.pipeline, `id="act-pipe" aria-label="${esc(t('nav|管道'))}"`) : ''}</div></div><div class="act-filters" id="act-filters" role="group" aria-label="${esc(t('按狀態篩選'))}"></div><div id="act-scene-chip"></div><div id="act-table"></div><div class="act-selbar" id="act-selbar" hidden></div></section>`;
+  ctx.content().innerHTML = `<div id="act-banner"></div><section class="panel act-panel"><div class="panel-header"><h2 id="act-title"></h2><div class="actions act-tools"><input type="search" id="act-q" placeholder="${esc(t('搜索名稱、ID、場景'))}" value="${esc(st.q)}" aria-label="${esc(t('搜索 Action'))}">${select('kind', [['', t('全部種類')], ['校驗', tv('校驗', 'act')], ['取值', tv('取值', 'act')], ['寫入', tv('寫入', 'act')]], st.kind, `id="act-kind" aria-label="${esc(t('種類'))}"`)}${pipelines.length > 1 ? select('pipeline', [['', t('全部管道')], ...pipelines.map(p => [p.id, `${p.id} ${p.name}`])], st.pipeline, `id="act-pipe" aria-label="${esc(t('nav|管道'))}"`) : ''}</div></div><div class="act-filters" id="act-filters" role="group" aria-label="${esc(t('按狀態篩選'))}"></div><div id="act-scene-chip"></div><div id="act-table"></div><div class="act-selbar" id="act-selbar" hidden></div></section>`;
 
   const draw = () => {
     const n = countBuckets(rows);
@@ -504,7 +513,7 @@ async function actionsPage(ctx) {
     const body = visible.map(r => {
       const src = r.rpa ? `${esc(r.sceneName || r.rpa.sceneId)}<span class="cell-sub mono">${esc(r.rpa.sceneId)}${pipelines.length > 1 ? ` · ${esc(pipeName(r.pipelineId))}` : ''}</span>` : `<span class="mono">${esc(r.request?.method || '')} ${esc(r.request?.path || '')}</span><span class="cell-sub">${esc(pipeName(r.pipelineId))}</span>`;
       const ver = r.rpa ? verHtml(r.rpa.revision, r.state === 'outdated' ? r.publishedRevision : null) : '<span class="muted">—</span>';
-      const status = r.rpa ? `${statePill(r.state)}${r.enabled === false && r.state !== 'draft' ? ` ${pill(t('已停用'))}` : ''}` : `<span class="muted">${esc(t('不需審閱'))}</span>`;
+      const status = r.rpa ? `${statePill(r.state)}${r.enabled === false && !['draft', 'write_draft'].includes(r.state) ? ` ${pill(t('已停用'))}` : ''}` : `<span class="muted">${esc(t('不需審閱'))}</span>`;
       const ops = [
         owner && REVIEWABLE.has(r.state) ? `<button type="button" class="text-btn strong" data-review="${esc(r.id)}">${esc(t('審閱'))}</button>` : '',
         `<button type="button" class="text-btn" data-detail="${esc(r.id)}">${esc(t('詳情'))}</button>`,
@@ -620,8 +629,8 @@ async function scenesPage(ctx, { param }) {
   };
   const sub = sc => `<tr class="scene-sub" data-sub="${esc(sc.id)}" hidden><td colspan="5"><div class="scene-sub-box"><table><thead><tr><th>ID</th><th>${esc(t('名稱'))}</th><th>${esc(t('版本'))}</th><th>${esc(t('狀態'))}</th></tr></thead><tbody>${sc.actions.map(a => `<tr><td class="mono">${esc(a.id)}</td><td class="wrap">${esc(a.name)}</td><td>${verHtml(a.revision, a.state === 'outdated' ? sc.publishedRevision : null)}</td><td>${statePill(a.state)}${a.enabled ? '' : ` ${pill(t('未啟用'))}`}</td></tr>`).join('')}</tbody></table></div></td></tr>`;
   const rowsHtml = list => list.map(sc => {
-    const pending = pendingOf(sc);
-    return `<tr class="scene-row" data-scene="${esc(sc.id)}"><td class="scene-main"><strong>${esc(sc.name || sc.id)}</strong><span class="cell-sub mono">${esc(sc.id)}</span>${sc.description ? `<p class="scene-desc" title="${esc(sc.description)}">${esc(sc.description)}</p>` : ''}</td><td>${esc(sc.domainId || '—')}</td><td>v${esc(sc.publishedRevision)}</td><td class="scene-acts">${sc.actions.length ? `<button type="button" class="text-btn scene-toggle" data-toggle="${esc(sc.id)}" aria-expanded="false">${esc(t('{n} 個 Action', { n: sc.actions.length }))} <span class="caret" aria-hidden="true">▾</span></button><div class="state-sum">${sum(sc)}</div>` : `<span class="muted">${esc(t('還沒有 Action'))}</span>`}</td><td><div class="cell-actions scene-ops">${pending.length ? `<button type="button" class="button small warn" data-review-scene="${esc(sc.id)}">${esc(t('審閱 {n} 個', { n: pending.length }))}</button>` : ''}<button type="button" class="button small" data-new="${esc(sc.id)}">${esc(t('新建 Action'))}</button><button type="button" class="text-btn" data-scene-detail="${esc(sc.id)}">${esc(t('詳情'))}</button></div></td></tr>${sc.actions.length ? sub(sc) : ''}`;
+    const pending = sc.writeScene ? [] : pendingOf(sc);
+    return `<tr class="scene-row" data-scene="${esc(sc.id)}"><td class="scene-main"><strong>${esc(sc.name || sc.id)}</strong>${sc.writeScene ? ` ${pill(t('寫入場景'), 'red')}` : ''}<span class="cell-sub mono">${esc(sc.id)}</span>${sc.description ? `<p class="scene-desc" title="${esc(sc.description)}">${esc(sc.description)}</p>` : ''}</td><td>${esc(sc.domainId || '—')}</td><td>v${esc(sc.publishedRevision)}</td><td class="scene-acts">${sc.actions.length ? `<button type="button" class="text-btn scene-toggle" data-toggle="${esc(sc.id)}" aria-expanded="false">${esc(t('{n} 個 Action', { n: sc.actions.length }))} <span class="caret" aria-hidden="true">▾</span></button><div class="state-sum">${sum(sc)}</div>` : `<span class="muted">${esc(t('還沒有 Action'))}</span>`}</td><td><div class="cell-actions scene-ops">${pending.length ? `<button type="button" class="button small warn" data-review-scene="${esc(sc.id)}">${esc(t('審閱 {n} 個', { n: pending.length }))}</button>` : ''}${sc.writeScene === 'blocked' ? `<span class="muted">${esc(t('沒有獲批准，不能登記'))}</span>` : `<button type="button" class="button small" data-new="${esc(sc.id)}">${esc(sc.writeScene ? t('新建寫入 Action') : t('新建 Action'))}</button>`}<button type="button" class="text-btn" data-scene-detail="${esc(sc.id)}">${esc(t('詳情'))}</button></div></td></tr>${sc.actions.length ? sub(sc) : ''}`;
   }).join('');
   ctx.content().innerHTML = `${roleLine}${pendingAll.length ? `<div class="review-banner"><div><strong>${esc(t('{n} 個 Action 等你審閱', { n: pendingAll.length }))}</strong><span>${esc(t('涉及 {m} 個場景。審閱前，落後的 Action 發起的校驗會被拒絕。', { m: scenes.filter(sc => pendingOf(sc).length).length }))}</span></div><button type="button" class="button primary" id="review-all">${esc(t('審閱全部 {n} 個', { n: pendingAll.length }))}</button></div>` : ''}
     <section class="panel"><div class="panel-header"><h2>${esc(t('場景（{n}）', { n: scenes.length }))}</h2><div class="actions"><input type="search" id="scene-q" placeholder="${esc(t('搜索場景名稱、ID、說明'))}" aria-label="${esc(t('搜索場景'))}"></div></div>
@@ -659,6 +668,7 @@ const defaultKind = ctx => { const kinds = ctx.schema()?.objectCategories?.數�
 
 async function newFromScene(ctx, pipelineId, sceneId) {
   const sc = await get(sceneUrl(pipelineId, sceneId, defaultKind(ctx)));
+  if (sc.writeScene === 'approved') return writeEditor(ctx, { pipelineId, sceneId, sceneName: sc.scene?.name });
   const blocking = sc.conformance.filter(c => c.level === 'error');
   if (!sc.draft || blocking.length) return sceneDialog(ctx, pipelineId, sceneId, sc);
   return actionEditor(ctx, { mode: 'create', base: sc.draft, pipelineId, sceneId, sceneName: sc.scene?.name, revision: { number: sc.revision.number, contentHash: sc.revision.contentHash }, contract: sc.contract });
@@ -673,7 +683,7 @@ async function sceneDialog(ctx, pipelineId, sceneId, loaded = null) {
   const bad = sc.conformance.filter(x => x.level === 'error');
   const warn = sc.conformance.filter(x => x.level === 'warn');
   const role = c.loginRole ? sc.conformance.find(x => x.rule === 'R5') : null;
-  const pending = sc.actions.filter(a => REVIEWABLE.has(a.state));
+  const pending = sc.writeScene ? [] : sc.actions.filter(a => REVIEWABLE.has(a.state));
   const confText = bad.length ? pill(t('{n} 項不符', { n: bad.length }), 'red') : warn.length ? pill(t('{n} 項注意', { n: warn.length }), 'amber') : pill(t('全部通過'), 'green');
   const actionsTable = sc.actions.length ? `<div class="table-scroll scene-acts-table"><table><thead><tr><th>ID</th><th>${esc(t('名稱'))}</th><th>${esc(t('版本'))}</th><th>${esc(t('狀態'))}</th></tr></thead><tbody>${sc.actions.map(a => `<tr><td class="mono">${esc(a.id)}</td><td class="wrap">${esc(a.name)}</td><td>${verHtml(a.rpa.revision, a.state === 'outdated' ? sc.revision.number : null)}</td><td>${statePill(a.state)}${a.enabled === false && a.state !== 'draft' ? ` ${pill(t('已停用'))}` : ''}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted">${esc(t('還沒有 Action。按「新建 Action」從這個場景生成一個。'))}</p>`;
   const html = `<p class="mono muted scene-id">${esc(sceneId)} · ${esc(pipelineId)}</p>${facts([
@@ -683,6 +693,7 @@ async function sceneDialog(ctx, pipelineId, sceneId, loaded = null) {
     [t('獨立斷言'), esc(t('{n} 條', { n: c.verifyCount }))],
     [t('規範檢查'), confText]
   ])}
+  ${sc.writeScene ? `<p class="notice warn">${esc(sc.writeScene === 'approved' ? t('這個場景會寫入數據：只能登記成寫入 Action，由有寫入發布權限的人預檢並發布，不能當成只讀。') : t('這個場景會寫入數據，但伺服器的寫入策略沒有批准它：不能登記成任何 Action。'))}</p>` : ''}
   ${c.description || sc.scene?.description ? `<p class="detail-desc">${esc(c.description || sc.scene.description)}</p>` : ''}
   ${bad.length || warn.length ? `<div class="rg-checks">${checkList([...bad, ...warn])}</div>` : ''}
   <div class="section-head"><h4 class="dialog-h">${esc(t('已登記的 Action（{n}）', { n: sc.actions.length }))}</h4>${pending.length ? `<button type="button" class="button small warn" id="scene-review">${esc(t('審閱 {n} 個', { n: pending.length }))}</button>` : ''}</div>
@@ -690,12 +701,12 @@ async function sceneDialog(ctx, pipelineId, sceneId, loaded = null) {
   <details class="rg-contract" ${sc.actions.length ? '' : 'open'}><summary>${esc(t('入參（{a}）和出參（{b}）', { a: Object.keys(c.inputs || {}).length, b: Object.keys(c.outputs || {}).length }))}</summary>${contractTables(c)}</details>
   <details class="rg-contract"><summary>${esc(t('規範檢查明細（{n} 項）', { n: sc.conformance.length }))}</summary>${checkList(sc.conformance)}</details>`;
   const editorOpts = { mode: 'create', pipelineId, sceneId, sceneName: name, revision: { number: sc.revision.number, contentHash: sc.revision.contentHash }, contract: c };
-  modal(`${name} · v${sc.revision.number}`, html, bad.length || !sc.draft ? null : {
+  modal(`${name} · v${sc.revision.number}`, html, sc.writeScene === 'approved' ? { label: t('新建寫入 Action'), run: async () => { await writeEditor(ctx, { pipelineId, sceneId, sceneName: name }); return true; } } : bad.length || !sc.draft ? null : {
     label: t('新建校驗 Action'),
     run: async () => { await actionEditor(ctx, { ...editorOpts, base: sc.draft }); return true; }
   }, {
     wide: true,
-    note: bad.length ? t('有不符合規範的地方，不能從這個場景新建 Action') : t('校驗：確認知識對應的客體存在；取值：問答時實時讀數據'),
+    note: sc.writeScene ? '' : bad.length ? t('有不符合規範的地方，不能從這個場景新建 Action') : t('校驗：確認知識對應的客體存在；取值：問答時實時讀數據'),
     secondary: bad.length || !sc.draft ? null : { label: t('新建取值 Action'), run: async () => { await fetchEditor(ctx, { ...editorOpts, base: fetchDraft(sc.draft) }); return true; } }
   });
   $('#scene-review')?.addEventListener('click', () => openReview(pending.map(a => a.id), ctx));
@@ -724,4 +735,5 @@ export function registerPowerPages(PAGES, ctx) {
   PAGES.scenes = r => scenesPage(ctx, r);
   ctx.OPS.reviewAction = id => openReview([id], ctx);
   ctx.OPS.convertAction = id => openConvert([id], ctx);
+  registerWriteOps(ctx);
 }

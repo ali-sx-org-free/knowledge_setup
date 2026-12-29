@@ -20,6 +20,8 @@
 - **試運行**（`POST /actions/{id}/trial`）：會真實派發 RPA 運行；
 - **內置 Action**（文檔庫的「文檔已發布」）：任何人都不能手動修改。
 
+**會寫入數據的場景**不能用這項權限登記成校驗或取值（409 `write_scene`），只能登記成寫入 Action；發布和執行各要另外的權限，見[受控寫入](action-write.md)。
+
 **綁定到客體**（把 Action 掛到客體的「可用 Action」）本來就只要貢獻者：`PATCH /api/v1/objects/{id}` 帶完整的 `actionIds` 列表，不需要這項權限。
 
 ## 2. 誰能做什麼

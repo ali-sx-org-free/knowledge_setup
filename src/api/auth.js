@@ -1,7 +1,7 @@
 // 身份與權限：API 金鑰（三方智能體 / 人 / 管道）與後台會話。
 import crypto from 'node:crypto';
 import { tr } from '../i18n/index.js';
-import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, QA_SCOPES, QA_OWNER_BUILTIN, confirmScopesOf, canDelegateRegister } from '../store/model.js';
+import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, QA_SCOPES, QA_OWNER_BUILTIN, OWNER_KEY_SCOPES, confirmScopesOf, canDelegateRegister, canPublishWrite, canExecuteWrite } from '../store/model.js';
 
 export const ROLE_ORDER = { consumer: 0, contributor: 1, owner: 2 };
 const SESSION_TTL_MS = 12 * 3600 * 1000;
@@ -21,10 +21,11 @@ export const ADMIN_PRINCIPAL = Object.freeze({ id: 'admin', name: '管理員', k
 function principalFromKey(k) {
   // scopes：管理員單獨授予的附加權限（見 model.js 的 API_KEY_SCOPES），只疊加在「智能體 + 貢獻者」金鑰上。
   // 對外問答的權限（qa:*）另外可以疊加在「人 + 負責人」金鑰上；人類負責人自帶 qa:read、qa:confirm（docs/design/public-qa.md §10.1）。
+  // 寫入 Action 的發布、執行（actions:publish-write、actions:execute-write）也可以疊加在「人 + 負責人」金鑰上，負責人不自帶。
   const held = Array.isArray(k.scopes) ? k.scopes : [];
   let scopes = [];
   if (k.kind === 'agent' && k.role === 'contributor') scopes = held.filter(x => API_KEY_SCOPES.includes(x));
-  else if (k.kind === 'human' && k.role === 'owner') scopes = [...new Set([...QA_OWNER_BUILTIN, ...held.filter(x => QA_SCOPES.includes(x))])];
+  else if (k.kind === 'human' && k.role === 'owner') scopes = [...new Set([...QA_OWNER_BUILTIN, ...held.filter(x => OWNER_KEY_SCOPES.includes(x))])];
   return { id: k.id, name: k.name, kind: k.kind, role: k.kind === 'pipeline' ? 'contributor' : k.role, isAdmin: false, scopes };
 }
 
@@ -68,15 +69,16 @@ export class Auth {
 
   login({ password, apiKey }) {
     let principal = null;
+    let keyId = null;
     if (password && this.ctx.settings.checkAdminPassword(password)) principal = ADMIN_PRINCIPAL;
     else if (apiKey) {
       const k = this.ctx.settings.findApiKey(apiKey);
-      if (k && k.kind === 'human') principal = principalFromKey(k);
+      if (k && k.kind === 'human') { principal = principalFromKey(k); keyId = k.id; }
       else if (k) throw new HttpError(403, tr('後台只允許人登入；智能體請直接使用 API'), 'forbidden');
     }
     if (!principal) throw new HttpError(401, tr('密碼或金鑰不正確'), 'unauthorized');
     const token = crypto.randomBytes(32).toString('base64url');
-    this.sessions.set(token, { principal, expiresAt: Date.now() + SESSION_TTL_MS });
+    this.sessions.set(token, { principal, keyId, expiresAt: Date.now() + SESSION_TTL_MS });
     return { token, principal };
   }
 
@@ -94,6 +96,17 @@ export class Auth {
     return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
   }
 
+  /**
+   * 這個身份現在還有效嗎、現在有哪些權限：按目前的金鑰重新算，停用、刪除、收回權限都立即生效。
+   * 用金鑰登入的後台會話，和排隊中還沒派發的寫入，都用它核對，不沿用登入或受理當時的快照。
+   */
+  livePrincipal(ref) {
+    if (!ref) return null;
+    if (ref.isAdmin || ref.id === ADMIN_PRINCIPAL.id) return ADMIN_PRINCIPAL;
+    const k = this.ctx.settings.apiKeyById(ref.id);
+    return k && !k.disabled ? principalFromKey(k) : null;
+  }
+
   /** 解析請求身份；不拋錯，沒有身份時返回 null。 */
   identify(req) {
     const header = req.headers.authorization || '';
@@ -107,9 +120,10 @@ export class Auth {
     const token = parseCookies(req.headers.cookie)[COOKIE];
     if (token) {
       const s = this.sessions.get(token);
-      if (s && s.expiresAt > Date.now()) {
+      const principal = s && s.expiresAt > Date.now() ? (s.keyId ? this.livePrincipal({ id: s.keyId }) : s.principal) : null;
+      if (principal) {
         s.expiresAt = Date.now() + SESSION_TTL_MS;
-        return { principal: s.principal, via: 'session' };
+        return { principal, via: 'session' };
       }
       this.sessions.delete(token);
     }
@@ -167,6 +181,13 @@ export function requireActionRegister(req, res, next) {
   if (!p) return next(new HttpError(401, tr('需要身份驗證：請帶 Authorization: Bearer <API 金鑰>'), 'unauthorized'));
   if (p.isAdmin || (p.kind !== 'pipeline' && p.role === 'owner') || canDelegateRegister(p)) return next();
   next(new HttpError(403, tr('此操作需要 owner 權限，或金鑰權限 {scope}（註冊和綁定 Action）', { scope: SCOPE_REGISTER_ACTIONS }), 'forbidden'));
+}
+
+/** 看寫入策略摘要：能註冊 Action 的，或持寫入發布、執行權限的。 */
+export function requireWriteAccess(req, res, next) {
+  const p = req.principal;
+  if (p && (canPublishWrite(p) || canExecuteWrite(p))) return next();
+  requireActionRegister(req, res, next);
 }
 
 export function requireAdmin(req, res, next) {
