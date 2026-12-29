@@ -191,6 +191,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 會寫入數據的 RPA 場景不能登記成校驗或取值，問答也不會調用它。要用時走另一條流程，預設關閉，完整說明見 [docs/api/action-write.md](docs/api/action-write.md)。
 
 - **先由運維批准場景。** 策略檔（`KNOWLEDGE_WRITE_POLICY_FILE`）寫明場景版本、目標專案、表名規則、生命週期、來源表和查詢上限；沒有策略、格式不對或摘要對不上就不接受任何寫入。後台和 API 都不能改它。
+- **上線照 [§10](docs/api/action-write.md#10-上線步驟) 做。** 先列出所有會寫入的場景，再批准其中一個、授權、驗收。`scripts/write-policy.js` 檢查和合併策略檔，`scripts/write-accept.js` 用項目金鑰驗收，只做預檢，不建表。
 - **註冊、發布、執行是三項權限。** 後兩項是 `actions:publish-write` 和 `actions:execute-write`，在 **接入 › API 金鑰** 的 **寫入權限** 單獨授予；已有的金鑰和負責人不會自動得到。
 - **先預檢再發布。** **動力層 › 場景目錄** 裡標「寫入場景」的一行，點 **新建寫入 Action**：存為草稿，或 **預檢** 後 **確認受控寫入並發布**。
 - **每次執行都要重新輸入表名。** 試跑草稿也會真的建表。同一張表只能提交一次；斷線或重啟時不自動重送，標「提交結果不明」，由人核對。主要結果是任務實例 ID，最終狀態要另外查。
