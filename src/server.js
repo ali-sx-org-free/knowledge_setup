@@ -16,6 +16,7 @@ import { WritePolicy } from './store/write-policy.js';
 import { DocAi } from './services/doc-ai.js';
 import { AskService } from './services/ask.js';
 import { FetchService } from './services/fetch.js';
+import { FetchAccess } from './services/fetch-access.js';
 import { AskRecords } from './services/asks.js';
 import { LlmClient } from './services/llm.js';
 import { BatchLog } from './services/batch-log.js';
@@ -67,8 +68,11 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
     ctx.writes = await new WriteService({ store, approvals, dir: path.join(dataDir, 'writes', slug), principalOf: ref => ctx.auth.livePrincipal(ref), env, fetchImpl, logger, ...timing }).init();
     ctx.actions = new ActionRunner({ store, env, fetchImpl, executions: ctx.executions });
     // 取值（fetch-actions.md）：入參解析、快取、限流；RPA 取值經執行服務異步執行
-    ctx.fetcher = new FetchService({ store, runner: ctx.actions, executions: ctx.executions, logger });
+    // 誰能調用取值：角色門檻，或逐把金鑰的單獨授權（docs/api/fetch-grants.md）；變更記錄在 DATA_DIR，不進 Git
+    ctx.access = new FetchAccess({ settings, store, principalOf: ref => ctx.auth.livePrincipal(ref), auditFile: path.join(dataDir, 'key-audit', 'fetch-grants.jsonl') });
+    ctx.fetcher = new FetchService({ store, runner: ctx.actions, executions: ctx.executions, access: ctx.access, logger });
     ctx.actions.fetcher = ctx.fetcher;
+    ctx.executions.authorize = exec => ctx.fetcher.canDispatch(exec);
     ctx.executions.lookups = result => ctx.fetcher.lookupsFor(result);
     // 取值進行中的問答記錄（DATA_DIR/asks/<倉庫>/，24 小時後刪除）
     ctx.asks = await new AskRecords({ dir: path.join(dataDir, 'asks', slug), logger }).init();

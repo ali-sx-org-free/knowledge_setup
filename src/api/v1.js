@@ -10,7 +10,7 @@ import { kindOfId, CONFIRM_SCOPES, confirmScopesOf, SCOPE_REGISTER_ACTIONS, canD
 import { tr } from '../i18n/index.js';
 import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
 import { reviewState, reviewPlan, adoptedAction, actionDrift, REVIEWABLE } from '../services/rpa-review.js';
-import { executionView } from '../services/executions.js';
+import { executionView, calledBy } from '../services/executions.js';
 import { writeView } from '../services/writes.js';
 import { writeContractProblems } from '../store/write-action.js';
 import { convertPlan } from '../services/fetch-convert.js';
@@ -352,21 +352,27 @@ export function v1Router(ctx) {
     const v = executionView(e);
     if (e.kind === 'fetch') v.realtime = ctx.fetcher.view(e);
     if (seesAll(p)) return v;
-    const { inputs, sql, spec, rpa, groups, request, tableProtocol, ...rest } = v;
-    return { ...rest, rpa: rpa ? { runId: rpa.runId || null, portalUrl: rpa.portalUrl || null } : null };
+    // 別的金鑰也調用過同一個取值時，不透露是誰
+    const { inputs, sql, spec, rpa, groups, request, tableProtocol, access, sharedWith, requestedBy, askId, ...rest } = v;
+    return { ...rest, requestedBy: { kind: p.kind, id: p.id, name: p.name }, askId: requestedBy?.id === p.id ? askId : null, rpa: rpa ? { runId: rpa.runId || null, portalUrl: rpa.portalUrl || null } : null };
   };
+  // 消費者讀自己的取值記錄也按現在的權限核對：授權收回後，已經取到的數據不再返回，只留這次調用的狀態
+  const withheldView = ({ id, kind, actionId, actionName, state, stateName, createdAt, finishedAt }) => ({ id, kind, actionId, actionName, state, stateName, createdAt, finishedAt, withheld: true });
   r.get('/action-executions', consumer, (req, res) => {
     const p = req.principal;
     const q = { itemId: req.query.itemId, actionId: req.query.actionId, state: req.query.state, runId: req.query.runId, pipelineId: req.query.pipelineId, kind: req.query.kind, askId: req.query.askId, requestedBy: req.query.requestedBy, limit: req.query.limit };
     if (!seesAll(p)) Object.assign(q, { kind: 'fetch', requestedBy: p.id });
     // 受控寫入的記錄在另一個服務裡，合在一起按時間排
     const rows = [...ctx.executions.list(q), ...(seesAll(p) ? ctx.writes.list(q) : [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    ok(res, rows.slice(0, Math.min(500, Math.max(1, Number(q.limit) || 50))).map(e => execOut(e, p)));
+    ok(res, rows.slice(0, Math.min(500, Math.max(1, Number(q.limit) || 50))).map(e => (seesAll(p) || ctx.fetcher.canRead(e, p) ? execOut(e, p) : withheldView(execOut(e, p)))));
   });
   const execOf = id => (ctx.writes.has(id) ? ctx.writes.get(id) : ctx.executions.get(id));
   r.get('/action-executions/:id', consumer, (req, res) => {
     const e = execOf(req.params.id);
-    if (!seesAll(req.principal) && (e.kind !== 'fetch' || e.requestedBy?.id !== req.principal.id)) throw new HttpError(404, tr('找不到執行記錄 {id}', { id: req.params.id }), 'not_found');
+    if (!seesAll(req.principal)) {
+      if (e.kind !== 'fetch' || !calledBy(e, req.principal.id)) throw new HttpError(404, tr('找不到執行記錄 {id}', { id: req.params.id }), 'not_found');
+      if (!ctx.fetcher.canRead(e, req.principal)) throw new HttpError(403, tr('目前的身份已沒有調用這個取值 Action 的權限，結果不再返回'), 'forbidden');
+    }
     ok(res, execOut(e, req.principal));
   });
   r.post('/action-executions/:id/refresh', contributor, (req, res) => {
@@ -622,6 +628,11 @@ export function v1Router(ctx) {
   };
   // 提交說明：授權金鑰寫名稱、金鑰 ID 和所用權限；負責人保持原樣
   const registeredBy = p => (canDelegateRegister(p) ? `（授權金鑰 ${p.name}（${p.id}，${SCOPE_REGISTER_ACTIONS}））` : '');
+  /** 改了 Action 之後，有金鑰的單獨授權因此停用時提醒一聲（docs/api/fetch-grants.md）。 */
+  const grantWarnings = ids => {
+    const n = ctx.access.suspendedBy(ids);
+    return n ? [tr('有 {n} 把金鑰對這些 Action 的取值授權已暫停：請管理員在「API 金鑰」頁重新確認', { n })] : [];
+  };
   const adoptTx = (req, adopt, message, patch = () => ({})) => S().tx(req.principal, `${message}${registeredBy(req.principal)}`, t => {
     for (const { action, group, entry } of adopt) {
       entry.problems.filter(p => p.level === 'warn').forEach(p => t.warn(`${entry.id}：${p.text}`));
@@ -641,7 +652,7 @@ export function v1Router(ctx) {
     const scenes = new Map();
     for (const { group } of adopt) scenes.set(group.sceneId, { to: group.to, n: (scenes.get(group.sceneId)?.n || 0) + 1 });
     const out = await adoptTx(req, adopt, `[動力層] 審閱 ${adopt.length} 個 Action：${[...scenes].map(([id, x]) => `${id} → v${x.to}（${x.n}）`).join('、')}`);
-    res.json({ data: { updated: out.result, skipped }, commit: out.commit, warnings: out.warnings });
+    res.json({ data: { updated: out.result, skipped }, commit: out.commit, warnings: [...out.warnings, ...grantWarnings(out.result.map(x => x.id))] });
   });
   // 審閱新版本（單個）：負責人（或授權金鑰代為）確認只讀後，把 Action 鎖到場景目前的發布版本；授權金鑰附審閱計劃返回的 version
   r.post('/actions/:id/review', registrar, async (req, res) => {
@@ -656,7 +667,7 @@ export function v1Router(ctx) {
     const entry = group.actions[0];
     if (entry.blocked) throw new HttpError(422, entry.problems.filter(p => p.level === 'error').map(p => p.text).join(tr('；')), 'review_blocked', { problems: entry.problems });
     const out = await adoptTx(req, [{ action, group, entry }], `[動力層] 審閱 Action ${action.id}：${group.sceneId} v${entry.from} → v${group.to}`, a => (req.body?.enabled === undefined ? {} : { enabled: req.body.enabled !== false }));
-    res.json({ data: S().actions.get(action.id), commit: out.commit, warnings: out.warnings });
+    res.json({ data: S().actions.get(action.id), commit: out.commit, warnings: [...out.warnings, ...grantWarnings([action.id])] });
   });
   // 試運行：用一個客體走完整執行流程，但不寫回有效性
   r.post('/actions/:id/trial', owner, async (req, res) => {
@@ -821,7 +832,7 @@ export function v1Router(ctx) {
       }
       ctx.logger?.log?.(`[write] ${plan.publishWrite ? 'published' : 'draft_saved'} action=${out.result.id} by=${p.kind}:${p.id} version=${plan.reviewVersion.slice(0, 12)} policy=${plan.policy.id}`);
     }
-    txOut(res, out, status);
+    txOut(res, { ...out, warnings: [...(out.warnings || []), ...grantWarnings([out.result.id])] }, status);
   };
   r.post('/actions', registrar, (req, res) => saveAction(req, res, req.body || {}, { status: 201, message: a => `[動力層] Action ${a.id} ${a.name}（${a.kind}）` }));
   r.put('/actions/:id', registrar, (req, res) => {

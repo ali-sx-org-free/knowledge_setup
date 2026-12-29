@@ -2,6 +2,7 @@
 import { RuleError } from '../store/validity.js';
 import { renderTemplate, getPath } from './template.js';
 import { RpaClient, REQUIRED_SCOPES, EXCESS_SCOPES } from './rpa.js';
+import { ROLE_RANK } from '../store/model.js';
 import { tr, tk, SOURCE_LOCALE } from '../i18n/index.js';
 
 /** 校驗結果說明：寫入知識倉庫的一律用繁體原文，返回給調用方的按請求語言。 */
@@ -78,11 +79,11 @@ export class ActionRunner {
     return { ok: res.ok, status: res.status, body: parsed, value: getPath(parsed, action.output?.path), url: url.toString(), durationMs: Date.now() - started, pipeline: { id: pipeline.id, name: pipeline.name, type: pipeline.type } };
   }
 
+  /** 角色夠不夠 Action 的門檻（校驗用）。取值還要看單獨授權，用 services/fetch-access.js 的 decide。 */
   canInvoke(action, principal) {
     if (principal?.isAdmin) return true;
-    const order = { consumer: 0, contributor: 1, owner: 2 };
     const role = principal?.kind === 'pipeline' ? 'contributor' : principal?.role;
-    return (order[role] ?? -1) >= (order[action.permission || 'consumer'] ?? 0);
+    return (ROLE_RANK[role] ?? -1) >= (ROLE_RANK[action.permission || 'consumer'] ?? 0);
   }
 
   checkInputs(action, inputs) {

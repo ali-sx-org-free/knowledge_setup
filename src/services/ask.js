@@ -202,10 +202,12 @@ export class AskService {
    * 返回 { picks: [{ action, prep, score, reasons }], candidates: [...給人看的規劃], method, gate, available }。
    */
   async planFetch({ question, cards, formatHits, intents, given, principal, compose, model }) {
-    if (!this.fetcher) return { picks: [], candidates: [], method: null, gate: false, available: 0 };
+    if (!this.fetcher) return { picks: [], candidates: [], method: null, gate: false, available: 0, denied: false };
     const list = [];
+    let denied = false; // 有對應的取值 Action，但調用者沒有權限：不列入候選，答案要如實說明
     const add = (action, objectId, extra = {}) => {
-      if (action.kind !== '取值' || action.enabled === false || !this.actions.canInvoke(action, principal)) return;
+      if (action.kind !== '取值' || action.enabled === false) return;
+      if (!this.fetcher.access.decide(action, principal, { objectId }).ok) { denied = true; return; }
       const prev = list.find(x => x.action.id === action.id && (x.objectId === objectId || !objectId || !x.objectId));
       if (prev) { Object.assign(prev, extra, { objectId: prev.objectId || objectId }); return; }
       list.push({ action, objectId, ...extra });
@@ -214,7 +216,7 @@ export class AskService {
     for (const h of formatHits) add(h.action, null, { format: { input: h.input, value: h.value } });
     const available = list.length;
     const strong = intents.dynamic || formatHits.length > 0;
-    if (!list.length || !(strong || intents.weakDynamic)) return { picks: [], candidates: [], method: null, gate: strong, available };
+    if (!list.length || !(strong || intents.weakDynamic)) return { picks: [], candidates: [], method: null, gate: strong, available, denied };
     // 每個候選先解析參數（問題、客體、附件、預設值）
     const candidates = [];
     for (const c of list) {
@@ -273,7 +275,7 @@ export class AskService {
       objectId: c.prep.object?.id || null, objectName: c.prep.object?.name || null,
       inputs: c.prep.inputs, sources: c.prep.sources, missing: c.prep.missing.map(m => m.name), source: this.fetcher.pipelineType(c.action) === 'rpa' ? 'rpa' : 'http'
     }));
-    return { picks: limited, candidates: summary, method, gate: strong, available };
+    return { picks: limited, candidates: summary, method, gate: strong, available, denied };
   }
 
   /**
@@ -297,6 +299,28 @@ export class AskService {
       missing: prep.missing.map(m => ({ name: m.name, label: m.label || m.name })),
       object: prep.object ? { id: prep.object.id, name: prep.object.name } : null
     };
+  }
+
+  /** 沒有權限取值時的說明：不說是哪個 Action，也不能讓人以為查無資料。 */
+  deniedNote() {
+    return tr('這是動態值。知識庫有對應的取值能力，但目前的身份沒有調用權限，所以沒有給出數值（不代表查無資料）；需要時請管理員授權。');
+  }
+
+  /**
+   * 返回之前再核對一次：權限已收回、授權已暫停的，換成一條不帶數值的失敗結果。
+   * 已經寫進答案的數值也要去掉，所以有被換掉的就要重新組織答案（見 ask、poll）。
+   */
+  withhold(realtime, principal) {
+    let withheld = false;
+    const list = realtime.map(v => {
+      if (v.withheld || !v.executionId) return v;
+      let exec = { actionId: v.actionId, target: { objectId: v.objectId } };
+      try { exec = this.executions.get(v.executionId); } catch { /* 記錄已清理：只按角色判斷 */ }
+      if (this.fetcher.canRead(exec, principal)) return v;
+      withheld = true;
+      return { actionId: v.actionId, name: v.name, inputs: v.inputs || {}, state: 'failed', stateName: tr('取值失敗'), terminal: true, withheld: true, error: tr('目前的身份已沒有調用這個取值 Action 的權限，結果不再返回'), reason: 'access_revoked' };
+    });
+    return { list, withheld };
   }
 
   /** 取值失敗或參數錯誤時的一條實時結果（不帶任何數值）。 */
@@ -548,7 +572,10 @@ export class AskService {
       };
     }
 
+    const deniedByFormat = !formatHits.length && !!this.fetcher?.deniedByFormat(question, principal);
     if (!canonical.length && !formatHits.length) {
+      // 問的是調用者沒有權限的取值：不是知識庫缺東西，不記缺口
+      if (deniedByFormat) return { ...base, status: 'uncovered', answer: this.deniedNote(), composer: { type: 'rule' }, citations: [], documents: [], realtime: [], knowledge: includeKnowledge ? [] : undefined, gap: null };
       const gap = store.recordGap({ question, subjectIds: [], principal, reason: '術語未命中任何主體' });
       const documents = includeDocuments ? this.documentSupplements(question, []) : [];
       return { ...base, status: 'uncovered', answer: tr('知識庫未收錄與此問題相關的主體。已記為知識缺口，不使用行業通用知識補全。') + this.documentLines(documents), composer: { type: 'rule' }, citations: [], documents, realtime: [], knowledge: includeKnowledge ? [] : undefined, gap: gap ? { id: gap.id, count: gap.count } : null };
@@ -562,6 +589,7 @@ export class AskService {
     // 2. 取值規劃與取值：HTTP 並行同步；RPA 派發，最多等 wait 秒（§7.5）
     const plan = await this.planFetch({ question, cards, formatHits, intents, given: inputs, principal, compose, model });
     ctx.plan = { method: plan.method, gate: plan.gate, available: plan.available, candidates: plan.candidates };
+    ctx.denied = !plan.available && ((intents.dynamic && plan.denied) || deniedByFormat);
     const askId = newAskId();
     const needInputs = plan.picks.filter(c => c.prep.missing.length).map(c => ({ actionId: c.action.id, name: c.action.name, found: c.prep.inputs, missing: c.prep.missing }));
     const runnable = plan.picks.filter(c => !c.prep.missing.length);
@@ -600,27 +628,42 @@ export class AskService {
         composer: { type: 'rule' }, citations: partial.citations, documents: partial.documents, realtime: [], needInputs, plan: ctx.plan, knowledge: includeKnowledge ? cards : undefined
       };
     }
-    return { ...(await this.finalize(ctx, cards, realtime, principal)), askId };
+    const out = await this.finalize(ctx, cards, realtime, principal);
+    // 組織答案可能等了模型幾十秒
+    const checked = this.withhold(realtime, principal);
+    return { ...(checked.withheld ? await this.withoutRealtime(ctx, cards, checked.list, principal) : out), askId };
+  }
+
+  /** 有取值結果不能再返回時的答案：用規則模板重寫，不調用模型，也不重複計入統計。 */
+  withoutRealtime(ctx, cards, realtime, principal) {
+    return this.finalize({ ...ctx, compose: 'template', dynamic: false }, cards, realtime, principal);
   }
 
   /** 取值進行中的問答：讀最新狀態；全部結束後才組織完整答案（只在這時調用一次模型），之後再讀都返回同一份。 */
   async poll(askId, principal) {
     const rec = this.asks.get(askId, principal);
-    if (rec.final) return rec.final;
+    const cardsOf = () => rec.ctx.canonical.filter(id => this.store.subjects.has(id)).map(id => this.store.card(id));
+    // 每次讀都按現在的權限核對：收回之後，之前組織好的答案也不再返回（完整的那份留給管理員）
+    const guarded = async out => {
+      const { list, withheld } = this.withhold(rec.realtime, principal);
+      return withheld ? { ...(await this.withoutRealtime(rec.ctx, cardsOf(), list, principal)), askId } : out;
+    };
+    if (rec.final) return guarded(rec.final);
     rec.realtime = rec.realtime.map(v => {
       if (v.terminal || !v.executionId) return v;
       try { return this.fetcher.view(this.executions.get(v.executionId)); } catch { return { ...v, state: 'failed', terminal: true, error: tr('執行記錄已不存在') }; }
     });
     const { ctx } = rec;
-    if (rec.realtime.some(v => !v.terminal)) {
-      return { ...ctx.base, status: 'fetching', askId, retryAfterMs: 2000, statusUrl: `/api/v1/asks/${askId}`, answer: rec.partial.answer, composer: { type: 'template' }, citations: rec.partial.citations, documents: rec.partial.documents, realtime: rec.realtime, plan: ctx.plan, needInputs: ctx.needInputs?.length ? ctx.needInputs : undefined };
+    const shown = this.withhold(rec.realtime, principal).list;
+    if (shown.some(v => !v.terminal)) {
+      return { ...ctx.base, status: 'fetching', askId, retryAfterMs: 2000, statusUrl: `/api/v1/asks/${askId}`, answer: rec.partial.answer, composer: { type: 'template' }, citations: rec.partial.citations, documents: rec.partial.documents, realtime: shown, plan: ctx.plan, needInputs: ctx.needInputs?.length ? ctx.needInputs : undefined };
     }
-    const cards = ctx.canonical.filter(id => this.store.subjects.has(id)).map(id => this.store.card(id));
-    const out = { ...(await this.finalize(ctx, cards, rec.realtime, principal)), askId };
+    if (rec.realtime.some(v => !v.terminal)) return guarded(null); // 沒跑完的都已沒有權限
+    const out = { ...(await this.finalize(ctx, cardsOf(), rec.realtime, principal)), askId };
     rec.final = out;
     rec.status = out.status;
     await this.asks.save(rec);
-    return out;
+    return guarded(out);
   }
 
   /** 不需要實時數據的部分（規則模板，不調用模型）：取值進行中、缺參數時先給。 */
@@ -678,7 +721,8 @@ export class AskService {
     if (ctx.dynamic) store.recordDynamicAsk(okRealtime.length > 0);
     // 動態問題，但沒有能用的取值 Action：記缺口「缺取值 Action」（§7.7）
     let gap = null;
-    if (intents.dynamic && canonical.length && !ctx.plan?.available) {
+    if (ctx.denied) result.answer = result.answer ? `${result.answer}\n\n${this.deniedNote()}` : this.deniedNote();
+    else if (intents.dynamic && canonical.length && !ctx.plan?.available) {
       gap = store.recordGap({ question, subjectIds: canonical, principal, reason: '缺取值 Action' });
       const note = tr('這是動態值，知識庫還沒有能讀取它的取值 Action；已記為知識缺口。');
       result.answer = result.answer ? `${result.answer}\n\n${note}` : note;
@@ -688,12 +732,12 @@ export class AskService {
 
     // 5. 未收錄就說未收錄
     if (!result.covered) {
-      gap ||= store.recordGap({ question, subjectIds: canonical, principal, reason: '命中主體但沒有能回答問題的知識' });
+      if (!ctx.denied) gap ||= store.recordGap({ question, subjectIds: canonical, principal, reason: '命中主體但沒有能回答問題的知識' });
       const names = cards.map(c => named(c.subject.name, c.subject.id)).join(tr('、'));
       const fallback = names ? tr('知識庫未收錄：已找到相關主體 {names}，但其中沒有能回答此問題的知識。已記為知識缺口，不使用行業通用知識補全。', { names }) : tr('知識庫未收錄與此問題相關的主體。已記為知識缺口，不使用行業通用知識補全。');
       return {
         ...base, status: 'uncovered',
-        answer: composer.type === 'openrouter' && result.answer ? result.answer : (result.answer && gap?.reason === '缺取值 Action' ? result.answer : fallback) + this.documentLines(documents),
+        answer: composer.type === 'openrouter' && result.answer ? result.answer : (result.answer && (ctx.denied || gap?.reason === '缺取值 Action') ? result.answer : fallback) + this.documentLines(documents),
         composer, citations: [], documents, realtime, plan, needInputs, knowledge: includeKnowledge ? cards : undefined, gap: gap ? { id: gap.id, count: gap.count, reason: gap.reason } : null, missingInfo: result.missingInfo
       };
     }

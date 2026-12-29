@@ -1,9 +1,9 @@
 // 身份與權限：API 金鑰（三方智能體 / 人 / 管道）與後台會話。
 import crypto from 'node:crypto';
 import { tr } from '../i18n/index.js';
-import { API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, QA_SCOPES, QA_OWNER_BUILTIN, OWNER_KEY_SCOPES, confirmScopesOf, canDelegateRegister, canPublishWrite, canExecuteWrite } from '../store/model.js';
+import { ROLE_RANK, API_KEY_SCOPES, CONFIRM_SCOPE_LIST, SCOPE_REGISTER_ACTIONS, QA_SCOPES, QA_OWNER_BUILTIN, OWNER_KEY_SCOPES, confirmScopesOf, canDelegateRegister, canPublishWrite, canExecuteWrite } from '../store/model.js';
 
-export const ROLE_ORDER = { consumer: 0, contributor: 1, owner: 2 };
+export const ROLE_ORDER = ROLE_RANK;
 const SESSION_TTL_MS = 12 * 3600 * 1000;
 const COOKIE = 'kb_session';
 
