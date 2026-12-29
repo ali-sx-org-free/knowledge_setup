@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import { RuleError } from './validity.js';
 import { tr, tk } from '../i18n/index.js';
 import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, checkSqlTemplate, renderSql } from './fetch-spec.js';
+import { writeActionHash } from './write-action.js';
+import { WRITE_KIND } from './model.js';
 
 const clean = v => (typeof v === 'string' ? v.trim() : v);
 const TARGETS = ['local', 'remote', 'any'];
@@ -182,6 +184,7 @@ export function normalizeRpaAction(input) {
 
 /** Action 的配置雜湊：只算會影響判定的欄位，用於寫回前確認配置沒有改過。取值另外算上調用者入參與返回結果。 */
 export function actionHash(action) {
+  if (action.kind === WRITE_KIND) return writeActionHash(action);
   const { pipelineId, kind, objectKinds, rpa, locator, check, evidence, request } = action;
   const canon = v => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : v);
   const extra = kind === '取值' ? { inputs: action.inputs || [], result: action.result || null, output: action.output || null, request: request || null } : {};

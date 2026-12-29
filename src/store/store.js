@@ -7,7 +7,7 @@ import YAML from 'yaml';
 import {
   SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, OBJECT_STATUS, ACTION_KINDS, PIPELINE_TYPES,
   DEFAULT_EXPIRY_DAYS, DEFAULT_DOMAINS, LEVEL_INFO, LEVEL_RANK, ID_PREFIX, kindOfId, maxLevel, hasScope, CONFIRM_SCOPES, confirmScopesOf,
-  SCOPE_REGISTER_ACTIONS, canDelegateRegister
+  SCOPE_REGISTER_ACTIONS, canDelegateRegister, WRITE_KIND, SCOPE_PUBLISH_WRITE, canPublishWrite
 } from './model.js';
 import {
   RuleError, normalizeValidity, hasEvidence, sourceOf, capSubmittedLevel, transition, setPending, clearPending,
@@ -16,6 +16,9 @@ import {
 import { tr, tk } from '../i18n/index.js';
 import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash } from './rpa.js';
 import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, inputRefs } from './fetch-spec.js';
+import { WritePolicy } from './write-policy.js';
+import { normalizeWriteAction, pipelineDigest } from './write-action.js';
+import { looksLikeWriteSql } from './write-sql.js';
 import { DocLibrary, DOCS_README } from './docs.js';
 import { BUILTIN_TEMPLATES, upgradeTemplate } from './doc-templates.js';
 import { normalizeCodeRepos } from '../services/usecase.js';
@@ -49,7 +52,7 @@ const ITEM_KIND_LABEL = { assertion: tk('斷言'), relation: tk('關係'), bindi
 /** Action 審閱版本裡算的部分：寫入後生效的設定（不含時間、審計欄位；只讀確認只看是否確認；新建時不含預計的 ID）。 */
 const actionSpec = (a, creating) => {
   const { updatedAt, change, review, id, convertedFrom, ...rest } = a;
-  return { ...rest, ...(creating ? {} : { id }), ...(review ? { review: { readOnly: review.readOnly === true } } : {}), ...(convertedFrom ? { convertedFrom: { kind: convertedFrom.kind } } : {}) };
+  return { ...rest, ...(creating ? {} : { id }), ...(review ? { review: { readOnly: review.readOnly === true, ...(review.controlledWrite !== undefined ? { controlledWrite: review.controlledWrite === true } : {}) } } : {}), ...(convertedFrom ? { convertedFrom: { kind: convertedFrom.kind } } : {}) };
 };
 const notFound = (what, id) => new RuleError(tr('找不到{what} {id}', { what: tr(what), id }), 404, 'not_found');
 
@@ -83,11 +86,13 @@ class Mutex {
 }
 
 export class KnowledgeStore {
-  constructor({ repo, subdir = 'knowledge', autoPush = true, logger = console }) {
+  constructor({ repo, subdir = 'knowledge', autoPush = true, logger = console, writePolicy = null }) {
     this.repo = repo;
     this.subdir = subdir.replace(/^\/+|\/+$/g, '') || 'knowledge';
     this.autoPush = autoPush;
     this.logger = logger;
+    // 受控寫入的可信策略（伺服器上的檔案，不在知識倉庫裡）；沒有設定時沒有任何場景獲批准寫入
+    this.writePolicy = writePolicy || new WritePolicy({ logger });
     this.mutex = new Mutex();
     this.lazyDirty = new Set();
     this.pushTimer = null;
@@ -481,6 +486,12 @@ export class KnowledgeStore {
       for (const aid of obj.actionIds || []) ids.add(aid);
     }
     return [...ids].map(id => this.actions.get(id)).filter(Boolean);
+  }
+
+  /** 寫入 Action 不掛在客體上：掛了會出現在問答的知識卡和校驗候選裡。 */
+  assertAttachable(actionIds) {
+    const id = (actionIds || []).find(a => this.actions.get(a)?.kind === WRITE_KIND);
+    if (id) throw new RuleError(tr('寫入 Action {id} 不能掛到客體上：它只能經執行接口使用', { id }), 422, 'write_action');
   }
 
   /** 掛了這個 Action、在用的客體（取值時用來確定 {locator.x} 從哪個客體取）。 */
@@ -904,6 +915,7 @@ export class KnowledgeStore {
     }
     const actionIds = (input.actionIds || []).map(String);
     for (const a of actionIds) if (!this.actions.has(a)) throw new RuleError(tr('Action {id} 不存在', { id: a }), 422, 'unknown_action');
+    this.assertAttachable(actionIds);
     if (input.category === '物理' && actionIds.length) t.warn(tr('物理客體在 MVP 只登記，不接管道'));
     const id = this.nextId(ID_PREFIX.object);
     const o = {
@@ -934,6 +946,7 @@ export class KnowledgeStore {
     }
     if (patch.actionIds !== undefined) {
       for (const a of patch.actionIds) if (!this.actions.has(a)) throw new RuleError(tr('Action {id} 不存在', { id: a }), 422, 'unknown_action');
+      this.assertAttachable(patch.actionIds);
       o.actionIds = patch.actionIds;
     }
     if (patch.status !== undefined && patch.status !== o.status) {
@@ -1435,6 +1448,32 @@ export class KnowledgeStore {
   }
 
   /**
+   * 這個只讀 Action 會不會其實在寫：場景是已知的寫入場景（策略批准或列出的、已有寫入 Action 用的），
+   * 按場景 ID 或內容雜湊認，契約和批准的寫入場景一樣（改了 ID 重新發布）也算；固定入參是寫入語句、
+   * HTTP 請求直接打到寫入場景的運行接口也算。返回 null 或 { code, message }。
+   * 登記、審閱、轉換、受理、派發都核對；策略更新或直接推送知識倉庫之後，已登記的只讀 Action 也會被擋下。
+   */
+  writeSceneProblem({ kind = null, rpa = null, request = null, contract = null } = {}) {
+    if (kind === WRITE_KIND) return { code: 'write_action', message: tr('寫入 Action 只能經執行接口並逐次確認表名執行，不能校驗、取值或試問') };
+    const known = (sceneId, contentHash) => this.writePolicy.knows({ sceneId, contentHash }) || [...this.actions.values()].some(a => a.kind === WRITE_KIND && a.rpa && (a.rpa.sceneId === sceneId || (contentHash && a.rpa.contentHash === contentHash)));
+    const blocked = id => ({ code: 'write_scene', message: tr('場景 {id} 會寫入數據，不能當作只讀：校驗、取值、批量審閱和問答都不能用它；請用「寫入」Action，並由有寫入發布權限的人審核', { id }) });
+    if (rpa?.sceneId && (known(rpa.sceneId, rpa.contentHash) || this.writePolicy.resembles(contract))) return blocked(rpa.sceneId);
+    for (const [name, v] of Object.entries(rpa?.inputs || {})) if (looksLikeWriteSql(v)) return { code: 'write_sql', message: tr('入參 {name} 是寫入語句，不能登記成只讀的 Action', { name }) };
+    const run = /\/scenes\/([^/?#]+)\/runs(?:[/?#]|$)/.exec(String(request?.path || ''));
+    if (run) {
+      let id = run[1];
+      try { id = decodeURIComponent(id); } catch { /* 保持原樣 */ }
+      if (known(id, null)) return blocked(id);
+    }
+    return null;
+  }
+
+  assertNotWriteScene(spec) {
+    const p = this.writeSceneProblem(spec);
+    if (p) throw new RuleError(p.message, 409, p.code);
+  }
+
+  /**
    * 註冊或修改 Action 的計劃（不寫入）：權限、校驗與規範化，返回寫入後的 Action、修改前的 Action 和審閱版本。
    * upsertAction 與 dryRun 共用，所以兩者的判斷完全一致。
    *   reviewVersion  修改前的 Action（新建時為空）+ 寫入後生效的設定 的 SHA-256：任何一邊變了都會不同。
@@ -1443,7 +1482,7 @@ export class KnowledgeStore {
    */
   planAction(input, principal, { reviewed = null } = {}) {
     const mode = this.actionMode(principal);
-    if (!ACTION_KINDS[input.kind]) throw new RuleError(tr('Action 種類必須為 校驗 / 取值（MVP 只讀不寫）'), 400);
+    if (!ACTION_KINDS[input.kind]) throw new RuleError(tr('Action 種類必須為 {list}', { list: Object.keys(ACTION_KINDS).join(' / ') }), 400);
     if (!clean(input.name)) throw new RuleError(tr('Action 名稱必填'), 400);
     if (!this.pipelines.has(input.pipelineId)) throw new RuleError(tr('管道 {id} 不存在', { id: input.pipelineId }), 422);
     if (this.pipelines.get(input.pipelineId).type === 'docs' || this.actions.get(input.id)?.builtin) throw new RuleError(tr('內置 Action 由系統建立和維護，不能手動新增或修改'), 400, 'builtin');
@@ -1453,11 +1492,17 @@ export class KnowledgeStore {
     const by = sourceOf(principal);
     let a;
     let newReview = false;
+    if ((previous?.kind === WRITE_KIND) !== (input.kind === WRITE_KIND) && previous) throw new RuleError(tr('寫入 Action 不能由校驗、取值改過來，也不能改成校驗、取值：請另外新建'), 409, 'write_kind_fixed');
+    if (input.kind === WRITE_KIND) return this.planWriteAction(input, { mode, id, previous, by, principal });
     if (this.pipelines.get(input.pipelineId).type === 'rpa') {
       ({ action: a, newReview } = this.buildRpaAction(input, id, previous, by, warnings));
+      if (!previous || a.enabled !== false) this.assertNotWriteScene(a); // 停用已登記的照常可以
+      // 策略檔設了卻讀不到：分不清哪些場景會寫入，先不接受新的只讀確認（已確認的照常使用）
+      if (newReview && this.writePolicy.current().error) throw new RuleError(tr('伺服器的寫入策略不能用，現在分不清哪些場景會寫入數據，暫時不能確認只讀：{error}', { error: this.writePolicy.current().error }), 409, 'write_policy_unavailable');
     } else {
       if (input.request?.method && !['GET', 'HEAD', 'POST'].includes(String(input.request.method).toUpperCase())) throw new RuleError(tr('MVP 只讀：請求方法限 GET / HEAD / POST（查詢類）'), 400);
       const request = { method: (input.request?.method || 'GET').toUpperCase(), path: input.request?.path || '/', query: input.request?.query || {}, body: input.request?.body ?? null };
+      this.assertNotWriteScene({ request });
       a = {
         id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
         objectKinds: Array.isArray(input.objectKinds) ? input.objectKinds : [],
@@ -1499,6 +1544,42 @@ export class KnowledgeStore {
   }
 
   /**
+   * 寫入種類的 Action（docs/api/action-write.md）。存草稿只要註冊權限；發布（enabled）另外要寫入發布權限，
+   * 並明確確認這是受控寫入（review.controlledWrite: true、readOnly: false）。場景、映射、查詢都要符合伺服器的策略。
+   * 審閱版本另外算上策略和管道設定：審閱後任何一個變了，保存時都是 409 stale_action。
+   */
+  planWriteAction(input, { mode, id, previous, by, principal }) {
+    const pipeline = this.pipelines.get(input.pipelineId);
+    if (pipeline.type !== 'rpa') throw new RuleError(tr('寫入 Action 只支持 RPA 管道'), 400, 'invalid_input');
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new RuleError(tr('{name} 必須是 true 或 false', { name: 'enabled' }), 400, 'invalid_input');
+    const publish = input.enabled !== false;
+    if (publish) {
+      if (!canPublishWrite(principal)) throw new RuleError(tr('發布寫入 Action 需要單獨的寫入發布權限 {scope}（由管理員在「API 金鑰」頁授予）；沒有它可以先存為草稿（enabled: false）', { scope: SCOPE_PUBLISH_WRITE }), 403, 'write_publish_required');
+      if (input.review?.controlledWrite !== true || input.review.readOnly !== false) throw new RuleError(tr('發布寫入 Action 要明確確認：review.controlledWrite 為 true、review.readOnly 為 false'), 400, 'write_review_required');
+    } else if (input.review?.readOnly === true) throw new RuleError(tr('寫入 Action 不能確認為只讀'), 400, 'write_review_required');
+    if (input.permission !== undefined && input.permission !== null && !['contributor', 'owner'].includes(input.permission)) throw new RuleError(tr('寫入 Action 的角色限制必須為 contributor 或 owner'), 400, 'invalid_input');
+    const r = input.rpa || {};
+    const sceneId = clean(r.sceneId);
+    if (!sceneId) throw new RuleError(tr('rpa.sceneId 必填：RPA 場景 ID'), 400, 'invalid_input');
+    const policy = this.writePolicy.require({ pipelineId: pipeline.id, sceneId, revision: r.revision, contentHash: clean(r.contentHash) });
+    const spec = normalizeWriteAction(input, policy);
+    const a = {
+      id, name: clean(input.name), kind: WRITE_KIND, description: clean(input.description) || null, objectKinds: [], pipelineId: pipeline.id,
+      ...spec,
+      review: { readOnly: false, controlledWrite: publish },
+      enabled: publish,
+      permission: input.permission || 'contributor',
+      updatedAt: nowIso()
+    };
+    const version = reviewVersion({ before: previous || null, after: actionSpec(a, !previous), policy: policy.hash, pipeline: pipelineDigest(pipeline) });
+    const scopes = principal.isAdmin ? ['admin'] : [mode === 'delegated' ? SCOPE_REGISTER_ACTIONS : 'owner', ...(publish ? [SCOPE_PUBLISH_WRITE] : [])];
+    const audit = { method: mode, scopes, reviewedVersion: version };
+    a.change = { by, ...audit };
+    if (publish) a.review = { ...a.review, by: by.id, at: nowIso(), ...audit };
+    return { mode, id, action: a, previous, reviewVersion: version, newReview: publish, publishWrite: publish, warnings: [], policy };
+  }
+
+  /**
    * 寫入 Action（權限、校驗見 planAction）。授權金鑰必須附審閱版本：
    *   version   dryRun 返回的 reviewVersion，這裡重新計算並核對（不符 409 stale_action）；
    *   verified  採用新版本時，路由已對審閱計劃核對過的 reviewVersion。
@@ -1507,7 +1588,8 @@ export class KnowledgeStore {
   upsertAction(t, input, principal, { version = null, verified = null } = {}) {
     const plan = this.planAction(input, principal, { reviewed: verified });
     if (plan.mode === 'delegated' && !verified && (typeof version !== 'string' || !version)) throw new RuleError(tr('授權註冊必須附審閱版本 version：先帶 dryRun: true 調用，把返回的計劃交給用戶審閱，同意後附上返回的 reviewVersion'), 400, 'version_required');
-    if (version != null && !verified && version !== plan.reviewVersion) throw Object.assign(new RuleError(plan.previous ? tr('Action {id} 或這次的修改在審閱後變了：請重新 dryRun 並請用戶再審', { id: plan.previous.id }) : tr('要註冊的 Action 在審閱後變了：請重新 dryRun 並請用戶再審'), 409, 'stale_action'), { current: { reviewVersion: plan.reviewVersion } });
+    if (plan.publishWrite && (typeof version !== 'string' || !version)) throw new RuleError(tr('發布寫入 Action 必須附審閱版本 version：先帶 dryRun: true 預檢，核對後附上返回的 reviewVersion'), 400, 'version_required');
+    if (version != null && (!verified || plan.publishWrite) && version !== plan.reviewVersion) throw Object.assign(new RuleError(plan.previous ? tr('Action {id} 或這次的修改在審閱後變了：請重新 dryRun 並請用戶再審', { id: plan.previous.id }) : tr('要註冊的 Action 在審閱後變了：請重新 dryRun 並請用戶再審'), 409, 'stale_action'), { current: { reviewVersion: plan.reviewVersion } });
     const a = plan.action;
     if (!plan.previous) a.id = this.nextId(ID_PREFIX.action);
     plan.warnings.forEach(w => t.warn(w));

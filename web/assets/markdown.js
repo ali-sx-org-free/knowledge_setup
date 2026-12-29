@@ -1,5 +1,6 @@
 // 文檔正文的 Markdown：安全渲染、章節切分、引用提取。前後端共用（不依賴 DOM，服務端與測試直接 import）。
 //   renderMarkdown(md, { resolveRef, assetUrl })  → { html, toc }
+//   renderInline(text, { resolveRef, assetUrl })   → 一行內的語法（代碼、粗體、斜體、刪除線、鏈接、引用），可以互相嵌套
 //   parseSections(md)                              → 按 #、##、### 切分的章節（錨點與渲染時的標題 id 一致）
 //   extractRefs(md)                                → 正文中的 [[ID]]、[[ID#錨點]]
 // [[FILE-…]] 是附件：resolveRef 返回 file 時，行內顯示成附件標籤，單獨成段顯示成附件卡片。
@@ -13,6 +14,7 @@ export const REF_RE = /\[\[([A-Z]{1,4}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:#([^\]\
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
 const COMMENT = /<!--[\s\S]*?-->/g;
+const CODE_OR_COMMENT = /(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|<!--[\s\S]*?-->/g;
 export const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 /** 去掉行內標記，得到標題的純文字。 */
@@ -48,15 +50,16 @@ function fenceMask(lines) {
   return mask;
 }
 
-/** 去掉代碼塊以外的 HTML 註釋（模板提示 <!-- 提示：… --> 預覽時不顯示）。 */
-export function stripComments(md) {
+/** 去掉代碼塊以外的 HTML 註釋（模板提示 <!-- 提示：… --> 預覽時不顯示）。keepCode：行內代碼裡寫的 `<!-- … -->` 是正文，保留。 */
+export function stripComments(md, { keepCode = false } = {}) {
   const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
   const mask = fenceMask(lines);
   const out = [];
   let buf = [];
   const flush = () => {
     if (!buf.length) return;
-    out.push(...buf.join('\n').replace(COMMENT, '').split('\n'));
+    const text = buf.join('\n');
+    out.push(...(keepCode ? text.replace(CODE_OR_COMMENT, (m, tick) => (tick ? m : '')) : text.replace(COMMENT, '')).split('\n'));
     buf = [];
   };
   lines.forEach((l, i) => {
@@ -128,15 +131,6 @@ const defaultRefHref = (id, anchor) => {
   return anchor ? `${base}/${encodeURIComponent(anchor)}` : base;
 };
 
-function emphasis(escaped) {
-  return escaped
-    .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_\n]+?)__/g, '<strong>$1</strong>')
-    .replace(/~~([^~\n]+?)~~/g, '<del>$1</del>')
-    .replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/(^|[^_\w])_([^_\n]+?)_(?![_\w])/g, '$1<em>$2</em>');
-}
-
 const INLINE = /\[\[([A-Z]{1,4}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:#([^\]\n]+))?\]\]|!\[([^\]\n]*)\]\(([^)\s]*)(?:\s+"[^"\n]*")?\)|\[([^\]\n]+)\]\(([^)\s]*)(?:\s+"[^"\n]*")?\)|<((?:https?:\/\/|mailto:)[^>\s]+)>/g;
 
 /**
@@ -183,36 +177,161 @@ function renderRef(id, anchor, opts) {
   return `<a class="ref ref-${escapeHtml(state)}" href="${escapeHtml(href)}" data-ref="${escapeHtml(id)}" title="${escapeHtml(title)}">${idPart}${escapeHtml(label)}${badge}</a>`;
 }
 
-function inline(text, opts) {
-  const parts = String(text).split(/(`+[^`]*?`+)/);
-  return parts.map((part, i) => {
-    if (i % 2 === 1) return `<code>${escapeHtml(part.replace(/^`+|`+$/g, ''))}</code>`;
-    let out = '';
-    let last = 0;
-    for (const m of part.matchAll(INLINE)) {
-      out += emphasis(escapeHtml(part.slice(last, m.index)));
-      last = m.index + m[0].length;
-      if (m[1]) out += renderRef(m[1], m[2] || null, opts);
-      else if (m[3] !== undefined) {
-        const src = m[4];
-        const asset = /^assets\/(.+)$/.exec(src);
-        if (asset && ASSET_NAME.test(asset[1]) && opts.assetUrl) out += `<img src="${escapeHtml(opts.assetUrl(asset[1]))}" alt="${escapeHtml(m[3])}" loading="lazy">`;
-        else {
-          const safe = safeHref(src);
-          const label = `🖼 ${escapeHtml(m[3] || src)}`;
-          out += safe ? `<a href="${escapeHtml(safe.href)}" class="ext-image"${safe.external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>` : `<span class="ext-image">${label}</span>`;
-        }
-      } else if (m[5] !== undefined) {
-        const safe = safeHref(m[6]);
-        const label = emphasis(escapeHtml(m[5]));
-        out += safe ? `<a href="${escapeHtml(safe.href)}"${safe.external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>` : `<span class="unsafe-link" title="${escapeHtml(m[6])}">${label}</span>`;
-      } else {
-        const safe = safeHref(m[7]);
-        out += safe ? `<a href="${escapeHtml(safe.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m[7])}</a>` : escapeHtml(m[0]);
+/** 行內代碼的位置：開頭幾個反引號，結尾就要幾個（和 CommonMark 一樣）；中間的字元原樣保留。 */
+function codeSpans(text) {
+  const runs = [...text.matchAll(/`+/g)];
+  const next = new Map();
+  const close = [];
+  for (let i = runs.length - 1; i >= 0; i--) {
+    close[i] = next.get(runs[i][0].length);
+    next.set(runs[i][0].length, i);
+  }
+  const spans = [];
+  for (let i = 0; i < runs.length; i++) {
+    const j = close[i];
+    if (j === undefined) continue;
+    const n = runs[i][0].length;
+    const code = text.slice(runs[i].index + n, runs[j].index);
+    // `` `a` ``：為了寫反引號而留的首尾空格不算內容
+    spans.push({ start: runs[i].index, end: runs[j].index + n, code: /^ .*\S.* $/.test(code) ? code.slice(1, -1) : code });
+    i = j;
+  }
+  return spans;
+}
+
+/**
+ * 行內不再拆開的部分：代碼、引用、圖片、鏈接、<網址>，按位置排好。
+ * 代碼優先：代碼裡的方括號不是鏈接；鏈接文字裡可以有完整的代碼，但不再有鏈接（inLink）。
+ */
+function atomsOf(text, { inLink } = {}) {
+  const codes = codeSpans(text);
+  if (inLink) return codes;
+  const atoms = [];
+  const re = new RegExp(INLINE);
+  let k = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const start = m.index;
+    const end = re.lastIndex;
+    while (k < codes.length && codes[k].end <= start) atoms.push(codes[k++]);
+    const label = m[3] ?? m[5];
+    const labelEnd = label === undefined ? start : start + (m[3] === undefined ? 1 : 2) + label.length;
+    let j = k;
+    while (j < codes.length && codes[j].start > start && codes[j].end <= labelEnd) j++;
+    if (j < codes.length && codes[j].start < end) { re.lastIndex = codes[j].start < start ? codes[j].end : start + 1; continue; }
+    atoms.push({ start, end, m });
+    k = j;
+  }
+  return atoms.concat(codes.slice(k));
+}
+
+/**
+ * 行內代碼。長的欄位清單先在逗號、頓號、分號後換行：<wbr> 只是可以換行的位置，複製出來的文字不變。
+ * code-long：長到可以從中間斷開（短的名稱在表格裡不拆成兩行）；code-box：整段（整格）就是一條長代碼，顯示成一個框。
+ */
+function codeHtml(code, whole) {
+  const cls = code.length <= 24 ? '' : whole && code.length > 60 ? ' class="code-long code-box"' : ' class="code-long"';
+  return `<code${cls}>${code.split(/(?<=[,，、;；])(?=\S)/).map(escapeHtml).join('<wbr>')}</code>`;
+}
+
+function linkHtml(m, opts) {
+  if (m[1]) return renderRef(m[1], m[2] || null, opts);
+  if (m[3] !== undefined) {
+    const alt = m[3].replace(/`/g, '');
+    const src = m[4];
+    const asset = /^assets\/(.+)$/.exec(src);
+    if (asset && ASSET_NAME.test(asset[1]) && opts.assetUrl) return `<img src="${escapeHtml(opts.assetUrl(asset[1]))}" alt="${escapeHtml(alt)}" loading="lazy">`;
+    const safe = safeHref(src);
+    const label = `🖼 ${escapeHtml(alt || src)}`;
+    return safe ? `<a href="${escapeHtml(safe.href)}" class="ext-image"${safe.external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>` : `<span class="ext-image">${label}</span>`;
+  }
+  if (m[5] !== undefined) {
+    const safe = safeHref(m[6]);
+    const label = renderInline(m[5], { ...opts, inLink: true });
+    return safe ? `<a href="${escapeHtml(safe.href)}"${safe.external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>` : `<span class="unsafe-link" title="${escapeHtml(m[6])}">${label}</span>`;
+  }
+  const safe = safeHref(m[7]);
+  return safe ? `<a href="${escapeHtml(safe.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m[7])}</a>` : escapeHtml(m[0]);
+}
+
+const WORD = /\w/;
+const TAGS = { 2: ['<strong>', '</strong>'], 1: ['<em>', '</em>'], '~': ['<del>', '</del>'] };
+
+/**
+ * 給強調標記（*、_、~~）配對，把標籤記在標記上（open、close），沒配上的照原樣顯示。做法同 CommonMark 的分隔符棧：
+ * 由左往右，遇到可以結尾的標記就找最近一個可以配的開頭，兩者之間沒配上的開頭作廢，所以標籤一定正確嵌套。
+ *   - 標記要貼著內容（`3 * 4 * 5` 不是斜體）；英文單詞中間的底線不是標記（user__name__id 原樣顯示）。
+ *   - 一串星號最多開頭一次粗體、結尾一次粗體，多出來的照原樣顯示（遮罩用的 **** 不會整串消失）。
+ *   - 例外：** a ** 這種標記和文字之間有空格的，中間只有純文字時仍算粗體。已有的文檔裡有這種寫法。
+ */
+function pairMarks(marks) {
+  const stack = [];
+  const last = {}; // 每種標記的上一個
+  const floor = {}; // 這個位置之前找過了，沒有開頭可配，不重複找
+  for (const c of marks) {
+    const prev = last[c.ch];
+    last[c.ch] = c;
+    const canClose = c.ch !== '_' || !WORD.test(c.after);
+    while (canClose && c.n) {
+      const pair = c.n > 1 && !c.close.includes(TAGS[2][1]);
+      const key = `${c.ch}${pair}${c.n % 2}${c.tightEnd}`;
+      let i = stack.length - 1;
+      let use = 0;
+      for (; i >= 0 && stack[i].at >= (floor[key] ?? 0); i--) {
+        const o = stack[i];
+        if (o.ch !== c.ch) continue;
+        const tight = o.tightStart && c.tightEnd;
+        if (pair && o.n > 1 && !o.open.includes(TAGS[2][0]) && (tight || (o === prev && o.atoms === c.atoms))) use = 2;
+        else if (o.n % 2 && c.n % 2 && tight && o.free) use = 1;
+        if (use) break;
       }
+      if (!use) { floor[key] = c.at; break; }
+      const o = stack[i];
+      const [open, close] = TAGS[c.ch === '~' ? '~' : use];
+      o.open = open + o.open;
+      c.close += close;
+      o.n -= use;
+      c.n -= use;
+      c.free = true;
+      stack.length = o.n ? i + 1 : i;
     }
-    return out + emphasis(escapeHtml(part.slice(last)));
-  }).join('');
+    if (c.n && (c.free || c.ch !== '_')) stack.push(c);
+  }
+}
+
+/**
+ * 行內語法 → HTML。先切成記號（代碼、鏈接、引用、強調標記、文字），再給強調標記配對，
+ * 所以粗體、斜體、刪除線裡可以有代碼、鏈接和引用，代碼裡的 *、_、[ 不會被當成標記。文字一律轉義。
+ */
+export function renderInline(text, opts = {}) {
+  const s = String(text ?? '');
+  const tokens = [];
+  const marks = [];
+  let atoms = 0;
+  const plain = (from, to) => {
+    let at = from;
+    for (const m of s.slice(from, to).matchAll(/\*+|_+|~+/g)) {
+      const n = m[0].length;
+      if (m[0][0] === '~' && n !== 2) continue;
+      const start = from + m.index;
+      const before = s[start - 1] ?? ' ';
+      const after = s[start + n] ?? ' ';
+      const mark = { ch: m[0][0], n, at: start, atoms, before, after, tightStart: /\S/.test(after), tightEnd: /\S/.test(before), free: !WORD.test(before), open: '', close: '' };
+      tokens.push(escapeHtml(s.slice(at, start)), mark);
+      marks.push(mark);
+      at = start + n;
+    }
+    tokens.push(escapeHtml(s.slice(at, to)));
+  };
+  let pos = 0;
+  for (const a of atomsOf(s, opts)) {
+    plain(pos, a.start);
+    tokens.push(a.m ? linkHtml(a.m, opts) : codeHtml(a.code, a.start === 0 && a.end === s.length));
+    atoms++;
+    pos = a.end;
+  }
+  plain(pos, s.length);
+  pairMarks(marks);
+  return tokens.map(x => (typeof x === 'string' ? x : x.close + x.ch.repeat(x.n) + x.open)).join('');
 }
 
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
@@ -243,7 +362,7 @@ function renderList(lines, opts) {
     for (const r of it.rest) {
       if (LIST_ITEM.test(r) || (inSub && /^\s+\S/.test(r))) { inSub = true; sub.push(r); } else if (r.trim()) text.push(r.trim());
     }
-    return `<li>${box}${inline([head, ...text].join(' '), opts)}${sub.length ? renderList(sub, opts) : ''}</li>`;
+    return `<li>${box}${renderInline([head, ...text].join(' '), opts)}${sub.length ? renderList(sub, opts) : ''}</li>`;
   });
   return ordered ? `<ol${start !== 1 ? ` start="${start}"` : ''}>${lis.join('')}</ol>` : `<ul>${lis.join('')}</ul>`;
 }
@@ -273,7 +392,7 @@ function renderBlocks(lines, opts, ctx) {
         anchor = ctx.sections[ctx.si++]?.anchor || slug(h[2]);
         ctx.toc.push({ level, text: plainText(h[2]), anchor });
       }
-      out.push(`<h${tagLevel}${anchor ? ` id="sec-${escapeHtml(anchor)}" data-anchor="${escapeHtml(anchor)}"` : ''}>${inline(h[2], opts)}</h${tagLevel}>`);
+      out.push(`<h${tagLevel}${anchor ? ` id="sec-${escapeHtml(anchor)}" data-anchor="${escapeHtml(anchor)}"` : ''}>${renderInline(h[2], opts)}</h${tagLevel}>`);
       i++;
       continue;
     }
@@ -290,7 +409,7 @@ function renderBlocks(lines, opts, ctx) {
       i += 2;
       const rows = [];
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cellsOf(lines[i++]));
-      const td = (c, j, tag) => `<${tag}${align[j] ? ` style="text-align:${align[j]}"` : ''}>${inline(c, opts)}</${tag}>`;
+      const td = (c, j, tag) => `<${tag}${align[j] ? ` style="text-align:${align[j]}"` : ''}>${renderInline(c, opts)}</${tag}>`;
       out.push(`<div class="table-scroll"><table><thead><tr>${head.map((c, j) => td(c, j, 'th')).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${head.map((_, j) => td(r[j] ?? '', j, 'td')).join('')}</tr>`).join('')}</tbody></table></div>`);
       continue;
     }
@@ -305,13 +424,13 @@ function renderBlocks(lines, opts, ctx) {
     }
     const para = [];
     while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !FENCE.test(lines[i]) && !/^\s*>/.test(lines[i]) && !LIST_ITEM.test(lines[i]) && !(lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]))) para.push(lines[i++]);
-    if (!para.length) { out.push(`<p>${inline(lines[i++], opts)}</p>`); continue; }
+    if (!para.length) { out.push(`<p>${renderInline(lines[i++], opts)}</p>`); continue; }
     if (para.length === 1 && FILE_LINE.test(para[0])) {
       const id = FILE_LINE.exec(para[0])[1];
       const r = opts.resolveRef?.(id, null) || null;
       if (r?.file) { out.push(renderFileCard(id, r)); continue; }
     }
-    out.push(`<p>${para.map(p => inline(p.trim(), opts)).join(para.length > 1 ? '<br>' : '')}</p>`);
+    out.push(`<p>${para.map(p => renderInline(p.trim(), opts)).join(para.length > 1 ? '<br>' : '')}</p>`);
   }
   return out.join('\n');
 }
@@ -325,7 +444,7 @@ function renderBlocks(lines, opts, ctx) {
  * @param {(name: string) => string} [opts.assetUrl]  本文檔附件的地址；不提供時圖片顯示為文字
  */
 export function renderMarkdown(md, opts = {}) {
-  const source = stripComments(md);
+  const source = stripComments(md, { keepCode: true });
   const sections = parseSections(source).filter(s => s.level);
   const ctx = { toc: [], sections, si: 0 };
   const html = renderBlocks(source.split('\n'), opts, ctx);
