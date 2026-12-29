@@ -1,5 +1,6 @@
 // 後台共用：Portal 外殼（沿用視覺樣式包 shell.js 的結構與行為）、API 呼叫、表單與格式化工具。
 import { t, tk, tv, locale } from './i18n.js';
+import { renderInline } from './markdown.js';
 export const $ = (s, root = document) => root.querySelector(s);
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -276,12 +277,11 @@ export const select = (name, options, value = '', attrs = '') => `<select name="
 }).join('')}</select>`;
 export const textarea = (name, value = '', attrs = '') => `<textarea name="${name}" ${attrs}>${esc(value)}</textarea>`;
 
-/** 極簡 Markdown 渲染（標題、段落、列表、表格、程式碼塊、行內程式碼、粗體）。 */
+/** 極簡 Markdown 渲染（標題、段落、列表、表格、程式碼塊），給教程用；行內語法和文檔正文用同一套。 */
 export function markdown(md) {
   const lines = String(md || '').split('\n');
   const out = [];
   let i = 0;
-  const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   while (i < lines.length) {
     const line = lines[i];
     if (line.startsWith('```')) {
@@ -293,27 +293,27 @@ export function markdown(md) {
       continue;
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (h) { const n = Math.min(3, h[1].length + 1); out.push(`<h${n}>${inline(h[2])}</h${n}>`); i++; continue; }
+    if (h) { const n = Math.min(3, h[1].length + 1); out.push(`<h${n}>${renderInline(h[2])}</h${n}>`); i++; continue; }
     if (line.startsWith('|')) {
       const rows = [];
       while (i < lines.length && lines[i].startsWith('|')) rows.push(lines[i++]);
       const cells = r => r.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
       const head = cells(rows[0]);
       const body = rows.slice(2).map(cells);
-      out.push(`<div class="table-scroll"><table><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td class="wrap">${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      out.push(`<div class="table-scroll"><table><thead><tr>${head.map(c => `<th>${renderInline(c)}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td class="wrap">${renderInline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
       continue;
     }
     if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\./.test(line);
       const items = [];
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
-      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map(x => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
+      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map(x => `<li>${renderInline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
       continue;
     }
     if (!line.trim()) { i++; continue; }
     const para = [];
     while (i < lines.length && lines[i].trim() && !/^(#|\||```|\s*([-*]|\d+\.)\s)/.test(lines[i])) para.push(lines[i++]);
-    out.push(`<p>${inline(para.join(' '))}</p>`);
+    out.push(`<p>${renderInline(para.join(' '))}</p>`);
   }
   return out.join('\n');
 }
