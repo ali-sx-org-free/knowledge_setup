@@ -1,5 +1,5 @@
 // 模擬「建臨時表」的 RPA（Agent API /agent-api/v1）：只在記憶體裡記表名，不連任何真實服務。資料全部虛構。
-// 受控寫入的測試（test/write-actions.test.js、test/write-ui.test.js）和演示（scripts/write-demo.js）共用。
+// 受控寫入的測試共用（test/write-actions.test.js、test/ui-write.test.js）。
 import express from 'express';
 
 export const WRITE_SCENE = 'demo-create-temp-table';

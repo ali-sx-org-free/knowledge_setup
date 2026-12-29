@@ -34,7 +34,7 @@ ${table([tr('概念'), tr('定義'), tr('在本系統中的位置')], [
   [tr('有效性 Validity'), tr('知識被客體印證的程度：L0 / L1 / L2 / E1'), tr('附在綁定、斷言、關係三處')],
   [tr('關係 Relation'), tr('主體之間有類型的連接（11 種閉集）'), tr('圖譜的邊；ID 形如 {example}', { example: 'R-0001' })],
   [tr('斷言 Assertion'), tr('關於某個主體的一條具體陳述，一條只說一件事'), tr('主體的二級模型；ID 形如 {example}', { example: 'A-0001' })],
-  ['Action', tr('對某類客體的一次只讀管道交互：校驗 / 取值'), tr('動力層接口；ID 形如 {example}', { example: 'ACT-0001' })]
+  ['Action', tr('對某類客體的一次管道交互：校驗、取值只讀；寫入要單獨授權，問答不會觸發'), tr('動力層接口；ID 形如 {example}', { example: 'ACT-0001' })]
 ])}
 
 ### ${tr('主體類型')}
@@ -178,6 +178,8 @@ ${tr('管理員可以在你的「智能體 + 貢獻者」金鑰上疊加註冊�
 7. ${tr('Action 的 `change` 和這次新記的只讀確認 `review` 記下你的金鑰、`method: delegated`、所用權限和審閱版本；Git 提交說明寫「授權金鑰 名稱（金鑰 ID，actions:register）」，提交作者是你的金鑰，不會記成負責人。')}
 
 ${tr('取值 Action（`kind: 取值`）另外宣告調用者入參 `inputs`（每個都要有 `pattern`、`enum` 或來源 `from`）、返回欄位 `result.fields`（只返回宣告的欄位）和能回答的問題 `answers`；SQL 場景用 `rpa.sqlInput` 指出 SQL 入參，`{input.x}` 由知識庫轉成字面量，SQL 必須是單條 SELECT 並帶 LIMIT。把已有的校驗 Action 轉成取值：`POST {api}/actions/convert-plan` 讀計劃，沒有調用者入參的用 `POST {api}/actions/convert` 帶 `readOnly: true` 和每個的 `reviewVersion` 一次轉換，其餘用 `PUT {api}/actions/{id}`（`kind: 取值`）逐個保存。', { api })}
+
+${tr('會寫入數據的場景（場景目錄標 `writeScene`）不能登記成校驗或取值，改名、批量審閱也不行。它只能登記成寫入 Action（`kind: 寫入`），而且場景要在伺服器的寫入策略裡：`GET {api}/write-policy` 看批准的範圍和你的權限。你可以存草稿（`"enabled": false`）；預檢和發布要另外的 `actions:publish-write`，執行要另外的 `actions:execute-write`。每次執行都要用戶在這次對話裡親口給出並確認表名，再調用 `POST {api}/actions/{id}/execute` 帶 `inputs.tableName` 和一字不差的 `confirmWrite`；不要替用戶填確認，也不要重複提交。狀態是 `unconfirmed`（提交結果不明）時不要換表名重跑，請用戶先核對。返回的任務實例 ID 只表示任務已受理，最終狀態要另外查。', { api })}
 
 \`\`\`json
 POST ${api}/actions

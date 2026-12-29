@@ -127,3 +127,11 @@ test('返回結果：專案、表名、生命週期、受理標記逐項相等�
     assert.ok(!r.ok && r.instanceId === null, JSON.stringify(patch));
   }
 });
+
+test('文檔裡的策略示例可以直接解析，沒有寫錯欄位', async () => {
+  const md = await fs.readFile(new URL('../docs/api/action-write.md', import.meta.url), 'utf8');
+  const { entries, writeScenes } = parsePolicy(/```yaml\n([\s\S]*?)```/.exec(md)[1]);
+  assert.deepEqual([entries.map(e => e.id), writeScenes], [['demo-temp-table'], ['demo-drop-table']]);
+  const { write } = JSON.parse(/```json\n([\s\S]*?)```/.exec(md)[1]);
+  assert.deepEqual(checkWriteSelect(write.sql, entries[0].query, { template: true }).problems, []);
+});
