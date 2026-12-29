@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { RuleError } from '../store/validity.js';
 import { parseLocator, renderSceneInputs, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
 import { shapeResult } from '../store/fetch-spec.js';
+import { declaredTable, confirmedTable, tableProblem, expectFor } from '../store/table-protocol.js';
 import { RpaClient, RpaError } from './rpa.js';
 import { tr, tk, SOURCE_LOCALE } from '../i18n/index.js';
 
@@ -311,6 +312,8 @@ export class ExecutionService {
       inputs: rendered.inputs,
       sql: action.rpa.sqlInput ? rendered.inputs[action.rpa.sqlInput] ?? null : null,
       spec: { rpa: action.rpa, check: action.check, result: action.result, inputs: action.inputs || [] },
+      // 判定依據隨執行保存：之後改管道的登記，不影響已受理的執行；沒有這一項的舊記錄照原來的規則判定
+      tableProtocol: declaredTable(action, pipeline),
       ...(dryRun && adhoc ? { adhoc: action } : {}),
       rpa: { sceneId: action.rpa.sceneId, expectedRevision: action.rpa.revision, contentHash: action.rpa.contentHash, idempotencyKey: `kb:${id}`, runId: null, revision: null, scenarioHash: null, status: null, stage: null, workerId: null, error: null, role: null, portalUrl: null, finishedAt: null },
       state: 'accepted',
@@ -506,6 +509,10 @@ export class ExecutionService {
       if (Number(scene.publishedRevision) !== action.rpa.revision) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('場景已發布 v{actual}，Action 審閱的是 v{expected}；請負責人審閱新版本'), { actual: scene.publishedRevision, expected: action.rpa.revision }) });
       const { contentHash, contract } = await this.contractFor(pipeline, action);
       if (contentHash && contentHash !== action.rpa.contentHash) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('v{n} 的內容雜湊與審閱時不同（{actual} ≠ {expected}）'), { n: action.rpa.revision, actual: contentHash.slice(0, 12), expected: String(action.rpa.contentHash).slice(0, 12) }) });
+      if (exec.tableProtocol) {
+        exec.tableProtocol = confirmedTable(exec.tableProtocol, action, { contract, contentHash });
+        if (!exec.tableProtocol.confirmed) this.logger.warn?.(`[knowledge] 管道 ${pipeline.id} 登記了 SQL 表格場景 ${action.rpa.sceneId}，但 v${action.rpa.revision} 的契約對不上（${exec.tableProtocol.missing.join('、')}），照原來的規則判定`);
+      }
       // 受理之後策略可能變了；讀到契約後再認一次改了 ID 的寫入場景
       const write = this.store.writeSceneProblem?.({ ...action, contract });
       if (write) return this.finish(exec, 'rejected', { reason: 'write_scene', detail: write.message });
@@ -634,8 +641,9 @@ export class ExecutionService {
   }
 
   /**
-   * 取值的判定（fetch-actions.md §6.4、§6.5）：運行要 passed、版本對得上、守衛全部滿足，才把出參整理成宣告的結果；
-   * 守衛不符時不返回任何數據（expect_failed）。取值不寫回知識。
+   * 取值的判定（fetch-actions.md §6.4～§6.6）：運行要 passed、版本對得上、守衛全部滿足，才把出參整理成宣告的結果；
+   * 守衛不符時不返回任何數據（expect_failed）。確認過 SQL 表格協議的，先查原始表格的結構（result_invalid），
+   * 零行又沒有表頭時不比固定列名。取值不寫回知識。
    */
   async judgeFetch(exec, run) {
     const status = run.status;
@@ -648,7 +656,13 @@ export class ExecutionService {
     }
     const output = run.output && typeof run.output === 'object' ? run.output : {};
     const object = { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator };
-    const checked = evaluateExpect(exec.spec, output, { object, groups: exec.groups, input: exec.callerInputs || {} });
+    let check = exec.spec.check;
+    if (exec.tableProtocol?.confirmed) {
+      const problem = tableProblem(output, exec.tableProtocol);
+      if (problem) return this.finish(exec, 'done', { verdict: 'failed', reason: 'result_invalid', detail: problem });
+      check = { ...check, expect: expectFor(check?.expect || [], output, exec.tableProtocol) };
+    }
+    const checked = evaluateExpect({ check }, output, { object, groups: exec.groups, input: exec.callerInputs || {} });
     if (!checked.ok) {
       const detail = checked.failures.map(f => msg(tk('{output}：期望 {expected}，實際 {actual}'), { output: f.output, expected: JSON.stringify(f.expected), actual: JSON.stringify(f.actual) }));
       return this.finish(exec, 'done', { verdict: 'failed', reason: 'expect_failed', detail, failures: checked.failures });

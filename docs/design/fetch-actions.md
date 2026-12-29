@@ -217,6 +217,7 @@ review: { readOnly: true, by: owner-xxx, at: "…" }
 - **行數上限。** `maxRows` 預設 20，上限 200。超過時標 `truncated: true`，並寫出 `rowCount`。
 - **查無資料是有效的答案。** 表格返回 0 行時，答案寫「查無資料」，和「取值失敗」分開。
 - **守衛不符時不返回任何數據。** 例如 `environment` 不是 `生产`，記為失敗，原因 `expect_failed`。
+- **零行時場景可能連表頭也不返回。** 有逐列守衛（`columns.0` 等於某個列名）的查詢，要把場景登記為 SQL 表格場景，才不會把查無資料判成失敗，見 §6.6。
 
 問答和 API 裡的一條實時取值：
 
@@ -266,6 +267,31 @@ review: { readOnly: true, by: owner-xxx, at: "…" }
 - **HTTP 取值也記錄。** 同步執行，直接以 `done` 落盤，這樣所有取值都有審計。
 - **快取。** 存在記憶體裡，鍵是（Action, 配置雜湊, 入參）。`cacheSec` 預設 60，0 表示關閉，上限 3600。服務重啟後清空。答案裡會寫明「60 秒內的取值結果，取於 10:32:05」。
 - **限流。** 每把金鑰對每個 Action，每分鐘最多 `limits.perMinute` 次，RPA 預設 20、HTTP 預設 120，超過返回 429 `rate_limited`。管道的 `maxConcurrent` 照舊生效（RPA 設計 §6.1）。
+
+#### 6.6 SQL 表格協議：分清「查無記錄」和「查詢失敗」
+
+有些 SQL 場景查不到記錄時，`rows` 和 `columns` 都是 `[]`。Action 如果用 `columns.0`、`columns.1` 核對列名，這時沒有列名可比，正常的空集會被判成 `expect_failed`。負責人把場景登記為 SQL 表格場景之後，知識庫就能分清兩者。
+
+**登記。** 在 RPA 管道的 `rpa.sqlTableScenes` 列出場景 ID（後台「管道」→「編輯」），每個場景登記一次，已有的 Action 不用重存。登記的意思是確認這個場景：
+
+- `rowCount` 是本次返回的行數，等於截斷前的 `rows.length`，不是總量；
+- `rows` 是二維陣列，每行和表頭一樣寬；
+- 零行時可以省略表頭內容，但 `columns`、`rows`、`rowCount` 三個出參都要在。
+
+`rowCount` 是總量、`rows` 只是其中一頁的場景**不要**登記，否則有數據時會判成 `result_invalid`。
+
+**為什麼要登記，不從契約推斷。** 場景契約的出參只有型別和說明文字，沒有地方寫上面這幾條；同樣叫 `rowCount`，有的場景給的是總量。按說明文字猜，或按 `rowCount: integer` 推斷，都會誤傷分頁的場景。
+
+**什麼時候適用。** 全部滿足才適用：取值 Action、宣告了 `rpa.sqlInput`、`result.shape` 是 `table`、場景已登記，而且審閱版本的契約裡 SQL 入參是 `string`、`columns` 和 `rows` 對應的出參是 `array`、`rowCount` 是 `integer`（或 `number`）。登記在受理時記進執行記錄的 `tableProtocol`，契約在派發前核對，結果寫在同一處（`confirmed`；對不上時 `missing` 列出是哪些）。判定只看這份記錄，受理之後再改管道不影響它。其他情況，包括校驗 Action、HTTP、單值和記錄型結果、沒登記的場景、升級前受理的執行，判定和原來一樣。
+
+**判定順序。**
+
+1. 運行狀態、版本和內容雜湊：不對就按原來的原因失敗，附帶空陣列也一樣。
+2. 原始表格的結構（在轉型、挑欄位、截斷之前）：三個出參都在、型別正確、`rowCount` 等於 `rows.length`、有行就有表頭、每行和表頭一樣寬。不符是 `result_invalid`，說明只寫位置和數量。
+3. 守衛：`rowCount` 是 0，`rows` 和 `columns` 都是 `[]` 時，這一次不比「`columns.<序號>` 等於固定值」的規則。其他規則照樣要滿足，包括庫名、環境、實例、`nonEmpty`，以及引用了 `{locator.x}`、`{object.x}`、`{input.x}` 的列名。只要有表頭，零行也要完整核對列名。
+4. 整理結果：零行是 `empty`，有行是 `ok`。
+
+**退回舊版。** 舊版不認識 `sqlTableScenes`，會忽略它（用舊版後台編輯那條管道會把它去掉），執行記錄裡的 `tableProtocol` 也會被忽略，數據不用遷移。但舊版會再把空表頭的空集判成 `expect_failed`，所以退回之前，先把靠這個協議工作的逐列守衛改回只核對行數。
 
 ### 7. 問答怎麼用取值
 
@@ -623,6 +649,7 @@ LIMIT 50
 | RPA 取值：202 → running → passed，守衛通過 | 返回記錄，欄位白名單生效，代碼翻譯正確，Git 沒有新提交 |
 | 守衛不符（環境、庫名） | 失敗，`expect_failed`，不返回任何數據 |
 | 0 行 | 「查無資料」，不是失敗 |
+| SQL 表格場景（§6.6）：空表頭的零行、有表頭的零行、錯列、定位不符、缺出參、行數矛盾 | 依次為 `empty`、`empty`、`expect_failed`、`expect_failed`、`result_invalid`、`result_invalid`；即時、輪詢、試取值一致（`test/fetch-table-empty.test.js`） |
 | 超過 `maxRows` | `truncated: true` |
 | `/ask` 在 `wait` 內完成 | `answered`，答案第一句是實時值，帶 cite |
 | `/ask` 沒在 `wait` 內完成 | `fetching` 加靜態部分；輪詢到結束後返回完整答案；模型只調用一次 |

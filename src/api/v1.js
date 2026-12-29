@@ -352,7 +352,7 @@ export function v1Router(ctx) {
     const v = executionView(e);
     if (e.kind === 'fetch') v.realtime = ctx.fetcher.view(e);
     if (seesAll(p)) return v;
-    const { inputs, sql, spec, rpa, groups, request, ...rest } = v;
+    const { inputs, sql, spec, rpa, groups, request, tableProtocol, ...rest } = v;
     return { ...rest, rpa: rpa ? { runId: rpa.runId || null, portalUrl: rpa.portalUrl || null } : null };
   };
   r.get('/action-executions', consumer, (req, res) => {

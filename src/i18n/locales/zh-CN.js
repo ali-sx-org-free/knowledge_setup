@@ -1996,5 +1996,12 @@ export default {
   "LIMIT 必須在 1 到 {max} 之間": "LIMIT 必须在 1 到 {max} 之间",
   "WHERE 的最外層不能用 OR：會繞過分區限制（可以把 OR 放進括號）": "WHERE 的最外层不能用 OR：会绕过分区限制（可以把 OR 放进括号）",
   "WHERE 要有而且只有一個「{partition} = 常量」來指定分區": "WHERE 要有而且只有一个“{partition} = 常量”来指定分区",
-  "分區 {partition} 的值「{value}」不符合 {pattern}": "分区 {partition} 的值“{value}”不符合 {pattern}"
+  "分區 {partition} 的值「{value}」不符合 {pattern}": "分区 {partition} 的值“{value}”不符合 {pattern}",
+  "rpa.sqlTableScenes 必須是場景 ID 的列表": "rpa.sqlTableScenes 必须是场景 ID 的列表",
+  "{output} 必須是非負整數": "{output} 必须是非负整数",
+  "{output} 必須是陣列": "{output} 必须是数组",
+  "第 {n} 個列名不是有效的文字": "第 {n} 个列名不是有效的文字",
+  "rowCount 是 {count}，實際返回 {rows} 行": "rowCount 是 {count}，实际返回 {rows} 行",
+  "返回了 {rows} 行，但沒有表頭": "返回了 {rows} 行，但没有表头",
+  "第 {n} 行的列數和表頭（{columns} 列）不一致": "第 {n} 行的列数和表头（{columns} 列）不一致"
 };
