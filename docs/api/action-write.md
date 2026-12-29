@@ -192,3 +192,54 @@ curl -X POST "$API/actions/ACT-0050/execute" -H "Authorization: Bearer $KEY" -H 
 3. **策略的真實值**：專案、表名規則、來源表、分區格式、行數上限、逾時，以及所有會寫入的場景 ID，由運維填寫並放置。
 4. **數據平台的帳號**：RPA 用的帳號只給來源表的讀權限和目標專案的建表權限。這裡的檢查是第一道，不能代替平台自己的權限。
 5. **查最終狀態**：登記一個按任務實例 ID 查詢的只讀取值 Action，填到 `followUp`。
+
+## 10. 上線步驟
+
+三個工具都不會建表，預設都不改任何東西：
+
+| 工具 | 誰跑、在哪裡跑 |
+| --- | --- |
+| `scripts/write-policy.js scenes` | 持 `actions:register` 的項目金鑰，能連到知識庫就行。列出場景、產生策略片段 |
+| `scripts/write-policy.js merge`、`check` | 維護人，在伺服器上。解析用的就是服務自己的代碼 |
+| `scripts/write-accept.js` | 被授權的那把項目金鑰。單檔，可以單獨複製出去用（Node.js 20+） |
+
+伺服器上的安裝目錄沒有這兩個檔案時（v0.22.0），複製到 `<安裝目錄>/app/scripts/` 再跑。金鑰放在環境變數 `KB_KEY`，不要寫在命令列。下面的策略 id、編號都是示例。
+
+**1. 先列出所有會寫入的場景，寫入仍然關閉。** 沒有策略檔時，知識庫認不出哪些場景會寫入，有註冊權限的金鑰可以把它們登記成只讀。所以這一步不用等業務參數，越早做越好。
+
+```bash
+KB_KEY=… node scripts/write-policy.js scenes --base https://知識庫地址 --pipeline P-0009
+```
+
+它按名稱和說明猜哪些會寫入，要由人逐個確認。把確認的寫成片段，合併到資料目錄之外的策略檔：
+
+```yaml
+version: 1
+writeScenes: [會寫入的場景ID, 另一個]
+policies: []
+```
+
+```bash
+node scripts/write-policy.js merge /etc/knowledge/write-policy.yaml --add 片段.yaml            # 預覽
+node scripts/write-policy.js merge /etc/knowledge/write-policy.yaml --add 片段.yaml --apply    # 備份原檔並替換
+```
+
+在 `config.env` 加 `KNOWLEDGE_WRITE_POLICY_FILE=/etc/knowledge/write-policy.yaml`，重啟服務，再用服務帳號跑 `check /etc/knowledge/write-policy.yaml --data-dir <安裝目錄>/data`。檔案屬主用 root，服務帳號只給讀（`640`）。
+
+策略檔讀不到或格式不對時，除了拒絕寫入，新的只讀確認也會暫停，所以一定先預覽再替換。
+
+**2. 批准一個場景。** `scenes … --scene <場景 ID>` 按目前的發布版本產生片段，版本和內容雜湊已經填好，其餘 `TODO` 由業務和運維填；沒填完或留著示例值的片段不能合併。然後照上面 `merge`。已經設過環境變數的不用重啟。用了 `KNOWLEDGE_WRITE_POLICY_SHA256` 時要換成新值並重啟，換好之前寫入一律拒絕。
+
+**3. 授權。** 管理員在 **接入 › API 金鑰** 找到那把金鑰（要是啟用中的「智能體 + 貢獻者」或「人 + 負責人」），點 **寫入權限**。預檢和發布只要勾 **發布寫入 Action**；**執行寫入 Action** 等到真的要建表時再勾。同一把金鑰同時有註冊、發布、執行三項時，它可以自己寫定義、自己發布、自己建表，中間沒有第二個人看過，只剩策略的範圍在限制它。能分開就把發布和執行給不同的金鑰。
+
+**4. 驗收，止於預檢。**
+
+```bash
+KB_KEY=… node write-accept.js --base https://知識庫地址 --policy demo-temp-table --draft ACT-0012 --digest <策略檔的 SHA-256>
+```
+
+它只發讀取和 `dryRun: true` 的請求，核對策略、權限、審核版本，以及前後的 Action 和寫入執行記錄沒有變；標準輸出就是回執，不含金鑰和真實名稱。知識庫看不到 RPA 上由別處發起的運行，那邊要在 RPA 自己核對。
+
+**回退。** 權限用 **寫入權限** 取消勾選，或 `PATCH /admin/api/keys/{id}` 帶 `{"revoke": ["actions:publish-write"]}`，只收回這次加的。策略用 `merge` 留下的 `.bak-…` 備份換回去；第一次設定時沒有備份，請退回第 1 步那份只列場景的策略。**不要退到沒有策略檔**，那樣第 1 步堵上的漏洞會重新打開。
+
+**多個服務實例。** `policies` 只能放在一個實例上：目標表的鎖和發布審核記錄都存在各自的 `DATA_DIR`，兩個實例都批准同一個場景，就可能對同一張表各提交一次。其他實例放只有 `writeScenes` 的策略檔。
