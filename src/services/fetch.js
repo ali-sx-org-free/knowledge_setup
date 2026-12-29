@@ -52,8 +52,9 @@ function findPattern(pattern, question) {
 }
 
 export class FetchService {
-  constructor({ store, runner, executions, logger = console, now = () => Date.now() }) {
-    Object.assign(this, { store, runner, executions, logger, now });
+  /** access：誰能調用（services/fetch-access.js）；目錄、問答、直接調用、派發前和返回前都用它判定。 */
+  constructor({ store, runner, executions, access, logger = console, now = () => Date.now() }) {
+    Object.assign(this, { store, runner, executions, access, logger, now });
     this.cache = new Map();
     this.pendingCache = new Set();
     this.rate = new Map();
@@ -206,9 +207,9 @@ export class FetchService {
     return { inputs, sources, missing, errors };
   }
 
-  /** 調用者能用的取值 Action：已啟用、有權限。 */
+  /** 調用者能用的取值 Action：已啟用、有權限（角色夠，或單獨授權給這把金鑰）。 */
   usable(principal) {
-    return [...this.store.actions.values()].filter(a => a.kind === '取值' && a.enabled !== false && this.runner.canInvoke(a, principal));
+    return [...this.store.actions.values()].filter(a => a.kind === '取值' && a.enabled !== false && this.access.decide(a, principal).ok);
   }
 
   /**
@@ -216,8 +217,18 @@ export class FetchService {
    * 只有帶固定前綴（至少 2 個字元）、或至少 6 個字元的格式才參與，避免誤命中。
    */
   formatHits(question, principal) {
+    return this.formatMatches(this.usable(principal), question);
+  }
+
+  /** 問題裡有某個取值 Action 的參數格式，但調用者沒有權限用它：答案要說是沒有權限，不能說沒有資料。 */
+  deniedByFormat(question, principal) {
+    const denied = [...this.store.actions.values()].filter(a => a.kind === '取值' && a.enabled !== false && !this.access.decide(a, principal).ok);
+    return this.formatMatches(denied, question).length > 0;
+  }
+
+  formatMatches(actions, question) {
     const out = [];
-    for (const a of this.usable(principal)) {
+    for (const a of actions) {
       for (const d of callerDefs(a)) {
         if (!d.required || !d.pattern) continue;
         if (patternPrefix(d.pattern).length < 2 && patternMinLength(d.pattern) < 6) continue;
@@ -231,9 +242,10 @@ export class FetchService {
   /**
    * 確定客體：給了 objectId 就用它（要掛著這個 Action，負責人試取值除外）；Action 用到客體而只掛在一個客體上時用那個；
    * 否則看問題裡出現了哪個客體的名稱或定位。返回 { object, missing }。
+   * allowed：單獨授權只包含這幾個客體（null 表示不限），其餘的不能用，也不列在可選值裡。
    */
-  pickObject(action, { objectId = null, question = null, owner = false } = {}) {
-    const attached = this.store.attachedObjects(action.id);
+  pickObject(action, { objectId = null, question = null, owner = false, allowed = null } = {}) {
+    const attached = this.store.attachedObjects(action.id).filter(o => !allowed || allowed.includes(o.id));
     if (objectId) {
       const o = this.store.getObject(objectId);
       if (!owner && !attached.some(x => x.id === o.id)) throw new RuleError(tr('Action {id} 沒有掛在客體 {object} 上', { id: action.id, object: o.id }), 422, 'action_not_attached');
@@ -255,9 +267,10 @@ export class FetchService {
     if (!action) throw new RuleError(tr('Action 不存在'), 404, 'not_found');
     if (action.kind !== '取值') throw new RuleError(tr('{id} 不是取值 Action', { id: action.id }), 400, 'not_fetch_action');
     if (action.enabled === false && !dryRun) throw new RuleError(tr('Action {id} 未啟用', { id: action.id }), 422, 'action_disabled');
-    if (!this.runner.canInvoke(action, principal)) throw new RuleError(tr('無權調用此 Action'), 403, 'forbidden');
+    const wanted = inputs?._object || objectId;
+    const access = this.access.require(action, principal, { objectId: needsObject(action) ? wanted : null });
     const owner = !!(principal?.isAdmin || principal?.role === 'owner');
-    const picked = this.pickObject(action, { objectId: inputs?._object || objectId, question, owner: owner && dryRun });
+    const picked = this.pickObject(action, { objectId: wanted, question, owner: owner && dryRun, allowed: access.objects });
     if (picked.object && action.locator?.pattern) parseLocator(action, picked.object.locator);
     const resolved = await this.resolveInputs(action, { given: inputs, question });
     if (picked.missing) resolved.missing.unshift(picked.missing);
@@ -322,22 +335,27 @@ export class FetchService {
   /** prepare 之後的調用（問答在規劃時已經 prepare 過）。 */
   async run(p, { wait = 0, askId = null, dryRun = false, adhoc = false } = {}, principal) {
     const { action, object, inputs } = p;
+    const access = this.recheck(action, principal, { object, dryRun });
     const key = this.cacheKey(action, object, inputs);
     if (!dryRun) {
       const hit = this.cacheGet(action, key);
-      if (hit) return { done: true, view: hit };
+      if (hit) {
+        this.executions?.share(hit.executionId, principal, { access: access.by, via: 'cache' });
+        return { done: true, view: hit };
+      }
       this.checkRate(action, principal);
     }
     const type = this.pipelineType(action);
     if (type === 'rpa') {
       if (!this.executions) throw new RuleError(tr('RPA 執行服務未啟動'), 503, 'executions_unavailable');
-      const { execution, deduped } = this.executions.startFetch({ action, object, inputs, principal, dryRun, askId, adhoc });
+      const { execution, deduped } = this.executions.startFetch({ action, object, inputs, principal, access, dryRun, askId, adhoc });
       const e = wait > 0 ? await this.executions.waitFor(execution.id, wait * 1000) : execution;
       const view = this.view(e, action);
       if (!dryRun) {
         if (view.terminal) { if (!view.error) this.cacheSet(action, key, view); }
         else this.cacheWhenDone(action, key, e.id);
       }
+      this.recheck(action, principal, { object, dryRun });
       return { done: view.terminal, view, execution: e, deduped };
     }
     const spec = resultSpec(action);
@@ -345,19 +363,44 @@ export class FetchService {
     const request = { url: r.url, status: r.status, durationMs: r.durationMs };
     let exec;
     if (!r.ok) {
-      exec = this.executions.recordSync({ action, object, inputs, principal, askId, dryRun, verdict: 'failed', reason: 'http_failed', detail: r.error ? tr('取值失敗（HTTP {status}）：{error}', { status: r.status, error: r.error }) : tr('取值失敗（HTTP {status}）', { status: r.status }), request });
+      exec = this.executions.recordSync({ action, object, inputs, principal, access, askId, dryRun, verdict: 'failed', reason: 'http_failed', detail: r.error ? tr('取值失敗（HTTP {status}）：{error}', { status: r.status, error: r.error }) : tr('取值失敗（HTTP {status}）', { status: r.status }), request });
     } else {
       let result;
       try {
         result = shapeResult(spec, r.body, { lookups: await this.lookupsFor(spec), legacyValue: !action.result && action.output?.path ? r.value : undefined });
       } catch (err) {
-        exec = this.executions.recordSync({ action, object, inputs, principal, askId, dryRun, verdict: 'failed', reason: 'result_invalid', detail: err.message, request });
+        exec = this.executions.recordSync({ action, object, inputs, principal, access, askId, dryRun, verdict: 'failed', reason: 'result_invalid', detail: err.message, request });
       }
-      if (!exec) exec = this.executions.recordSync({ action, object, inputs, principal, askId, dryRun, verdict: result.empty ? 'empty' : 'ok', detail: result.empty ? tr('查無資料') : tr('取到 {n} 行', { n: result.rowCount }), result, request });
+      if (!exec) exec = this.executions.recordSync({ action, object, inputs, principal, access, askId, dryRun, verdict: result.empty ? 'empty' : 'ok', detail: result.empty ? tr('查無資料') : tr('取到 {n} 行', { n: result.rowCount }), result, request });
     }
     const view = { ...this.view(exec, action), pipeline: r.pipeline, durationMs: r.durationMs };
     if (!view.error && !dryRun) this.cacheSet(action, key, view);
+    this.recheck(action, principal, { object, dryRun });
     return { done: true, view, execution: exec };
+  }
+
+  /**
+   * 派發前、返回結果前再核對一次：等模型、等管道的這段時間裡，金鑰可能停用、授權可能收回、Action 可能改了。
+   * 按 Action 目前的內容判斷；靠單獨授權的，要調用的這一份定義也要和授權的一致。試取值（dryRun）的配置可能還沒保存，用原來那份。
+   */
+  recheck(action, principal, { object = null, dryRun = false } = {}) {
+    const current = dryRun ? action : this.store.actions.get(action.id);
+    const access = this.access.require(current, principal, { objectId: needsObject(action) ? object?.id : null });
+    const definition = this.access.definitionOf(action);
+    if (access.by === 'grant' && access.definition !== definition) throw new RuleError(tr('無權調用此 Action'), 403, 'forbidden');
+    return { by: access.by, definition };
+  }
+
+  /** 排隊中的取值還能派發嗎：發起它的、和它合併的金鑰裡，至少有一把現在還能調用。 */
+  canDispatch(exec) {
+    const callers = [exec.requestedBy, ...(exec.sharedWith || [])];
+    if (exec.dryRun) return callers.some(c => this.access.decide(exec.adhoc || this.store.actions.get(exec.actionId), c).ok);
+    return callers.some(c => this.access.stillAllowed({ actionId: exec.actionId, objectId: exec.target?.objectId, definition: exec.access?.definition }, c));
+  }
+
+  /** 這條取值記錄的結果現在還能給這個身份嗎（輪詢、問答記錄）：權限收回後，已經取到的也不再返回。 */
+  canRead(exec, principal) {
+    return this.access.stillAllowed({ actionId: exec.actionId, objectId: exec.target?.objectId, definition: exec.access?.definition }, principal);
   }
 
   /** 一次取值的視圖（§6.4）。舊的 value、unit、label 照樣返回（value 是主值）。 */
@@ -412,7 +455,8 @@ export class FetchService {
         inputs.push({ name: d.name, label: d.label || d.name, type: d.type, required: !!d.required, pattern: d.pattern || null, example: d.example || null, default: d.default ?? null, options });
       }
       const spec = resultSpec(a);
-      const objects = needsObject(a) ? this.store.attachedObjects(a.id).map(o => ({ id: o.id, name: o.name, locator: o.locator || null })) : [];
+      const { objects: allowed } = this.access.decide(a, principal);
+      const objects = needsObject(a) ? this.store.attachedObjects(a.id).filter(o => !allowed || allowed.includes(o.id)).map(o => ({ id: o.id, name: o.name, locator: o.locator || null })) : [];
       out.push({
         id: a.id, name: a.name, description: a.description || null, source: this.pipelineType(a) === 'rpa' ? 'rpa' : 'http',
         answers: a.answers || { questions: [], keywords: [] }, inputs, objects,

@@ -1572,3 +1572,26 @@ details.qa-adv{padding:0}.qa-adv>summary{cursor:pointer;padding:12px 16px;font-s
 @media(max-width:900px){.qa-steps{grid-template-columns:1fr}.qa-cmp>div{grid-template-columns:1fr}}
 @media(max-width:700px){.qa-row{grid-template-columns:20px minmax(0,1fr)}.qa-row-acts{grid-column:2;flex-wrap:wrap}.qa-rules2 li{align-items:flex-start}.qa-link{min-width:0}}
 .qa-item .text-btn{font-size:12px;margin-top:2px}
+
+/* 取值授權：可搜尋、可多選的 Action 清單（fetch-grants.js） */
+.fg-tools{display:grid;gap:6px;margin-top:12px}
+.fg-tools input[type=search]{width:100%}
+.fg-tools .act-filters{padding:0;border:0}
+.fg-list{margin-top:8px;border:1px solid var(--line);border-radius:6px;max-height:46vh;overflow:auto}
+.fg-list>.text-btn{margin:4px 10px;font-size:12px}
+.fg-row{display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);font-size:12px}
+.fg-row:last-child{border-bottom:0}
+.fg-row>input{min-height:0;margin:3px 0 0;align-self:start}
+.fg-row[data-status=blocked] strong,.fg-row[data-status=role] strong{font-weight:500;color:var(--muted)}
+.fg-why{margin:3px 0 0;color:var(--muted)}
+.fg-row[data-status=review] .fg-why{color:var(--warn)}
+.fg-redo{margin-top:4px}
+.fg-row details{margin:4px 0 0;padding:0;border:0}
+.fg-row summary,.fg-new>summary{cursor:pointer;color:var(--blue-strong)}
+.fg-row .kv{margin:6px 0 0}
+.fg-empty{padding:10px;margin:0}
+.fg-summary{margin-top:12px}
+.fg-summary ul{margin:0 0 8px;padding:0;list-style:none;display:grid;gap:4px;font-size:12px}
+.fg-summary .check{margin-top:10px}
+.fg-saved{margin:12px 0}
+.fg-new{margin-top:12px;font-size:12px}

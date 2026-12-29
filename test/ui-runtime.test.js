@@ -84,6 +84,22 @@ ui('管道：明文憑證不收並說明原因；新增、編輯、測試；RPA 
   await p.page.locator('.scene-row').first().waitFor();
 });
 
+ui('RPA 管道：編輯裡看得到 SQL 表格場景的登記；格式不對時說明原因，保存後照存', async t => {
+  const p = await open(t, 'pipelines');
+  const edit = async () => { await p.page.click(`.edit-pipe[data-id="${ids.pipe}"]`); await p.opened(ids.pipe); return JSON.parse(await p.value('json')); };
+  const scenes = async () => (await api('GET', '/pipelines')).find(x => x.id === ids.pipe).rpa.sqlTableScenes;
+  const body = await edit();
+  assert.deepEqual(body.rpa.sqlTableScenes, []);
+  await p.fill({ json: JSON.stringify({ ...body, rpa: { ...body.rpa, sqlTableScenes: 'tech-dms-sql-query' } }) });
+  await p.page.click('#dialog-action');
+  assert.match(await p.dialogError(), /sqlTableScenes/);
+  await p.fill({ json: JSON.stringify({ ...body, rpa: { ...body.rpa, sqlTableScenes: ['tech-dms-sql-query'] } }) });
+  await p.confirm('PUT', `${V1}/pipelines/${ids.pipe}`);
+  assert.deepEqual(await scenes(), ['tech-dms-sql-query']);
+  await p.goto();
+  assert.deepEqual((await edit()).rpa.sqlTableScenes, ['tech-dms-sql-query']);
+});
+
 ui('RPA Action：不改任何內容直接保存，校驗和取值的設定都不變', async t => {
   const p = await open(t, 'actions');
   for (const id of [(await named('DMS数据库-SQL查询')).id, (await named('DMS数据库-查询表结构（生产）')).id, ids.head, ids.lines]) {

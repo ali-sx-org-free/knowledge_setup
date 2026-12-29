@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { RuleError } from '../store/validity.js';
 import { parseLocator, renderSceneInputs, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
 import { shapeResult } from '../store/fetch-spec.js';
+import { declaredTable, confirmedTable, tableProblem, expectFor } from '../store/table-protocol.js';
 import { RpaClient, RpaError } from './rpa.js';
 import { tr, tk, SOURCE_LOCALE } from '../i18n/index.js';
 
@@ -50,6 +51,7 @@ export const EXECUTION_REASONS = {
   rpa_timed_out: tk('RPA 運行逾時'),
   rpa_cancelled: tk('RPA 運行已取消'),
   write_scene: tk('場景會寫入數據，不能當作只讀執行'),
+  access_revoked: tk('派發前重新核對：調用者已沒有調用這個 Action 的權限'),
   internal_error: tk('知識庫內部錯誤'),
   http_failed: tk('管道返回錯誤'),
   result_invalid: tk('返回結果無法整理成宣告的形狀')
@@ -73,6 +75,8 @@ export class ExecutionService {
     Object.assign(this, { store, dir, env, fetchImpl, logger, tickMs, minPollMs, backoffMs, retentionDays, maxRecords, fetchKeepHours, now });
     // 取值結果的代碼翻譯（附件查表）：result → { 欄位名: Map }；由取值服務提供（services/fetch.js）
     this.lookups = lookups;
+    // 取值派發前再核對權限：exec → 還能不能派發；由取值服務提供（services/fetch.js 的 canDispatch）
+    this.authorize = null;
     this.waiters = new Map();
     this.records = new Map();
     this.busy = new Set();
@@ -157,7 +161,7 @@ export class ExecutionService {
     const states = state ? String(state).split(',') : null;
     return [...this.records.values()]
       .filter(e => (!itemId || e.target.itemId === itemId) && (!actionId || e.actionId === actionId) && (!pipelineId || e.pipelineId === pipelineId) && (!states || states.includes(e.state)) && (!runId || e.rpa?.runId === runId)
-        && (!kind || (e.kind || 'validate') === kind) && (!askId || e.askId === askId) && (!requestedBy || e.requestedBy?.id === requestedBy))
+        && (!kind || (e.kind || 'validate') === kind) && (!askId || e.askId === askId) && (!requestedBy || calledBy(e, requestedBy)))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
       .slice(0, Math.min(500, Math.max(1, Number(limit) || 50)));
   }
@@ -208,6 +212,23 @@ export class ExecutionService {
 
   cachedContract(pipeline, action) {
     return this.contracts.get(`${pipeline.id}|${pipeline.baseUrl}|${action.rpa.sceneId}|${action.rpa.revision}`)?.contract || null;
+  }
+
+  /**
+   * 另一把金鑰也調用了同一個取值，直接用了這條記錄：合併進行中的執行（via: joined），或命中快取（via: cache）。
+   * 記在 sharedWith：審計看得到它也拿到了結果，它也能讀這條記錄。同一把金鑰只記一項，累計次數。
+   */
+  share(id, principal, { access = null, via }) {
+    const exec = this.records.get(id);
+    if (!exec || !principal?.id || (via === 'joined' && exec.requestedBy?.id === principal.id)) return;
+    const at = nowIso(this.now());
+    const prev = (exec.sharedWith ||= []).find(x => x.id === principal.id);
+    if (prev) {
+      const recent = Date.parse(at) - Date.parse(prev.lastAt) < 60000;
+      Object.assign(prev, { access, lastAt: at, count: prev.count + 1 });
+      if (recent) return; // 一分鐘內反覆命中快取，不必每次落盤
+    } else exec.sharedWith.push({ id: principal.id, kind: principal.kind, name: principal.name || null, access, via, at, lastAt: at, count: 1 });
+    this.save(exec);
   }
 
   /** 這裡只跑只讀的 Action：寫入種類、已知的寫入場景、寫入語句一律不受理。 */
@@ -279,14 +300,17 @@ export class ExecutionService {
    * 受理一次 RPA 取值（設計 fetch-actions.md §6.5）。權限、入參檢查、限流和快取都在調用者（services/fetch.js）完成。
    * 同一個（Action, 配置雜湊, 客體, 入參）已有未結束的執行時共用那個（deduped: true）。SQL 入參在這裡渲染並記下。
    */
-  startFetch({ action, object = null, inputs = {}, principal, dryRun = false, askId = null, adhoc = false }) {
+  startFetch({ action, object = null, inputs = {}, principal, access = null, dryRun = false, askId = null, adhoc = false }) {
     const pipeline = this.store.pipelines.get(action.pipelineId);
     if (pipeline?.type !== 'rpa') throw new RuleError(tr('Action {id} 的管道不是 RPA 管道', { id: action.id }), 422, 'pipeline_missing');
     this.assertReadOnly(action);
     const hash = actionHash(action);
     const fetchKey = `${action.id}|${hash}|${object?.id || ''}|${JSON.stringify(Object.keys(inputs).sort().map(k => [k, inputs[k]]))}`;
     if (!dryRun) {
-      for (const e of this.records.values()) if (e.kind === 'fetch' && !e.dryRun && !terminal(e.state) && e.fetchKey === fetchKey) return { execution: e, deduped: true };
+      for (const e of this.records.values()) if (e.kind === 'fetch' && !e.dryRun && !terminal(e.state) && e.fetchKey === fetchKey) {
+        this.share(e.id, principal, { access: access?.by, via: 'joined' });
+        return { execution: e, deduped: true };
+      }
     }
     const groups = parseLocator(action, object?.locator);
     const rendered = renderSceneInputs(action, { object, groups, input: inputs }, this.cachedContract(pipeline, action));
@@ -299,6 +323,7 @@ export class ExecutionService {
       kind: 'fetch',
       dryRun: !!dryRun,
       askId: askId || null,
+      access,
       fetchKey,
       actionId: action.id,
       actionName: action.name,
@@ -311,6 +336,8 @@ export class ExecutionService {
       inputs: rendered.inputs,
       sql: action.rpa.sqlInput ? rendered.inputs[action.rpa.sqlInput] ?? null : null,
       spec: { rpa: action.rpa, check: action.check, result: action.result, inputs: action.inputs || [] },
+      // 判定依據隨執行保存：之後改管道的登記，不影響已受理的執行；沒有這一項的舊記錄照原來的規則判定
+      tableProtocol: declaredTable(action, pipeline),
       ...(dryRun && adhoc ? { adhoc: action } : {}),
       rpa: { sceneId: action.rpa.sceneId, expectedRevision: action.rpa.revision, contentHash: action.rpa.contentHash, idempotencyKey: `kb:${id}`, runId: null, revision: null, scenarioHash: null, status: null, stage: null, workerId: null, error: null, role: null, portalUrl: null, finishedAt: null },
       state: 'accepted',
@@ -337,7 +364,7 @@ export class ExecutionService {
   }
 
   /** HTTP / mock 取值是同步的：直接以終態落盤，所有取值都有審計（§6.5）。 */
-  recordSync({ action, object = null, inputs = {}, principal, askId = null, dryRun = false, verdict, reason = null, detail = null, result = null, request = null }) {
+  recordSync({ action, object = null, inputs = {}, principal, access = null, askId = null, dryRun = false, verdict, reason = null, detail = null, result = null, request = null }) {
     const now = this.now();
     const id = newId(now);
     const exec = {
@@ -345,6 +372,7 @@ export class ExecutionService {
       kind: 'fetch',
       dryRun: !!dryRun,
       askId: askId || null,
+      access,
       actionId: action.id,
       actionName: action.name,
       actionHash: actionHash(action),
@@ -496,6 +524,8 @@ export class ExecutionService {
     const ctx = this.resolve(exec);
     if (!ctx) return;
     const { action, pipeline, client } = ctx;
+    const unauthorized = () => exec.kind === 'fetch' && this.authorize && !this.authorize(exec);
+    if (unauthorized()) return this.finish(exec, 'rejected', { reason: 'access_revoked' });
     exec.attempts += 1;
     const rp = pipeline.rpa || {};
     try {
@@ -506,6 +536,10 @@ export class ExecutionService {
       if (Number(scene.publishedRevision) !== action.rpa.revision) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('場景已發布 v{actual}，Action 審閱的是 v{expected}；請負責人審閱新版本'), { actual: scene.publishedRevision, expected: action.rpa.revision }) });
       const { contentHash, contract } = await this.contractFor(pipeline, action);
       if (contentHash && contentHash !== action.rpa.contentHash) return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('v{n} 的內容雜湊與審閱時不同（{actual} ≠ {expected}）'), { n: action.rpa.revision, actual: contentHash.slice(0, 12), expected: String(action.rpa.contentHash).slice(0, 12) }) });
+      if (exec.tableProtocol) {
+        exec.tableProtocol = confirmedTable(exec.tableProtocol, action, { contract, contentHash });
+        if (!exec.tableProtocol.confirmed) this.logger.warn?.(`[knowledge] 管道 ${pipeline.id} 登記了 SQL 表格場景 ${action.rpa.sceneId}，但 v${action.rpa.revision} 的契約對不上（${exec.tableProtocol.missing.join('、')}），照原來的規則判定`);
+      }
       // 受理之後策略可能變了；讀到契約後再認一次改了 ID 的寫入場景
       const write = this.store.writeSceneProblem?.({ ...action, contract });
       if (write) return this.finish(exec, 'rejected', { reason: 'write_scene', detail: write.message });
@@ -526,6 +560,8 @@ export class ExecutionService {
       if (rp.target) body.target = rp.target;
       if (rp.workerId) body.workerId = rp.workerId;
       const sceneId = action.rpa.sceneId;
+      // 讀場景、契約和角色要時間：送出之前再核對一次權限
+      if (unauthorized()) return this.finish(exec, 'rejected', { reason: 'access_revoked' });
       let run;
       if (this.legacy.has(pipeline.id)) run = await client.createRun(sceneId, body);
       else {
@@ -634,8 +670,9 @@ export class ExecutionService {
   }
 
   /**
-   * 取值的判定（fetch-actions.md §6.4、§6.5）：運行要 passed、版本對得上、守衛全部滿足，才把出參整理成宣告的結果；
-   * 守衛不符時不返回任何數據（expect_failed）。取值不寫回知識。
+   * 取值的判定（fetch-actions.md §6.4～§6.6）：運行要 passed、版本對得上、守衛全部滿足，才把出參整理成宣告的結果；
+   * 守衛不符時不返回任何數據（expect_failed）。確認過 SQL 表格協議的，先查原始表格的結構（result_invalid），
+   * 零行又沒有表頭時不比固定列名。取值不寫回知識。
    */
   async judgeFetch(exec, run) {
     const status = run.status;
@@ -648,7 +685,13 @@ export class ExecutionService {
     }
     const output = run.output && typeof run.output === 'object' ? run.output : {};
     const object = { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator };
-    const checked = evaluateExpect(exec.spec, output, { object, groups: exec.groups, input: exec.callerInputs || {} });
+    let check = exec.spec.check;
+    if (exec.tableProtocol?.confirmed) {
+      const problem = tableProblem(output, exec.tableProtocol);
+      if (problem) return this.finish(exec, 'done', { verdict: 'failed', reason: 'result_invalid', detail: problem });
+      check = { ...check, expect: expectFor(check?.expect || [], output, exec.tableProtocol) };
+    }
+    const checked = evaluateExpect({ check }, output, { object, groups: exec.groups, input: exec.callerInputs || {} });
     if (!checked.ok) {
       const detail = checked.failures.map(f => msg(tk('{output}：期望 {expected}，實際 {actual}'), { output: f.output, expected: JSON.stringify(f.expected), actual: JSON.stringify(f.actual) }));
       return this.finish(exec, 'done', { verdict: 'failed', reason: 'expect_failed', detail, failures: checked.failures });
@@ -677,6 +720,9 @@ export class ExecutionService {
     }
   }
 }
+
+/** 這條執行是不是這個身份發起的，或它調用時直接用了這條結果（合併、快取）。 */
+export const calledBy = (exec, id) => exec.requestedBy?.id === id || (exec.sharedWith || []).some(x => x.id === id);
 
 /** 給 API 返回的精簡視圖。 */
 export function executionView(exec) {

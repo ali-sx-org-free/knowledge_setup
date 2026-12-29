@@ -138,17 +138,47 @@ export function adminRouter(ctx) {
   });
 
   // ---- API 金鑰
-  r.get('/keys', requireAdmin, (req, res) => res.json({ data: ctx.settings.listApiKeys() }));
-  r.post('/keys', requireAdmin, (req, res) => res.status(201).json({ data: ctx.settings.createApiKey(req.body || {}) }));
+  // 每把金鑰帶取值授權的計數（fetchGrantCounts）；清單和狀態見 GET /keys/{id}/fetch-grants
+  const keyOf = id => {
+    const k = ctx.settings.apiKeyById(id);
+    if (!k) throw new HttpError(404, tr('找不到該金鑰'), 'not_found');
+    return k;
+  };
+  const withCounts = k => ({ ...k, fetchGrantCounts: ctx.access.counts(keyOf(k.id)) });
+  r.get('/keys', requireAdmin, (req, res) => res.json({ data: ctx.settings.listApiKeys().map(withCounts) }));
+  r.post('/keys', requireAdmin, (req, res) => {
+    const { name, kind, role, scopes, fetchActionGrants } = req.body || {};
+    const change = fetchActionGrants === undefined ? null : ctx.access.plan({ kind, role }, fetchActionGrants, req.principal);
+    const key = ctx.settings.createApiKey({ name, kind, role, scopes, fetchGrants: change?.next });
+    try { if (change) ctx.access.record(key, change, req.principal); } catch (err) { ctx.settings.deleteApiKey(key.id); throw err; }
+    res.status(201).json({ data: withCounts(key) });
+  });
+  // 取值 Action 的單獨授權（docs/api/fetch-grants.md）：每個 Action 對這把「智能體 + 消費者」金鑰的狀態；發放新金鑰時用不帶金鑰的那個
+  r.get('/fetch-grants', requireAdmin, (req, res) => res.json({ data: ctx.access.overview() }));
+  r.get('/keys/:id/fetch-grants', requireAdmin, (req, res) => res.json({ data: ctx.access.overview(keyOf(req.params.id)) }));
+  // 變更記錄：金鑰刪掉以後照樣查得到
+  r.get('/keys/:id/fetch-grants/history', requireAdmin, (req, res) => res.json({ data: ctx.access.history(req.params.id) }));
   // 只改傳入的欄位：{ disabled } 停用 / 啟用；{ scopes: ['assertions:confirm', 'docs:publish', 'actions:register', …] } 是完整的附加權限列表（授予、收回都傳完整列表），{ scopes: [] } 全部收回；{ grant: [], revoke: [] } 只加、只減列出的，其他保留
+  // { fetchActionGrants: { grant, revoke, confirmReadOnly, etag } } 是取值 Action 的單獨授權，和 scopes 分開：改 scopes 不會動到它
   r.patch('/keys/:id', requireAdmin, (req, res) => {
-    const { disabled, scopes, grant, revoke } = req.body || {};
+    const { disabled, scopes, grant, revoke, fetchActionGrants } = req.body || {};
+    if (fetchActionGrants !== undefined) {
+      if ([disabled, scopes, grant, revoke].some(x => x !== undefined)) throw new HttpError(400, tr('fetchActionGrants 要單獨提交，不能和其他欄位一起改'), 'invalid_input');
+      // 先算好整批再寫（中間沒有等待，不會和另一個請求交錯）；記錄寫不下來就不改
+      const target = keyOf(req.params.id);
+      const { next, ...changes } = ctx.access.plan(target, fetchActionGrants, req.principal);
+      ctx.access.record(target, { next, ...changes }, req.principal);
+      const saved = ctx.settings.updateApiKey(target.id, { fetchGrants: next });
+      return res.json({ data: { ...withCounts(saved), fetchGrantChanges: changes } });
+    }
     if ([disabled, scopes, grant, revoke].every(x => x === undefined)) throw new HttpError(400, tr('請提供 disabled 或 scopes'), 'invalid_input');
     const key = ctx.settings.updateApiKey(req.params.id, { disabled, scopes, grant, revoke });
     if (scopes !== undefined || grant !== undefined || revoke !== undefined) ctx.logger?.log?.(`[knowledge] ${tr('金鑰 {id} 的附加權限：{scopes}', { id: key.id, scopes: key.scopes.join(', ') || '—' })}`);
-    res.json({ data: key });
+    res.json({ data: withCounts(key) });
   });
   r.delete('/keys/:id', requireAdmin, (req, res) => {
+    const key = keyOf(req.params.id);
+    ctx.access.record(key, { dropped: (key.fetchGrants || []).map(g => g.actionId) }, req.principal);
     ctx.settings.deleteApiKey(req.params.id);
     res.json({ data: { ok: true } });
   });

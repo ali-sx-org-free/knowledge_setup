@@ -183,6 +183,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **結果有結構。** 單值、一條記錄或表格；只返回宣告的欄位，有行數上限；狀態碼和倉庫代碼按 Action 裡的對照或附件翻譯成名稱；`private` 欄位不交給模型。數值只在執行記錄裡保留 24 小時，什麼都不寫進 Git。
 - **問答先規劃再取值。** 候選是命中主體掛著的取值 Action，以及問題裡出現了它的參數格式的 Action；配置了模型時由模型挑選，否則按規則打分。一次最多 3 個取值，其中 RPA 最多 2 個。`/ask` 預設最多等 20 秒（`wait` 可調）：沒等到時先答不需要實時數據的部分，`status` 是 `fetching`，按 `retryAfterMs` 讀 `GET /api/v1/asks/{askId}`；缺參數時 `status` 是 `need_inputs`，列出可選值，帶上 `inputs` 重問。實時值的引用寫成〔ACT-0028·實時·12-20 10:32〕，沒有層級；取不到就說取不到。動態問題沒有能用的取值 Action 時記缺口「缺取值 Action」。
 - **智能體直接調用。** `GET /api/v1/actions/catalog` 查能用的取值 Action（能回答的問題、入參和可選值、返回欄位）；`POST /api/v1/actions/{id}/invoke` 調用，RPA 沒等到時返回 202 和輪詢地址。同一組參數 60 秒內走快取；每把金鑰每分鐘有次數上限（RPA 預設 20，HTTP 120）。
+- **給一把消費者金鑰單獨開放。** 門檻為貢獻者的取值 Action，管理員可以在 **接入 › API 金鑰 › 取值授權** 逐把「智能體 + 消費者」金鑰增加或收回：角色和 Action 的門檻不變，下一次請求就生效；查詢內容變了要重新確認。說明見 [docs/api/fetch-grants.md](docs/api/fetch-grants.md)。
 - **在後台建。** **動力層 › 場景目錄** 裡場景的 **詳情** › **新建取值 Action** 打開取值編輯器：查詢（SQL 即時檢查和代入示例）、調用者入參、返回欄位（試取值後從返回的列生成）、守衛、試取值與試問。主體頁、客體頁有「實時查詢」一節。**設定 › 自然語言** 可以關掉「實時數據交給模型組織答案」，關掉後有實時值的問答改用規則模板。
 - **現有的校驗 Action 直接轉成取值。** 在 **動力層 › Action** 勾選後點 **轉成取值**：ID、場景、定位和「等於」守衛不變，證據、排程和數據欄位上的「非空」守衛去掉，只讀確認要重做。表結構這類沒有調用者入參的可以整組 **轉成取值並確認只讀**（一次 Git 提交）；SQL 取樣這類要逐個打開編輯器寫查詢條件、挑返回欄位；預發環境的不預設勾選；還有沒結束的執行時拒絕。API 是 `POST /api/v1/actions/convert-plan` 和 `POST /api/v1/actions/convert`（授權金鑰要逐個附計劃的 `reviewVersion`）。
 
@@ -191,6 +192,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 會寫入數據的 RPA 場景不能登記成校驗或取值，問答也不會調用它。要用時走另一條流程，預設關閉，完整說明見 [docs/api/action-write.md](docs/api/action-write.md)。
 
 - **先由運維批准場景。** 策略檔（`KNOWLEDGE_WRITE_POLICY_FILE`）寫明場景版本、目標專案、表名規則、生命週期、來源表和查詢上限；沒有策略、格式不對或摘要對不上就不接受任何寫入。後台和 API 都不能改它。
+- **上線照 [§10](docs/api/action-write.md#10-上線步驟) 做。** 先列出所有會寫入的場景，再批准其中一個、授權、驗收。`scripts/write-policy.js` 檢查和合併策略檔，`scripts/write-accept.js` 用項目金鑰驗收，只做預檢，不建表。
 - **註冊、發布、執行是三項權限。** 後兩項是 `actions:publish-write` 和 `actions:execute-write`，在 **接入 › API 金鑰** 的 **寫入權限** 單獨授予；已有的金鑰和負責人不會自動得到。
 - **先預檢再發布。** **動力層 › 場景目錄** 裡標「寫入場景」的一行，點 **新建寫入 Action**：存為草稿，或 **預檢** 後 **確認受控寫入並發布**。
 - **每次執行都要重新輸入表名。** 試跑草稿也會真的建表。同一張表只能提交一次；斷線或重啟時不自動重送，標「提交結果不明」，由人核對。主要結果是任務實例 ID，最終狀態要另外查。
@@ -269,6 +271,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 | 動態值不存儲，經取值 Action 實時獲取，只讀 | `src/services/actions.js` |
 | 受控寫入：伺服器上的可信策略、單條 SELECT 檢查、預檢與發布審核、每次重新輸入表名、只派發一次、結果不明等人核對（[設計與接口](docs/api/action-write.md)） | `src/store/write-policy.js`、`src/store/write-sql.js`、`src/store/write-action.js`、`src/services/writes.js`、`web/assets/write.js` |
 | 取值 Action：調用者入參、SQL 模板、結構化結果、RPA 取值、問答規劃與輪詢、校驗 → 取值轉換（[設計](docs/design/fetch-actions.md)） | `src/store/fetch-spec.js`、`src/services/fetch.js`、`src/services/ask.js`、`src/services/fetch-convert.js`、`web/assets/fetch.js` |
+| 取值授權：逐把消費者智能體金鑰增加取值 Action 的調用權，統一判定、收回後不再返回結果、變更記錄（[說明](docs/api/fetch-grants.md)） | `src/services/fetch-access.js`、`src/api/admin.js`、`web/assets/fetch-grants.js` |
 | RPA 管道與校驗 Action：場景契約、草稿、版本鎖定、異步執行與判定、寫回前的過期檢查 | `src/store/rpa.js`、`src/services/rpa.js`、`src/services/executions.js`、`KnowledgeStore.applyExecutionResult` |
 | 註冊和修改 Action 只限負責人，除非管理員在「智能體 + 貢獻者」金鑰上疊加 `actions:register`（dryRun 後必須附審閱版本，啟用時向 RPA 核對版本與映射；管道本身仍只限負責人，見 [授權註冊](docs/api/action-register.md)） | `actionMode`、`planAction`、`upsertAction`、`requireActionRegister` |
 | 智能體使用規約 6 步（解析、動態值、按層級、引用、未收錄、反饋） | `src/services/ask.js` |
