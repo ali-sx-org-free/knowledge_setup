@@ -50,6 +50,7 @@ export const EXECUTION_REASONS = {
   rpa_timed_out: tk('RPA 運行逾時'),
   rpa_cancelled: tk('RPA 運行已取消'),
   write_scene: tk('場景會寫入數據，不能當作只讀執行'),
+  access_revoked: tk('派發前重新核對：調用者已沒有調用這個 Action 的權限'),
   internal_error: tk('知識庫內部錯誤'),
   http_failed: tk('管道返回錯誤'),
   result_invalid: tk('返回結果無法整理成宣告的形狀')
@@ -73,6 +74,8 @@ export class ExecutionService {
     Object.assign(this, { store, dir, env, fetchImpl, logger, tickMs, minPollMs, backoffMs, retentionDays, maxRecords, fetchKeepHours, now });
     // 取值結果的代碼翻譯（附件查表）：result → { 欄位名: Map }；由取值服務提供（services/fetch.js）
     this.lookups = lookups;
+    // 取值派發前再核對權限：exec → 還能不能派發；由取值服務提供（services/fetch.js 的 canDispatch）
+    this.authorize = null;
     this.waiters = new Map();
     this.records = new Map();
     this.busy = new Set();
@@ -157,7 +160,7 @@ export class ExecutionService {
     const states = state ? String(state).split(',') : null;
     return [...this.records.values()]
       .filter(e => (!itemId || e.target.itemId === itemId) && (!actionId || e.actionId === actionId) && (!pipelineId || e.pipelineId === pipelineId) && (!states || states.includes(e.state)) && (!runId || e.rpa?.runId === runId)
-        && (!kind || (e.kind || 'validate') === kind) && (!askId || e.askId === askId) && (!requestedBy || e.requestedBy?.id === requestedBy))
+        && (!kind || (e.kind || 'validate') === kind) && (!askId || e.askId === askId) && (!requestedBy || calledBy(e, requestedBy)))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
       .slice(0, Math.min(500, Math.max(1, Number(limit) || 50)));
   }
@@ -208,6 +211,23 @@ export class ExecutionService {
 
   cachedContract(pipeline, action) {
     return this.contracts.get(`${pipeline.id}|${pipeline.baseUrl}|${action.rpa.sceneId}|${action.rpa.revision}`)?.contract || null;
+  }
+
+  /**
+   * 另一把金鑰也調用了同一個取值，直接用了這條記錄：合併進行中的執行（via: joined），或命中快取（via: cache）。
+   * 記在 sharedWith：審計看得到它也拿到了結果，它也能讀這條記錄。同一把金鑰只記一項，累計次數。
+   */
+  share(id, principal, { access = null, via }) {
+    const exec = this.records.get(id);
+    if (!exec || !principal?.id || (via === 'joined' && exec.requestedBy?.id === principal.id)) return;
+    const at = nowIso(this.now());
+    const prev = (exec.sharedWith ||= []).find(x => x.id === principal.id);
+    if (prev) {
+      const recent = Date.parse(at) - Date.parse(prev.lastAt) < 60000;
+      Object.assign(prev, { access, lastAt: at, count: prev.count + 1 });
+      if (recent) return; // 一分鐘內反覆命中快取，不必每次落盤
+    } else exec.sharedWith.push({ id: principal.id, kind: principal.kind, name: principal.name || null, access, via, at, lastAt: at, count: 1 });
+    this.save(exec);
   }
 
   /** 這裡只跑只讀的 Action：寫入種類、已知的寫入場景、寫入語句一律不受理。 */
@@ -279,14 +299,17 @@ export class ExecutionService {
    * 受理一次 RPA 取值（設計 fetch-actions.md §6.5）。權限、入參檢查、限流和快取都在調用者（services/fetch.js）完成。
    * 同一個（Action, 配置雜湊, 客體, 入參）已有未結束的執行時共用那個（deduped: true）。SQL 入參在這裡渲染並記下。
    */
-  startFetch({ action, object = null, inputs = {}, principal, dryRun = false, askId = null, adhoc = false }) {
+  startFetch({ action, object = null, inputs = {}, principal, access = null, dryRun = false, askId = null, adhoc = false }) {
     const pipeline = this.store.pipelines.get(action.pipelineId);
     if (pipeline?.type !== 'rpa') throw new RuleError(tr('Action {id} 的管道不是 RPA 管道', { id: action.id }), 422, 'pipeline_missing');
     this.assertReadOnly(action);
     const hash = actionHash(action);
     const fetchKey = `${action.id}|${hash}|${object?.id || ''}|${JSON.stringify(Object.keys(inputs).sort().map(k => [k, inputs[k]]))}`;
     if (!dryRun) {
-      for (const e of this.records.values()) if (e.kind === 'fetch' && !e.dryRun && !terminal(e.state) && e.fetchKey === fetchKey) return { execution: e, deduped: true };
+      for (const e of this.records.values()) if (e.kind === 'fetch' && !e.dryRun && !terminal(e.state) && e.fetchKey === fetchKey) {
+        this.share(e.id, principal, { access: access?.by, via: 'joined' });
+        return { execution: e, deduped: true };
+      }
     }
     const groups = parseLocator(action, object?.locator);
     const rendered = renderSceneInputs(action, { object, groups, input: inputs }, this.cachedContract(pipeline, action));
@@ -299,6 +322,7 @@ export class ExecutionService {
       kind: 'fetch',
       dryRun: !!dryRun,
       askId: askId || null,
+      access,
       fetchKey,
       actionId: action.id,
       actionName: action.name,
@@ -337,7 +361,7 @@ export class ExecutionService {
   }
 
   /** HTTP / mock 取值是同步的：直接以終態落盤，所有取值都有審計（§6.5）。 */
-  recordSync({ action, object = null, inputs = {}, principal, askId = null, dryRun = false, verdict, reason = null, detail = null, result = null, request = null }) {
+  recordSync({ action, object = null, inputs = {}, principal, access = null, askId = null, dryRun = false, verdict, reason = null, detail = null, result = null, request = null }) {
     const now = this.now();
     const id = newId(now);
     const exec = {
@@ -345,6 +369,7 @@ export class ExecutionService {
       kind: 'fetch',
       dryRun: !!dryRun,
       askId: askId || null,
+      access,
       actionId: action.id,
       actionName: action.name,
       actionHash: actionHash(action),
@@ -496,6 +521,8 @@ export class ExecutionService {
     const ctx = this.resolve(exec);
     if (!ctx) return;
     const { action, pipeline, client } = ctx;
+    const unauthorized = () => exec.kind === 'fetch' && this.authorize && !this.authorize(exec);
+    if (unauthorized()) return this.finish(exec, 'rejected', { reason: 'access_revoked' });
     exec.attempts += 1;
     const rp = pipeline.rpa || {};
     try {
@@ -526,6 +553,8 @@ export class ExecutionService {
       if (rp.target) body.target = rp.target;
       if (rp.workerId) body.workerId = rp.workerId;
       const sceneId = action.rpa.sceneId;
+      // 讀場景、契約和角色要時間：送出之前再核對一次權限
+      if (unauthorized()) return this.finish(exec, 'rejected', { reason: 'access_revoked' });
       let run;
       if (this.legacy.has(pipeline.id)) run = await client.createRun(sceneId, body);
       else {
@@ -677,6 +706,9 @@ export class ExecutionService {
     }
   }
 }
+
+/** 這條執行是不是這個身份發起的，或它調用時直接用了這條結果（合併、快取）。 */
+export const calledBy = (exec, id) => exec.requestedBy?.id === id || (exec.sharedWith || []).some(x => x.id === id);
 
 /** 給 API 返回的精簡視圖。 */
 export function executionView(exec) {

@@ -209,7 +209,7 @@ export class Settings {
     return out;
   }
 
-  createApiKey({ name, kind, role, scopes }) {
+  createApiKey({ name, kind, role, scopes, fetchGrants = [] }) {
     if (!['human', 'agent', 'pipeline'].includes(kind)) throw Object.assign(new Error(tr('{field} 必須為 {values}', { field: 'kind', values: 'human / agent / pipeline' })), { status: 400, code: 'invalid_input' });
     if (!['consumer', 'contributor', 'owner'].includes(role)) throw Object.assign(new Error(tr('{field} 必須為 {values}', { field: 'role', values: 'consumer / contributor / owner' })), { status: 400, code: 'invalid_input' });
     if (role === 'owner' && kind !== 'human') throw Object.assign(new Error(tr('負責人（owner）只能是人；智能體不能晉升知識')), { status: 400, code: 'owner_must_be_human' });
@@ -217,15 +217,15 @@ export class Settings {
     const granted = this.normalizeScopes(scopes, kind, role);
     const secret = 'kk_' + crypto.randomBytes(24).toString('base64url');
     const id = (kind === 'agent' ? 'agent-' : kind === 'pipeline' ? 'pipe-' : 'user-') + crypto.randomBytes(4).toString('hex');
-    const record = { id, name: String(name).trim(), kind, role, hash: sha256(secret), prefix: secret.slice(0, 9), createdAt: new Date().toISOString(), lastUsedAt: null, disabled: false, scopes: granted, ...(granted.length ? { scopesUpdatedAt: new Date().toISOString() } : {}) };
+    const record = { id, name: String(name).trim(), kind, role, hash: sha256(secret), prefix: secret.slice(0, 9), createdAt: new Date().toISOString(), lastUsedAt: null, disabled: false, scopes: granted, ...(granted.length ? { scopesUpdatedAt: new Date().toISOString() } : {}), ...(fetchGrants.length ? { fetchGrants } : {}) };
     this.data.apiKeys.push(record);
     this.save();
     return { ...this.publicKey(record), secret };
   }
 
   publicKey(k) {
-    const { hash, ...rest } = k;
-    return { ...rest, scopes: Array.isArray(k.scopes) ? k.scopes : [] };
+    const { hash, fetchGrants, ...rest } = k;
+    return { ...rest, scopes: Array.isArray(k.scopes) ? k.scopes : [], fetchGrants: (fetchGrants || []).map(g => ({ actionId: g.actionId, at: g.at, by: g.by })) };
   }
 
   listApiKeys() {
@@ -260,8 +260,9 @@ export class Settings {
   /**
    * 修改金鑰：只改傳入的欄位（disabled、scopes）。scopes 是完整列表，[] 表示收回全部附加權限；立即生效。
    * grant / revoke 只加、只減列出的權限，其他權限按保存當下的列表保留（兩個人同時改不會互相蓋掉）。
+   * fetchGrants 是取值 Action 的單獨授權，和 scopes 分開存；由 services/fetch-access.js 的 plan 按差量算好，沒有傳就不動。
    */
-  updateApiKey(id, { disabled, scopes, grant, revoke } = {}) {
+  updateApiKey(id, { disabled, scopes, grant, revoke, fetchGrants } = {}) {
     const k = this.data.apiKeys.find(x => x.id === id);
     if (!k) throw Object.assign(new Error(tr('找不到該金鑰')), { status: 404, code: 'not_found' });
     if (scopes === undefined && (grant !== undefined || revoke !== undefined)) {
@@ -275,7 +276,10 @@ export class Settings {
       if (JSON.stringify(next) !== JSON.stringify(k.scopes || [])) k.scopesUpdatedAt = new Date().toISOString();
       k.scopes = next;
     }
-    this.save();
+    const before = k.fetchGrants;
+    if (fetchGrants) k.fetchGrants = fetchGrants;
+    // 存不下來就退回原樣：不能只在記憶體裡生效
+    try { this.save(); } catch (err) { if (fetchGrants) k.fetchGrants = before; throw err; }
     return this.publicKey(k);
   }
 

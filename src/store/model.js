@@ -162,6 +162,10 @@ export const canManageDocs = principal => principal?.kind === 'agent' && princip
 export const isDocOwner = principal => !!principal && ((principal.kind === 'human' && (principal.isAdmin || principal.role === 'owner')) || canManageDocs(principal));
 /** 疊加了註冊權限的「智能體 + 貢獻者」金鑰（授權註冊 Action）。 */
 export const canDelegateRegister = principal => principal?.kind === 'agent' && principal.role === 'contributor' && hasScope(principal, SCOPE_REGISTER_ACTIONS);
+/** 角色的高低：Action 的調用門檻（permission）按它比較。 */
+export const ROLE_RANK = { consumer: 0, contributor: 1, owner: 2 };
+/** 能單獨授權調用取值 Action 的金鑰（docs/api/fetch-grants.md）：「智能體 + 消費者」。其他角色按 Action 的門檻，不用授權。 */
+export const canHoldFetchGrants = key => key?.kind === 'agent' && key.role === 'consumer';
 /** 寫入 Action 的發布、執行：管理員，或單獨授予了這一項的「智能體 + 貢獻者」「人 + 負責人」金鑰。人類負責人不自帶。 */
 const holdsWrite = (p, scope) => !!p && (p.isAdmin === true || (hasScope(p, scope) && ((p.kind === 'agent' && p.role === 'contributor') || (p.kind === 'human' && p.role === 'owner'))));
 export const canPublishWrite = principal => holdsWrite(principal, SCOPE_PUBLISH_WRITE);
