@@ -140,12 +140,12 @@ export function adminRouter(ctx) {
   // ---- API 金鑰
   r.get('/keys', requireAdmin, (req, res) => res.json({ data: ctx.settings.listApiKeys() }));
   r.post('/keys', requireAdmin, (req, res) => res.status(201).json({ data: ctx.settings.createApiKey(req.body || {}) }));
-  // 只改傳入的欄位：{ disabled } 停用 / 啟用；{ scopes: ['assertions:confirm', 'docs:publish', 'actions:register', …] } 是完整的附加權限列表（授予、收回都傳完整列表），{ scopes: [] } 全部收回
+  // 只改傳入的欄位：{ disabled } 停用 / 啟用；{ scopes: ['assertions:confirm', 'docs:publish', 'actions:register', …] } 是完整的附加權限列表（授予、收回都傳完整列表），{ scopes: [] } 全部收回；{ grant: [], revoke: [] } 只加、只減列出的，其他保留
   r.patch('/keys/:id', requireAdmin, (req, res) => {
-    const { disabled, scopes } = req.body || {};
-    if (disabled === undefined && scopes === undefined) throw new HttpError(400, tr('請提供 disabled 或 scopes'), 'invalid_input');
-    const key = ctx.settings.updateApiKey(req.params.id, { disabled, scopes });
-    if (scopes !== undefined) ctx.logger?.log?.(`[knowledge] ${tr('金鑰 {id} 的附加權限：{scopes}', { id: key.id, scopes: key.scopes.join(', ') || '—' })}`);
+    const { disabled, scopes, grant, revoke } = req.body || {};
+    if ([disabled, scopes, grant, revoke].every(x => x === undefined)) throw new HttpError(400, tr('請提供 disabled 或 scopes'), 'invalid_input');
+    const key = ctx.settings.updateApiKey(req.params.id, { disabled, scopes, grant, revoke });
+    if (scopes !== undefined || grant !== undefined || revoke !== undefined) ctx.logger?.log?.(`[knowledge] ${tr('金鑰 {id} 的附加權限：{scopes}', { id: key.id, scopes: key.scopes.join(', ') || '—' })}`);
     res.json({ data: key });
   });
   r.delete('/keys/:id', requireAdmin, (req, res) => {

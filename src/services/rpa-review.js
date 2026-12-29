@@ -3,6 +3,7 @@
 // 審閱的是「場景的新版本仍然只讀」，所以按場景分組：同一組只看一次版本差異，一次採用。
 import { conformance } from './rpa.js';
 import { templateRefs } from '../store/rpa.js';
+import { WRITE_KIND } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 
 /**
@@ -17,6 +18,11 @@ export function reviewState(action, scene) {
   if (scene === null) return 'scene_missing';
   if (scene.archived) return 'archived';
   if (!scene.publishedRevision) return 'unpublished';
+  // 寫入 Action 不走只讀審閱：狀態另外命名，批量審閱（REVIEWABLE）不會列入
+  if (action.kind === WRITE_KIND) {
+    if (action.enabled === false || action.review?.controlledWrite !== true) return 'write_draft';
+    return scene.publishedRevision === action.rpa.revision ? 'current' : 'write_outdated';
+  }
   if (action.review?.readOnly !== true) return 'draft';
   return scene.publishedRevision === action.rpa.revision ? 'current' : 'outdated';
 }
@@ -107,14 +113,16 @@ export function actionDrift(action, contract, number) {
 /**
  * 審閱計劃：把要審閱的 Action 按（管道, 場景）分組，每組讀一次場景與目前發布版本的契約，
  * 對每個舊版本給出差異，對每個 Action 檢查映射。只讀 RPA，不寫知識庫。
- *   clientOf(pipeline) → RpaClient
+ *   clientOf(pipeline) → RpaClient；writeProblem(spec) → 會寫入數據的場景（store.writeSceneProblem），不能走只讀審閱
  */
-export async function reviewPlan({ actions, pipelines, clientOf }) {
+export async function reviewPlan({ actions, pipelines, clientOf, writeProblem = () => null }) {
   const skipped = [];
   const byKey = new Map();
   for (const a of actions) {
     const p = pipelines.get(a.pipelineId);
     if (!a.rpa || p?.type !== 'rpa') { skipped.push({ id: a.id, code: 'not_rpa_action', reason: tr('Action {id} 不是 RPA Action', { id: a.id }) }); continue; }
+    const write = writeProblem(a);
+    if (write) { skipped.push({ id: a.id, code: write.code, reason: write.message }); continue; }
     const key = `${p.id}\u0000${a.rpa.sceneId}`;
     if (!byKey.has(key)) byKey.set(key, { pipeline: p, sceneId: a.rpa.sceneId, actions: [] });
     byKey.get(key).actions.push(a);
@@ -157,6 +165,14 @@ export async function reviewPlan({ actions, pipelines, clientOf }) {
     }
     g.contentHash = target.revision.contentHash;
     g.contract = target.contract;
+    // 新版本的內容或契約和已知的寫入場景一樣：整組不能採用
+    const write = writeProblem({ rpa: { sceneId, contentHash: g.contentHash }, contract: g.contract });
+    if (write) {
+      g.errorCode = write.code;
+      g.error = write.message;
+      g.actions = list.map(a => entry(a, state(a)));
+      continue;
+    }
     if (!roleCache.has(pipeline.id)) roleCache.set(pipeline.id, await client.roles().then(x => (Array.isArray(x) ? x : x?.roles || [])).catch(() => null));
     g.conformance = conformance(scene, target.contract, roleCache.get(pipeline.id));
     const froms = [...new Set(list.filter(a => a.rpa.revision !== g.to).map(a => a.rpa.revision))].sort((x, y) => x - y);
