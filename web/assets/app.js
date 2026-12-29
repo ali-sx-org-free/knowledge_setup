@@ -18,6 +18,7 @@ import { registerListPages } from './lists.js';
 import { registerUsecasePages, subjectUsecasesPanel, codeReposPanel, parseCodeRepos } from './usecases.js';
 import { registerPowerPages } from './power.js';
 import { writeExecutionHtml, writeExecutionOps, writeVerdictPill } from './write.js';
+import { openFetchGrants, grantPicker, grantCountHtml, canHoldGrants, callersHtml } from './fetch-grants.js';
 import { answerHtml, valueCell, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
 import { openPalette, setupPalette } from './palette.js';
 import { registerPublicQaPages, canSeePublicQa, qaMembershipHtml, publicQaDashboardPanel } from './public-qa.js';
@@ -697,7 +698,7 @@ const statePill = (map, k) => (map[k] ? pill(t(map[k][0]), map[k][1]) : pill(k))
 const execState = e => `${statePill(EXEC_STATE, e.state)}${e.kind === 'write' ? ` ${writeVerdictPill(e)}` : e.verdict ? ` ${statePill(VERDICT, e.verdict)}` : ''}`;
 const effectText = e => (e.kind === 'write' ? e.result?.instanceId || '—' : e.kind === 'fetch' ? (e.result ? t('{n} 行', { n: e.result.rowCount ?? 0 }) : '—') : e.effect ? mapText(EFFECT, e.effect) : '—');
 const callerParams = e => Object.entries(e.callerInputs || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(' ');
-const execTarget = e => (e.kind === 'write'
+const execTarget = e => (e.withheld ? tag(e.actionId) : e.kind === 'write'
   ? `${pill(t('寫入'), 'red')}${e.trial ? ` ${pill(t('試跑草稿'), 'amber')}` : ''} ${tag(e.actionId)}<span class="cell-sub mono">${esc(e.target.locator)}</span>`
   : e.kind === 'fetch'
   ? `${pill(t('取值'), 'green')}${e.dryRun ? ` ${pill(t('試取值'))}` : ''} ${tag(e.actionId)}<span class="cell-sub mono">${esc(callerParams(e) || e.target.locator || '')}${e.askId ? ` · ${esc(e.askId)}` : ''}</span>`
@@ -705,7 +706,7 @@ const execTarget = e => (e.kind === 'write'
 // 執行說明：有原因碼時用介面語言的原因說明，細節（RPA 原文、實際值）保持原樣
 // detailText 是服務端按請求語言給出的說明（舊記錄只有繁體原文 detail）
 const detailOf = e => e.detailText ?? e.detail ?? null;
-const execDetail = e => [e.reasonText, e.verdict === 'pass' || !e.reasonText ? detailOf(e) : null].filter(Boolean).join(t('；'));
+const execDetail = e => (e.withheld ? t('權限已收回，不再顯示內容') : [e.reasonText, e.verdict === 'pass' || !e.reasonText ? detailOf(e) : null].filter(Boolean).join(t('；')));
 
 function executionTable(list, { item = true } = {}) {
   const short = s => (s && s.length > 90 ? `${s.slice(0, 90)}…` : s || '');
@@ -729,7 +730,7 @@ function fetchExecutionHtml(e) {
     [t('狀態'), `${execState(e)}${e.terminal ? '' : ` <span class="muted">${t('（後台執行中，關閉此窗口不影響）')}</span>`}`],
     [t('說明'), esc(execDetail(e) || (e.terminal ? '—' : t('等待 RPA…')))],
     ['Action', `${tag(e.actionId)} ${esc(e.actionName || '')}${e.dryRun ? ` ${pill(t('試取值'))}` : ''}`],
-    [t('調用者'), `${esc(e.requestedBy?.name || e.requestedBy?.id || '—')}${e.askId ? ` · ${t('問答')} <span class="mono">${esc(e.askId)}</span>` : ''}`],
+    [t('調用者'), `${esc(e.requestedBy?.name || e.requestedBy?.id || '—')}${e.askId ? ` · ${t('問答')} <span class="mono">${esc(e.askId)}</span>` : ''}${callersHtml(e)}`],
     [t('參數'), `<span class="mono">${esc(callerParams(e) || '—')}</span>`]
   ];
   if (e.target?.objectId) rows.push([t('客體'), `${idLink(e.target.objectId)} <span class="mono muted">${esc(e.target.locator || '')}</span>`]);
@@ -937,15 +938,17 @@ PAGES.keys = async () => {
   const scopeChecks = (held = [], scopes = CONFIRM_SCOPES, legend = t('附加權限：允許確認為 L0')) => `<fieldset class="field-set" style="margin-top:12px"><legend>${esc(legend)}</legend>${scopes.map(([s, label]) => `<label class="check"><input type="checkbox" data-scope="${esc(s)}" ${held.includes(s) ? 'checked' : ''}> ${esc(t('{kind}（{scope}）', { kind: label, scope: s }))}</label>`).join('')}</fieldset>`;
   const checkedScopes = box => $$('input[data-scope]', box).filter(el => el.checked).map(el => el.dataset.scope);
   const heldScopes = k => [...confirmScopes(k), ...docScopes(k), ...(hasRegister(k) ? [REGISTER_SCOPE] : []), ...writeScopes(k), ...qaScopes(k)];
-  const scopeCell = k => (heldScopes(k).length ? `${heldScopes(k).map(s => pill(s, 'amber')).join(' ')}${k.scopesUpdatedAt ? `<span class="cell-sub">${esc(t('授予於 {time}', { time: fmtTime(k.scopesUpdatedAt) }))}</span>` : ''}` : '—');
-  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('角色：消費者只能讀取與問答；貢獻者可提交知識（最高 L1）；負責人（只能是人）可確認晉升、裁決衝突、判定失效。管道金鑰提交的知識按管道校驗結果直接定級。')} ${esc(confirmHelp)} ${esc(publishHelp)} ${esc(manageHelp)} ${esc(registerHelp)} ${esc(writeHelp)} ${esc(qaHelp)} ${esc(t('人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同，例如經 API 發布文檔（歷史標「經 API」）。'))}</p>${panel(t('API 金鑰（{n}）', { n: list.length }), table([t('名稱'), 'ID', t('類型'), t('角色'), t('附加權限'), t('前綴'), t('建立'), t('最近使用'), t('狀態'), t('操作')], list.map(k => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.id)}</td><td>${esc(kindName(k.kind))}</td><td>${esc(mapText(ROLE_TEXT, k.role))}</td><td>${scopeCell(k)}</td><td class="mono">${esc(k.prefix)}…</td><td>${fmtTime(k.createdAt)}</td><td>${ago(k.lastUsedAt)}</td><td>${k.disabled ? pill(t('已停用'), 'red') : pill(t('啟用'), 'green')}</td><td><div class="cell-actions">${!canGrant(k) && !confirmScopes(k).length ? '' : `<button class="text-btn scope-key" data-id="${esc(k.id)}">${t('確認權限')}</button>`}${!canGrant(k) && !docScopes(k).length ? '' : `<button class="text-btn publish-key" data-id="${esc(k.id)}">${t('文檔權限')}</button>`}${!canGrant(k) && !hasRegister(k) ? '' : `<button class="text-btn register-key" data-id="${esc(k.id)}">${t('Action 權限')}</button>`}${!canGrantQa(k) && !writeScopes(k).length ? '' : `<button class="text-btn write-key" data-id="${esc(k.id)}">${t('寫入權限')}</button>`}${!canGrantQa(k) && !qaScopes(k).length ? '' : `<button class="text-btn qa-key" data-id="${esc(k.id)}">${t('對外問答權限')}</button>`}<button class="text-btn toggle-key" data-id="${esc(k.id)}" data-disabled="${k.disabled ? '0' : '1'}">${k.disabled ? t('啟用') : t('停用')}</button><button class="text-btn del-key" data-id="${esc(k.id)}" style="color:var(--danger)">${t('刪除')}</button></div></td></tr>`), t('尚未發放金鑰')))}`;
-  $('#add-key').onclick = () => { modal(t('發放 API 金鑰'), `${field(t('名稱'), input('name', '', `required placeholder="${esc(t('例如：庫存域冷啟動智能體'))}"`))}<div class="field-pair">${field(t('類型'), select('kind', [['agent', t('智能體')], ['human', t('人')], ['pipeline', t('管道（自動同步）')]], 'agent'))}${field(t('角色'), select('role', [['contributor', t('貢獻者：生產 + 消費')], ['consumer', t('消費者：只讀與問答')], ['owner', t('負責人（僅限人）')]], 'contributor'))}</div><div id="confirm-scope-row">${scopeChecks()}<p class="muted" style="font-size:12px;margin-top:4px">${esc(confirmHelp)}</p>${scopeChecks([], DOC_SCOPES, t('附加權限：文檔庫'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(publishHelp)}</p><p class="muted" style="font-size:12px;margin-top:4px">${esc(manageHelp)}</p>${scopeChecks([], REGISTER_SCOPES, t('附加權限：允許註冊和綁定 Action'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(registerHelp)}</p></div><div id="qa-scope-row">${scopeChecks([], WRITE_SCOPE_LIST, t('附加權限：受控寫入'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(writeHelp)}</p>${scopeChecks([], QA_SCOPES, t('附加權限：對外問答'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(qaHelp)}</p></div>`, {
+  const scopeCell = k => (heldScopes(k).length ? `${heldScopes(k).map(s => pill(s, 'amber')).join(' ')}${k.scopesUpdatedAt ? `<span class="cell-sub">${esc(t('授予於 {time}', { time: fmtTime(k.scopesUpdatedAt) }))}</span>` : ''}` : grantCountHtml(k) || '—');
+  const grantHelp = t('取值授權加在「智能體 + 消費者」金鑰上：逐個增加門檻為貢獻者的取值 Action 的調用權，角色和 Action 的門檻都不變，隨時可以收回。');
+  content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('角色：消費者只能讀取與問答；貢獻者可提交知識（最高 L1）；負責人（只能是人）可確認晉升、裁決衝突、判定失效。管道金鑰提交的知識按管道校驗結果直接定級。')} ${esc(confirmHelp)} ${esc(publishHelp)} ${esc(manageHelp)} ${esc(registerHelp)} ${esc(writeHelp)} ${esc(qaHelp)} ${esc(grantHelp)} ${esc(t('人員金鑰（類型「人」）可以登入後台，也可以直接調用 API，權限與後台相同，例如經 API 發布文檔（歷史標「經 API」）。'))}</p>${panel(t('API 金鑰（{n}）', { n: list.length }), table([t('名稱'), 'ID', t('類型'), t('角色'), t('附加權限'), t('前綴'), t('建立'), t('最近使用'), t('狀態'), t('操作')], list.map(k => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.id)}</td><td>${esc(kindName(k.kind))}</td><td>${esc(mapText(ROLE_TEXT, k.role))}</td><td>${scopeCell(k)}</td><td class="mono">${esc(k.prefix)}…</td><td>${fmtTime(k.createdAt)}</td><td>${ago(k.lastUsedAt)}</td><td>${k.disabled ? pill(t('已停用'), 'red') : pill(t('啟用'), 'green')}</td><td><div class="cell-actions">${canHoldGrants(k) ? `<button class="text-btn fetch-key" data-id="${esc(k.id)}">${t('取值授權')}</button>` : ''}${!canGrant(k) && !confirmScopes(k).length ? '' : `<button class="text-btn scope-key" data-id="${esc(k.id)}">${t('確認權限')}</button>`}${!canGrant(k) && !docScopes(k).length ? '' : `<button class="text-btn publish-key" data-id="${esc(k.id)}">${t('文檔權限')}</button>`}${!canGrant(k) && !hasRegister(k) ? '' : `<button class="text-btn register-key" data-id="${esc(k.id)}">${t('Action 權限')}</button>`}${!canGrantQa(k) && !writeScopes(k).length ? '' : `<button class="text-btn write-key" data-id="${esc(k.id)}">${t('寫入權限')}</button>`}${!canGrantQa(k) && !qaScopes(k).length ? '' : `<button class="text-btn qa-key" data-id="${esc(k.id)}">${t('對外問答權限')}</button>`}<button class="text-btn toggle-key" data-id="${esc(k.id)}" data-disabled="${k.disabled ? '0' : '1'}">${k.disabled ? t('啟用') : t('停用')}</button><button class="text-btn del-key" data-id="${esc(k.id)}" style="color:var(--danger)">${t('刪除')}</button></div></td></tr>`), t('尚未發放金鑰')))}`;
+  $('#add-key').onclick = () => { let picker = null; modal(t('發放 API 金鑰'), `${field(t('名稱'), input('name', '', `required placeholder="${esc(t('例如：庫存域冷啟動智能體'))}"`))}<div class="field-pair">${field(t('類型'), select('kind', [['agent', t('智能體')], ['human', t('人')], ['pipeline', t('管道（自動同步）')]], 'agent'))}${field(t('角色'), select('role', [['contributor', t('貢獻者：生產 + 消費')], ['consumer', t('消費者：只讀與問答')], ['owner', t('負責人（僅限人）')]], 'contributor'))}</div><div id="confirm-scope-row">${scopeChecks()}<p class="muted" style="font-size:12px;margin-top:4px">${esc(confirmHelp)}</p>${scopeChecks([], DOC_SCOPES, t('附加權限：文檔庫'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(publishHelp)}</p><p class="muted" style="font-size:12px;margin-top:4px">${esc(manageHelp)}</p>${scopeChecks([], REGISTER_SCOPES, t('附加權限：允許註冊和綁定 Action'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(registerHelp)}</p></div><div id="qa-scope-row">${scopeChecks([], WRITE_SCOPE_LIST, t('附加權限：受控寫入'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(writeHelp)}</p>${scopeChecks([], QA_SCOPES, t('附加權限：對外問答'))}<p class="muted" style="font-size:12px;margin-top:4px">${esc(qaHelp)}</p></div><details id="fetch-grant-row" class="fg-new"><summary>${esc(t('附加權限：取值授權（選填，預設沒有）'))}</summary><p class="muted" style="font-size:12px;margin-top:4px">${esc(grantHelp)}</p><div id="fg-root"></div></details>`, {
     label: t('發放'),
     run: async () => {
       const box = $('#dialog-content');
       const form = formData(box);
       const chosen = checkedScopes(box);
-      const r = await post('/admin/api/keys', { ...form, scopes: canGrant(form) ? chosen : canGrantQa(form) ? chosen.filter(s => isQaScope(s) || isWriteScope(s)) : [] });
+      const fetchActionGrants = canHoldGrants(form) ? picker?.change() : null;
+      const r = await post('/admin/api/keys', { name: form.name, kind: form.kind, role: form.role, ...(fetchActionGrants ? { fetchActionGrants } : {}), scopes: canGrant(form) ? chosen : canGrantQa(form) ? chosen.filter(s => isQaScope(s) || isWriteScope(s)) : [] });
       modal(t('金鑰已發放'), `<p class="notice warn">${t('金鑰只顯示這一次，請立即保存。')}</p><div class="copy-row" style="margin-top:10px"><code id="new-secret">${esc(r.data.secret)}</code><button class="button" id="copy-secret">${t('複製')}</button></div><p class="muted" style="font-size:12px;margin-top:10px">${t('使用方式：{usage}；教程地址：{url}', { usage: `<code>Authorization: Bearer ${esc(r.data.prefix)}…</code>`, url: `<code>${esc(location.origin)}/api/v1/prompt</code>` })}</p>`);
       $('#copy-secret').onclick = () => copy(r.data.secret);
       PAGES.keys();
@@ -954,10 +957,17 @@ PAGES.keys = async () => {
   });
     // 附加權限只疊加在「智能體 + 貢獻者」上：其他組合不顯示勾選框
     const box = $('#dialog-content');
-    const sync = () => { const f = formData(box); $('#confirm-scope-row', box).hidden = !canGrant(f); $('#qa-scope-row', box).hidden = !canGrantQa(f); };
+    const sync = () => { const f = formData(box); $('#confirm-scope-row', box).hidden = !canGrant(f); $('#qa-scope-row', box).hidden = !canGrantQa(f); $('#fetch-grant-row', box).hidden = !canHoldGrants(f); };
     $$('select', box).forEach(el => el.addEventListener('change', sync));
     sync();
+    // 取值授權的清單展開時才讀
+    $('#fetch-grant-row', box).addEventListener('toggle', async () => {
+      if (picker) return;
+      picker = grantPicker($('#fg-root', box));
+      try { picker.load((await get('/admin/api/fetch-grants')).items); } catch (err) { picker = null; showError(err, box); }
+    });
   };
+  $$('.fetch-key').forEach(b => (b.onclick = () => openFetchGrants(list.find(x => x.id === b.dataset.id), { render }).catch(err => showError(err))));
   $$('.toggle-key').forEach(b => (b.onclick = async () => { await patch(`/admin/api/keys/${b.dataset.id}`, { disabled: b.dataset.disabled === '1' }); render(); }));
   // 授予、收回確認權限：勾選要保留的種類，保存時 PATCH 完整列表（其他附加權限保留），立即生效
   $$('.scope-key').forEach(b => (b.onclick = () => {
