@@ -1996,5 +1996,12 @@ export default {
   "LIMIT 必須在 1 到 {max} 之間": "LIMIT must be between 1 and {max}",
   "WHERE 的最外層不能用 OR：會繞過分區限制（可以把 OR 放進括號）": "The outermost level of WHERE cannot use OR: it would bypass the partition restriction (OR can go inside parentheses)",
   "WHERE 要有而且只有一個「{partition} = 常量」來指定分區": "WHERE must have exactly one “{partition} = constant” to specify the partition",
-  "分區 {partition} 的值「{value}」不符合 {pattern}": "Value “{value}” of partition {partition} does not match {pattern}"
+  "分區 {partition} 的值「{value}」不符合 {pattern}": "Value “{value}” of partition {partition} does not match {pattern}",
+  "rpa.sqlTableScenes 必須是場景 ID 的列表": "rpa.sqlTableScenes must be a list of scene IDs",
+  "{output} 必須是非負整數": "{output} must be a non-negative integer",
+  "{output} 必須是陣列": "{output} must be an array",
+  "第 {n} 個列名不是有效的文字": "Column name {n} is not valid text",
+  "rowCount 是 {count}，實際返回 {rows} 行": "rowCount is {count}, but {rows} rows were returned",
+  "返回了 {rows} 行，但沒有表頭": "{rows} rows were returned without a header",
+  "第 {n} 行的列數和表頭（{columns} 列）不一致": "Row {n} does not have the same number of columns as the header ({columns})"
 };

@@ -27,7 +27,17 @@ export function normalizeRpaBaseUrl(url) {
   return /\/agent-api\/v\d+$/.test(u) ? u : `${u}/agent-api/v1`;
 }
 
-/** 管道的 rpa 區塊：輪詢、期限、並發與執行位置。場景範圍、Worker 清單、權限範圍以 RPA 的 API 用戶端為準，不在這裡保存。 */
+/** 場景 ID 的列表：去掉重複；不是文字列表就拒絕。 */
+function sceneIds(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some(s => typeof s !== 'string' || !s.trim())) throw new RuleError(tr('rpa.sqlTableScenes 必須是場景 ID 的列表'), 400, 'invalid_input');
+  return [...new Set(value.map(clean))];
+}
+
+/**
+ * 管道的 rpa 區塊：輪詢、期限、並發、執行位置，以及哪些場景遵守 SQL 表格協議（store/table-protocol.js）。
+ * 場景範圍、Worker 清單、權限範圍以 RPA 的 API 用戶端為準，不在這裡保存。
+ */
 export function normalizePipelineRpa(input = {}) {
   const portalUrl = clean(input.portalUrl) || null;
   if (portalUrl && !/^https?:\/\//i.test(portalUrl)) throw new RuleError(tr('rpa.portalUrl 必須是 http/https 地址'), 400, 'invalid_input');
@@ -41,7 +51,8 @@ export function normalizePipelineRpa(input = {}) {
     maxPollIntervalMs: Math.max(pollIntervalMs, intIn(input.maxPollIntervalMs, 15000, 10, 300000)),
     queueTimeoutSec: intIn(input.queueTimeoutSec, 300, 1, 86400),
     deadlineSec: input.deadlineSec === undefined || input.deadlineSec === null || input.deadlineSec === '' ? null : intIn(input.deadlineSec, 900, 1, 86400),
-    maxConcurrent: intIn(input.maxConcurrent, 2, 1, 50)
+    maxConcurrent: intIn(input.maxConcurrent, 2, 1, 50),
+    sqlTableScenes: sceneIds(input.sqlTableScenes)
   };
 }
 
