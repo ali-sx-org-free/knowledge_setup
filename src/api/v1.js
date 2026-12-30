@@ -14,7 +14,8 @@ import { executionView, calledBy } from '../services/executions.js';
 import { writeView } from '../services/writes.js';
 import { writeContractProblems } from '../store/write-action.js';
 import { convertPlan } from '../services/fetch-convert.js';
-import { parseLocator, renderSceneInputs, renderValue } from '../store/rpa.js';
+import { parseLocator, renderSceneInputs, sealSceneInputs, renderValue } from '../store/rpa.js';
+import { holdsNative, sealInputs } from '../store/input-contract.js';
 import { docRoutes } from './docs.js';
 import { fileRoutes } from './files.js';
 import { usecaseRoutes, resolveCode } from './usecases.js';
@@ -552,14 +553,18 @@ export function v1Router(ctx) {
       input = resolved.inputs;
       out.callerInputs = resolved.inputs;
       out.missing = resolved.missing.map(d => ({ name: d.name, label: d.label || d.name }));
-      out.problems.push(...resolved.errors.map(e => ({ name: e.name, code: e.code || 'invalid_input', message: e.message })));
+      out.problems.push(...resolved.errors.map(e => ({ ...e, code: e.code || 'invalid_input' })));
     }
     const write = S().writeSceneProblem({ ...action, contract });
     if (write) out.problems.push({ name: 'rpa', code: write.code, message: write.message });
     const rendered = renderSceneInputs(action, { object, groups: out.groups, input }, contract);
     out.inputs = rendered.inputs;
+    // 預覽把完整的場景入參還給剛剛給出它們的人；後台預設顯示的是 masked（對象、陣列、長文字換成摘要）
+    if (holdsNative(action.inputs, input)) out.masked = { callerInputs: sealInputs(action.inputs, input), inputs: sealSceneInputs(action, { object, groups: out.groups, input }, rendered.inputs) };
     if (action.rpa?.sqlInput) out.sql = rendered.inputs?.[action.rpa.sqlInput] ?? null;
-    out.problems.push(...rendered.problems);
+    // 給錯的契約入參上面已經說明原因，不再重複說「沒有值」
+    const refused = new Set(out.problems.filter(p => p.path).map(p => `input.${p.name}`));
+    out.problems.push(...rendered.problems.filter(p => !refused.has(p.ref)).map(({ ref, ...p }) => p));
     out.expect = (action.check?.expect || []).map(e => (e.nonEmpty ? { output: e.output, nonEmpty: true } : { output: e.output, equals: renderValue(e.equals, { locator: out.groups, object, input }) }));
     ok(res, out);
   });

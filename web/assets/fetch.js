@@ -7,7 +7,8 @@ import { $, $$, esc, toast, modal, showError, get, post, put, api, pill, table, 
 import { t, tk, tv } from './i18n.js';
 import { cellsOf } from './markdown.js';
 import { valueView, isBlock, textWidth } from './value-view.js';
-import { usesJson, isNested, showValue, editText, parseNested, parseCombinations, lostPaths } from './structured.js';
+import { usesJson, isNested, showValue, editText, parseNested, parseCombinations, lostPaths, parseValue, parseInput, contractProblem, contractNotes, inputText, readable } from './structured.js';
+import { isStructured, isNative, isContract } from './input-contract.js';
 import { locatorGroups, renderExample, typedValue, specText, guardOutputs, keptKinds } from './power.js';
 
 // ------------------------------------------------------------------ 純函數（test/fetch-ui.test.js）
@@ -58,14 +59,20 @@ export function cellText(value, field = {}, display = null) {
   return display !== null && display !== undefined && String(display) !== v ? `${v}${unit} → ${display}` : `${v}${unit}`;
 }
 
-/** 缺參數表單 → 按 Action 分的 inputs：{ ACT-0004: { sku, warehouse } }。表單欄位名是 「Action ID:入參名」。 */
-export function needInputsPayload(values) {
+/**
+ * 缺參數表單 → 按 Action 分的 inputs：{ ACT-0004: { sku, warehouse } }。表單欄位名是 「Action ID:入參名」，
+ * 「null:Action ID:入參名」是勾選了 null。needInputs 給出契約：對象和陣列按 JSON 讀，不符合時拋錯。
+ */
+export function needInputsPayload(values, needInputs = []) {
   const out = {};
-  for (const [k, v] of Object.entries(values || {})) {
+  for (const [k, raw] of Object.entries(values || {})) {
     const i = k.indexOf(':');
-    if (i < 1 || v === '' || v === null || v === undefined) continue;
+    if (i < 1 || k.startsWith('null:')) continue;
     const id = k.slice(0, i);
-    (out[id] ||= {})[k.slice(i + 1)] = v;
+    const name = k.slice(i + 1);
+    const def = needInputs.find(n => n.actionId === id)?.missing.find(m => m.name === name) || { name };
+    const v = parseInput(def, raw, values[`null:${k}`] === true);
+    if (v !== undefined) (out[id] ||= {})[name] = v;
   }
   return out;
 }
@@ -122,7 +129,7 @@ function gridHtml(head, rows) {
   return `<div class="table-scroll"><table class="value-grid"><thead><tr>${head.map((h, c) => `<th${num[c] ? ' class="numeric"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((x, c) => valueCell(x.value, x.html, num[c] ? 'numeric' : '')).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
-const params = inputs => Object.entries(inputs || {}).filter(([k]) => !k.startsWith('_')).map(([k, v]) => `<code>${esc(k)}=${esc(Array.isArray(v) ? v.join(',') : v)}</code>`).join(' ');
+const params = inputs => Object.entries(inputs || {}).filter(([k]) => !k.startsWith('_')).map(([k, v]) => `<code>${esc(k)}=${esc(inputText(v))}</code>`).join(' ');
 const runLinkHtml = s => (s?.runId ? (s.portalUrl ? `<a href="${esc(s.portalUrl)}" target="_blank" rel="noopener">${esc(t('RPA 運行 {id}', { id: s.runId }))}</a>` : esc(t('RPA 運行 {id}', { id: s.runId }))) : '');
 
 function rtFoot(rt) {
@@ -186,8 +193,8 @@ const SOURCE_TEXT = { given: tk('調用者給的'), question: tk('來自問題')
 const sourceText = s => (s ? `${t(SOURCE_TEXT[s.source] || s.source)}${s.via ? ` ${s.via}` : ''}` : '');
 
 function reasonText(r) {
-  if (r.type === 'format') return t('格式命中 {label}：{value}', { label: r.label, value: r.value });
-  if (r.type === 'input') return t('找到 {label}：{value}（{source}）', { label: r.label, value: r.value, source: sourceText(r) });
+  if (r.type === 'format') return t('格式命中 {label}：{value}', { label: r.label, value: inputText(r.value) });
+  if (r.type === 'input') return t('找到 {label}：{value}（{source}）', { label: r.label, value: inputText(r.value), source: sourceText(r) });
   if (r.type === 'object') return t('問題提到客體 {name}', { name: r.name });
   if (r.type === 'keyword') return t('關鍵詞 {words}', { words: r.words.join(t('、')) });
   if (r.type === 'question') return t('和示例問題相近（{n} 個詞）', { n: r.overlap });
@@ -203,12 +210,13 @@ export function planHtml(plan) {
 
 /** 缺參數：找到的打勾，缺的列出可選值（客體與附件合併去重），選好後帶上參數重問。 */
 export function needInputsHtml(needInputs) {
-  return `<div class="need-box"><p><strong>${esc(t('需要補充參數'))}</strong> <span class="muted small">${esc(t('這是動態值，要實時取值；選好後按「帶上參數重問」'))}</span></p>${needInputs.map(n => `<div class="need-action"><p class="small"><strong>${esc(n.name)}</strong> <span class="mono muted">${esc(n.actionId)}</span></p>${Object.entries(n.found || {}).map(([k, v]) => `<div class="row"><span class="lbl ok">✓ ${esc(k)}</span><span><code>${esc(v)}</code></span></div>`).join('')}${n.missing.map(m => {
+  return `<div class="need-box"><p><strong>${esc(t('需要補充參數'))}</strong> <span class="muted small">${esc(t('這是動態值，要實時取值；選好後按「帶上參數重問」'))}</span></p>${needInputs.map(n => `<div class="need-action"><p class="small"><strong>${esc(n.name)}</strong> <span class="mono muted">${esc(n.actionId)}</span></p>${Object.entries(n.found || {}).map(([k, v]) => `<div class="row"><span class="lbl ok">✓ ${esc(k)}</span><span><code>${esc(inputText(v))}</code></span></div>`).join('')}${n.missing.map(m => {
     const opts = m.options || [];
     const files = (m.from || []).filter(f => f.type === 'file');
     const src = [...files.map(f => t('選項來自《{name}》v{v}', { name: f.name, v: f.version })), ...(m.from || []).filter(f => f.type === 'objects').map(f => t('已登記的{category}客體 {n} 個', { category: tv(f.category), n: f.count }))].join(t('；'));
-    const ctl = opts.length ? select(`${n.actionId}:${m.name}`, [['', t('請選擇')], ...opts.map(o => [o.value, o.label && o.label !== String(o.value) ? `${o.label}（${o.value}）` : String(o.value)])], '', `aria-label="${esc(m.label)}"`) : input(`${n.actionId}:${m.name}`, '', `placeholder="${esc(m.example || m.pattern || '')}" aria-label="${esc(m.label)}"`);
-    return `<div class="row"><span class="lbl">${esc(m.label)}</span><span>${ctl}${src ? `<span class="src">${esc(src)}</span>` : ''}</span></div>`;
+    const ctl = opts.length ? select(`${n.actionId}:${m.name}`, [['', t('請選擇')], ...opts.map(o => [o.value, o.label && o.label !== String(o.value) ? `${o.label}（${o.value}）` : String(o.value)])], '', `aria-label="${esc(m.label)}"`) : isContract(m) ? inputControl(m, '', `${n.actionId}:${m.name}`) : input(`${n.actionId}:${m.name}`, '', `placeholder="${esc(m.example || m.pattern || '')}" aria-label="${esc(m.label)}"`);
+    const notes = contractNotes(m).join(t('，'));
+    return `<div class="row"><span class="lbl">${esc(m.label)}</span><span>${ctl}${src || notes ? `<span class="src">${esc(src || notes)}</span>` : ''}</span></div>`;
   }).join('')}</div>`).join('')}<div class="actions"><button type="button" class="button primary" id="need-ask">${esc(t('帶上參數重問'))}</button></div></div>`;
 }
 
@@ -236,7 +244,17 @@ async function pollExecution(id, onUpdate) {
   }
 }
 
+/** 對象和陣列用 JSON 編輯框，長文字用多行框（換行和空白照樣送出）；可以是 null 的另外有一個勾選框。 */
+const nativeBox = (d, value, attrs) => textareaHtml(isStructured(d) ? 'code fe-json' : 'code', value, isStructured(d) ? Math.min(10, Math.max(3, String(value).split('\n').length)) : 2, `placeholder="${esc(d.example !== undefined && d.example !== null ? editText(d.example) : isStructured(d) ? (d.type === 'array' ? '[1, 2]' : '{"a": 1}') : d.pattern || '')}" aria-label="${esc(d.label || d.name)}" ${attrs}`);
+const textareaHtml = (cls, value, rows, attrs) => `<textarea class="${cls} fe-native" rows="${rows}" spellcheck="false" ${attrs}>\n${esc(value)}</textarea>`;
+const nullBox = attrs => `<label class="fe-null"><input type="checkbox" ${attrs}> null</label>`;
+
 function inputControl(d, value = '', name = d.name) {
+  const box = d.nullable ? nullBox(`name="${esc(`null:${name}`)}"`) : '';
+  if (isNative(d)) return `${nativeBox(d, value, `name="${esc(name)}"`)}${box}`;
+  return `${scalarControl(d, value, name)}${box}`;
+}
+function scalarControl(d, value, name) {
   const opts = d.options || [];
   if (opts.length) return select(name, [['', d.required ? t('請選擇') : t('（不填）')], ...opts.map(o => [o.value, o.label && o.label !== String(o.value) ? `${o.label}（${o.value}）` : String(o.value)])], value);
   return input(name, value ?? '', `placeholder="${esc(d.example || d.pattern || '')}" spellcheck="false"`);
@@ -259,14 +277,18 @@ export async function invokeDialog(id, { trial = false, objectId = null } = {}) 
     }
   }
   const objField = entry.objects?.length > 1 || (trial && entry.objects?.length) ? field(t('客體'), select('_object', [['', t('請選擇')], ...entry.objects.map(o => [o.id, `${o.name}${o.locator ? `（${o.locator}）` : ''}`])], objectId || '')) : '';
-  const fields = (entry.inputs || []).map(d => field(`${d.label || d.name}${d.required ? '' : t('（選填）')}`, inputControl(d, d.example && trial ? d.example : ''), d.pattern ? t('格式 {pattern}', { pattern: d.pattern }) : '')).join('');
+  const fields = (entry.inputs || []).map(d => field(`${d.label || d.name}${d.required ? '' : t('（選填）')}`, inputControl(d, d.example !== undefined && d.example !== null && trial ? (isNative(d) ? editText(d.example) : d.example) : ''), [...contractNotes(d), d.pattern ? t('格式 {pattern}', { pattern: d.pattern }) : ''].filter(Boolean).join(t('，')))).join('');
   const lead = trial ? t('試取值：走一遍完整流程（RPA 會真的派發一次運行），記錄標「試取值」，不進快取。') : t('{name}：實時讀取，不使用任何存儲值。', { name: entry.name });
   modal(trial ? t('試取值 {id}', { id }) : t('調用取值 Action {id}', { id }), `<p class="notice">${esc(lead)}</p>${objField}${fields || `<p class="muted">${t('此 Action 沒有輸入參數。')}</p>`}<div id="invoke-result" class="stack"></div>`, {
     label: trial ? t('試取值') : t('調用'),
     run: async () => {
-      const d = {};
-      for (const el of $$('#dialog-content [name]')) if (el.value !== '') d[el.name] = el.value;
-      const { _object, ...inputs } = d;
+      const el = name => $(`#dialog-content [name="${CSS.escape(name)}"]`);
+      const _object = el('_object')?.value;
+      const inputs = {};
+      for (const d of entry.inputs || []) {
+        const v = parseInput(d, el(d.name)?.value ?? '', !!el(`null:${d.name}`)?.checked);
+        if (v !== undefined) inputs[d.name] = v;
+      }
       const box = $('#invoke-result');
       box.innerHTML = `<p class="muted">${esc(t('取值中…'))}</p>`;
       const r = await api('POST', trial ? `/api/v1/actions/${id}/trial-fetch` : `/api/v1/actions/${id}/invoke`, { inputs, objectId: _object || objectId || null, wait: 5 });
@@ -290,7 +312,7 @@ export function realtimeSectionHtml(actions, { owner = false } = {}) {
 
 // ------------------------------------------------------------------ 取值 Action 編輯器（RPA）
 const FETCH_NOTE = tk('按下按鈕表示：查詢不改數據；返回的欄位可以給能調用這個 Action 的人看；問題裡的內容只會填進宣告過格式的參數位。確認人和時間會記在 Action 上。');
-const TYPE_OPTIONS = [['string', tk('文字')], ['integer', tk('整數')], ['number', tk('數字')], ['boolean', tk('是或否')], ['date', tk('日期')], ['list', tk('清單')]];
+const TYPE_OPTIONS = [['string', tk('文字')], ['integer', tk('整數')], ['number', tk('數字')], ['boolean', tk('是或否')], ['date', tk('日期')], ['list', tk('清單')], ['object', tk('對象')], ['array', tk('陣列')]];
 const FIELD_TYPE_OPTIONS = [['string', tk('文字')], ['number', tk('數字')], ['integer', tk('整數')], ['date', tk('日期')], ['datetime', tk('時間')], ['text', tk('長文字')]];
 const SHAPE_OPTIONS = [['record', tk('一條記錄')], ['table', tk('表格（多行）')], ['value', tk('單個值')]];
 const RULES = [['equals', tk('等於')], ['nonEmpty', tk('非空')], ['', tk('不檢查')]];
@@ -319,7 +341,7 @@ export async function fetchEditor(ctx, opts) {
   const res = base.result || { shape: sqlName ? 'table' : 'record', maxRows: 20, fields: [] };
   const guardBy = new Map((base.check?.expect || []).map(e => [e.output, e]));
   const reviewedSame = mode === 'edit' && origin.kind === '取值' && origin.review?.readOnly === true && origin.rpa?.revision === revision.number;
-  const st = { trialColumns: [], ...carry, fieldNames: [...new Set([...(res.fields || []).map(f => f.name), ...(sqlName ? [] : Object.keys(outputs).filter(n => !guardBy.has(n) || !(guardBy.get(n).equals !== undefined)))])] };
+  const st = { trialColumns: [], defText: new Map(), ...carry, fieldNames: [...new Set([...(res.fields || []).map(f => f.name), ...(sqlName ? [] : Object.keys(outputs).filter(n => !guardBy.has(n) || !(guardBy.get(n).equals !== undefined)))])] };
   const fieldBy = new Map((res.fields || []).map(f => [f.name, f]));
   const title = mode === 'create' ? t('新建取值 Action · {scene} v{n}', { scene: sceneName || sceneId, n: revision.number }) : mode === 'convert' ? t('{id} 轉成取值 · v{n}', { id: base.id, n: revision.number }) : mode === 'adopt' ? t('修改 {id} 並採用 v{n}', { id: base.id, n: revision.number }) : t('修改 {id}', { id: base.id });
 
@@ -356,7 +378,7 @@ export async function fetchEditor(ctx, opts) {
       <p class="fe-hint">${esc(t('值可以寫 {input.x}（調用者給的參數）、{locator.x}（客體定位）或固定值。SQL 裡的 {input.x} 由知識庫轉成字面量，不要加引號。'))}${jsonNames.length ? `<br>${esc(t('陣列和對象用 JSON 寫，變量放在引號裡，例如 [["{input.key}"]]；引號裡只有一個變量時保留它原來的型別。留空用場景的預設值，要傳空的就寫 [] 或 {}。'))}` : ''}</p>
       ${sceneRows.length ? `<div class="table-scroll"><table class="ed-table"><thead><tr><th>${esc(t('入參'))}</th><th>${esc(t('說明'))}</th><th>${esc(t('值'))}</th></tr></thead><tbody>${sceneRows.join('')}</tbody></table></div>` : `<p class="muted">${esc(t('這個場景沒有入參'))}</p>`}${comboHtml}</div>
     <div class="ed-section"><h4 class="dialog-h">${esc(t('4. 調用者入參'))}</h4>
-      <p class="fe-hint">${esc(t('從第 3 步引用到的 {input.x} 自動列出。每個入參要有格式、可選值或來源，問題裡的文字才不會直接進入查詢。'))}</p>
+      <p class="fe-hint">${esc(t('從第 3 步引用到的 {input.x} 自動列出。每個入參要有格式、可選值或來源，問題裡的文字才不會直接進入查詢。'))}<br>${esc(t('對象、陣列和寫了最長字數的文字由調用者原樣給，不轉型、不去重、不去空白：對象和陣列在 schema 裡寫清楚允許的欄位和上限。清單照舊轉成文字並去重，最多 50 個。'))}</p>
       <div id="fe-inputs"></div></div>
     <div class="ed-section"><h4 class="dialog-h">${esc(t('5. 返回什麼'))}</h4>
       <div class="field-pair">${field(t('形狀'), select('shape', SHAPE_OPTIONS.map(([v, l]) => [v, t(l)]), res.shape))}${field(t('最多行數（不超過 200）'), input('maxRows', res.maxRows || 20, 'type="number" min="1" max="200"'))}</div>
@@ -377,35 +399,74 @@ export async function fetchEditor(ctx, opts) {
   const sceneValues = () => Object.fromEntries(Object.keys(cInputs).map(k => [k, val(`in:${k}`)]));
   const refs = () => inputRefsOf(sceneValues());
 
+  // 調用者入參表單裡的文字：重畫、換型別時都留著，寫到一半或格式錯誤的 JSON 也不會丟
+  const boxOf = name => root()?.querySelector(`[name="${CSS.escape(name)}"]`);
+  const startText = d => {
+    const from = d.from || (d.fromObjects ? { objects: d.fromObjects } : null);
+    const json = isStructured(d);
+    return {
+      label: d.label || '', type: d.type || 'string', pattern: d.pattern || '', maxLength: String(d.maxLength ?? ''), enum: (d.enum || []).join(','),
+      objects: from?.objects || '', file: from?.file || '', match: (from?.match || []).join(','), value: from?.value || '',
+      schema: d.schema ? JSON.stringify(d.schema, null, 2) : '', nullable: d.nullable === true,
+      when: d.default === undefined ? (d.required === false ? 'skip' : '') : d.default === null ? 'null' : 'value', default: d.default === undefined || d.default === null ? '' : json ? editText(d.default) : String(d.default),
+      example: d.example === undefined || d.example === null ? '' : json ? editText(d.example) : String(d.example)
+    };
+  };
+  const textOf = n => {
+    if (!st.defText.has(n)) st.defText.set(n, startText(defsBy.get(n) || { name: n }));
+    const r = st.defText.get(n);
+    if (boxOf(`d.type:${n}`)) for (const f of Object.keys(r)) { const el = boxOf(`d.${f}:${n}`); if (el) r[f] = f === 'nullable' ? el.checked : el.value; }
+    return r;
+  };
   const drawInputs = () => {
     const names = refs();
     const box = $('#fe-inputs');
-    const prev = Object.fromEntries(names.map(n => [n, readDef(n)]).filter(([, d]) => d));
+    const prev = Object.fromEntries(names.map(n => [n, textOf(n)]));
     if (!names.length) { box.innerHTML = `<p class="muted small">${esc(t('沒有用到 {input.x}：每次查詢都一樣（例如表結構），參數全部來自客體定位和固定值。'))}</p>`; return; }
-    box.innerHTML = `<div class="table-scroll"><table class="fe-table"><thead><tr><th>${esc(t('名稱'))}</th><th>${esc(t('標籤'))}</th><th>${esc(t('類型'))}</th><th>${esc(t('格式（正則）'))}</th><th>${esc(t('可選值'))}</th><th>${esc(t('來源'))}</th><th>${esc(t('示例'))}</th></tr></thead><tbody>${names.map(n => {
-      const d = prev[n] || defsBy.get(n) || { name: n };
-      const from = d.from || (d.fromObjects ? { objects: d.fromObjects } : null);
-      return `<tr data-input="${esc(n)}"><td class="mono">${esc(n)}</td><td>${input(`d.label:${n}`, d.label || '')}</td><td>${select(`d.type:${n}`, TYPE_OPTIONS.map(([v, l]) => [v, t(l)]), d.type || 'string')}</td><td>${input(`d.pattern:${n}`, d.pattern || '', 'class="mono" spellcheck="false"')}</td><td>${input(`d.enum:${n}`, (d.enum || []).join(','), `placeholder="${esc(t('逗號分隔'))}"`)}</td><td>${select(`d.objects:${n}`, [['', t('—')], ['物理', tv('物理')], ['數字', tv('數字')], ['制度', tv('制度')]], from?.objects || '')}${input(`d.file:${n}`, from?.file || '', `placeholder="${esc(t('附件 FILE-xxxx'))}" class="mono"`)}${input(`d.match:${n}`, (from?.match || []).join(','), `placeholder="${esc(t('比對的列'))}"`)}${input(`d.value:${n}`, from?.value || '', `placeholder="${esc(t('取值的列'))}"`)}</td><td>${input(`d.example:${n}`, d.example || '', 'spellcheck="false"')}</td></tr>`;
+    box.innerHTML = `<div class="table-scroll"><table class="fe-table"><thead><tr><th>${esc(t('名稱'))}</th><th>${esc(t('標籤'))}</th><th>${esc(t('類型'))}</th><th>${esc(t('格式（正則）'))}</th><th>${esc(t('可選值'))}</th><th>${esc(t('來源'))}</th><th>${esc(t('省略時'))}</th><th>${esc(t('示例'))}</th></tr></thead><tbody>${names.map(n => {
+      const r = prev[n];
+      const json = isStructured(r);
+      const line = `<span class="field-err" data-err="d:${esc(n)}" hidden></span>`;
+      const rule = json
+        ? `<td colspan="3">${textareaHtml('code fe-json', r.schema, Math.min(12, Math.max(4, r.schema.split('\n').length)), `name="d.schema:${esc(n)}" aria-label="${esc(t('{name} 的 schema', { name: n }))}" placeholder="${esc(r.type === 'array' ? '{"type": "array", "maxItems": 100, "items": {"type": "integer"}}' : '{"type": "object", "additionalProperties": false, "required": ["a"], "properties": {"a": {"type": "string"}}}')}"`)}${line}</td>`
+        : `<td>${input(`d.pattern:${n}`, r.pattern, 'class="mono" spellcheck="false"')}${r.type === 'string' ? input(`d.maxLength:${n}`, r.maxLength, `inputmode="numeric" placeholder="${esc(t('最長字數（寫了就逐字傳遞）'))}"`) : ''}${line}</td><td>${input(`d.enum:${n}`, r.enum, `placeholder="${esc(t('逗號分隔'))}"`)}</td><td>${select(`d.objects:${n}`, [['', t('—')], ['物理', tv('物理')], ['數字', tv('數字')], ['制度', tv('制度')]], r.objects)}${input(`d.file:${n}`, r.file, `placeholder="${esc(t('附件 FILE-xxxx'))}" class="mono"`)}${input(`d.match:${n}`, r.match, `placeholder="${esc(t('比對的列'))}"`)}${input(`d.value:${n}`, r.value, `placeholder="${esc(t('取值的列'))}"`)}</td>`;
+      const valueBox = (f, value) => (json ? textareaHtml('code fe-json', value, Math.min(8, Math.max(2, value.split('\n').length)), `name="d.${f}:${esc(n)}"`) : input(`d.${f}:${n}`, value, 'spellcheck="false"'));
+      const when = [['', t('必填')], ...(isNative({ type: r.type, maxLength: r.maxLength.trim() || null }) && r.when !== 'skip' ? [] : [['skip', t('可以不給')]]), ...(r.type === 'list' ? [] : [['null', t('給 null')]]), ['value', t('給預設值')]];
+      const omit = `${select(`d.when:${n}`, when, r.when, `aria-label="${esc(t('省略 {name} 時', { name: n }))}"`)}${r.when === 'value' ? valueBox('default', r.default) : ''}${r.type === 'list' ? '' : `<label class="fe-null"><input type="checkbox" name="d.nullable:${esc(n)}" ${r.nullable || r.when === 'null' ? 'checked' : ''} ${r.when === 'null' ? 'disabled' : ''}> ${esc(t('可以是 null'))}</label>`}`;
+      return `<tr data-input="${esc(n)}"><td class="mono">${esc(n)}</td><td>${input(`d.label:${n}`, r.label)}</td><td>${select(`d.type:${n}`, TYPE_OPTIONS.map(([v, l]) => [v, t(l)]), r.type)}</td>${rule}<td>${omit}</td><td>${valueBox('example', r.example)}</td></tr>`;
     }).join('')}</tbody></table></div>`;
   };
-  function readDef(n) {
-    if (!root()?.querySelector(`[name="${CSS.escape(`d.type:${n}`)}"]`)) return null;
+  /** 表單 → 一個入參的宣告。strict：JSON 寫錯時拋錯（保存、預覽、試取值）；否則當作還沒寫，讓其他地方照常顯示。 */
+  function readDef(n, strict = false) {
+    const r = textOf(n);
     const old = defsBy.get(n);
-    const d = { name: n, label: val(`d.label:${n}`).trim() || null, type: val(`d.type:${n}`), required: old ? old.required !== false : true };
-    const pattern = val(`d.pattern:${n}`).trim();
-    if (pattern) d.pattern = pattern;
-    const en = splitList(val(`d.enum:${n}`));
-    if (en.length) d.enum = String(en) === String(old?.enum || []) ? old.enum : en; // 沒改時保留原值（數字不變成文字）
-    const objects = val(`d.objects:${n}`);
-    const file = val(`d.file:${n}`).trim();
-    if (objects || file) d.from = { ...(objects ? { objects } : {}), ...(file ? { file, match: splitList(val(`d.match:${n}`)), value: val(`d.value:${n}`).trim() || null } : {}) };
-    const ex = val(`d.example:${n}`).trim();
-    if (ex) d.example = ex;
-    if (old?.default !== undefined) d.default = old.default;
-    if (old?.labels) d.labels = old.labels;
+    const json = (text, key) => { try { return parseValue(text, `inputs.${n}.${key}`); } catch (e) { if (strict) throw e; return undefined; } };
+    const d = { name: n, label: r.label.trim() || null, type: r.type };
+    const structured = isStructured(d);
+    if (structured) d.schema = json(r.schema, 'schema');
+    else {
+      const pattern = r.pattern.trim();
+      if (pattern) d.pattern = pattern;
+      const max = r.maxLength.trim();
+      if (max && r.type === 'string') d.maxLength = Number.isFinite(Number(max)) ? Number(max) : max;
+      const en = splitList(r.enum);
+      if (en.length) d.enum = String(en) === String(old?.enum || []) ? old.enum : en; // 沒改時保留原值（數字不變成文字）
+      const objects = r.objects;
+      const file = r.file.trim();
+      if (objects || file) d.from = { ...(objects ? { objects } : {}), ...(file ? { file, match: splitList(r.match), value: r.value.trim() || null } : {}) };
+      if (old?.labels && en.length) d.labels = old.labels;
+    }
+    const when = r.type === 'list' && r.when === 'null' ? '' : r.when;
+    if (r.type !== 'list' && (r.nullable || when === 'null')) d.nullable = true;
+    // 用了契約的入參：可以省略就要有預設值，由服務端檢查；舊的入參同時寫了必填和預設值的，保持原樣
+    d.required = when === '' || (when === 'value' && !isContract(d) && old?.default !== undefined && old.required !== false);
+    if (when === 'null') d.default = null;
+    else if (when === 'value') d.default = structured ? json(r.default, 'default') : old && old.default !== undefined && String(old.default) === r.default ? old.default : r.default;
+    const example = structured ? json(r.example, 'example') : isNative(d) ? r.example : r.example.trim();
+    if (example !== undefined && example !== '') d.example = example;
     return d;
   }
-  const defs = () => refs().map(n => readDef(n) || defsBy.get(n) || { name: n, type: 'string', required: true });
+  const defs = (strict = false) => refs().map(n => readDef(n, strict));
 
   const drawFields = () => {
     const prev = new Map(readFields(true).map(f => [f.name, f]));
@@ -465,7 +526,7 @@ export async function fetchEditor(ctx, opts) {
       rpa: { sceneId, revision: revision.number, contentHash: revision.contentHash, loginRole: contract.loginRole || null, inputs, ...(sqlName ? { sqlInput: sqlName } : {}), ...(combinations ? { combinations } : {}) },
       locator: pattern ? { pattern, example: val('example').trim() || null } : null,
       check: { mode: 'exists', expect },
-      inputs: defs(),
+      inputs: defs(true),
       result: { ...Object.fromEntries(['table', 'path', 'output'].filter(k => base.result?.[k]).map(k => [k, base.result[k]])), shape: val('shape'), maxRows: Number(val('maxRows')) || 20, fields, primary: fields.some(f => f.name === primary) ? primary : fields[0]?.name || null },
       answers: { questions: val('questions').split('\n').map(x => x.trim()).filter(Boolean), keywords: splitList(val('keywords')) },
       cacheSec: base.cacheSec ?? 60,
@@ -508,15 +569,35 @@ export async function fetchEditor(ctx, opts) {
   const drawTrialInputs = () => {
     const list = defs();
     const prev = Object.fromEntries($$('#fe-trial-inputs [data-trial]').map(el => [el.dataset.trial, el.value]));
+    const nulls = new Set($$('#fe-trial-inputs [data-null]').filter(el => el.checked).map(el => el.dataset.null));
     const objs = (st.objects || []).filter(o => o.kind === val('objectKind') || (o.actionIds || []).includes(base.id));
+    // 控件沒有變就不重畫：正在點進去填的框才不會被換掉
+    const key = JSON.stringify([list.map(d => [d.name, d.label, d.type, d.maxLength, d.nullable, d.enum, d.pattern, d.example]), usesObject(), objs.map(o => o.id)]);
+    if (key === st.trialKey && $('#fe-preview')) return;
+    st.trialKey = key;
     const objSel = usesObject() ? `<label class="small">${esc(t('客體'))} <select id="fe-trial-object">${objs.length ? objs.map(o => `<option value="${esc(o.id)}" ${o.id === st.objectId ? 'selected' : ''}>${esc(`${o.name}（${o.locator || o.id}）`)}</option>`).join('') : `<option value="">${esc(t('沒有這個種類的客體'))}</option>`}</select></label>` : '';
     if (usesObject() && !st.objectId && objs[0]) st.objectId = objs[0].id;
     const control = d => {
+      const box = d.nullable ? nullBox(`data-null="${esc(d.name)}" ${nulls.has(d.name) ? 'checked' : ''}`) : '';
+      if (isNative(d)) return `${nativeBox(d, prev[d.name] ?? editText(d.example), `data-trial="${esc(d.name)}"`)}${box}`;
+      return `${scalarBox(d)}${box}`;
+    };
+    const scalarBox = d => {
       const value = String(prev[d.name] || d.example || '');
       const choices = d.enum || (d.type === 'boolean' ? ['true', 'false'] : null);
-      return choices ? `<select data-trial="${esc(d.name)}">${['', ...choices.map(String)].map(v => `<option ${v === value ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : `<input data-trial="${esc(d.name)}" value="${esc(value)}" spellcheck="false">`;
+      return choices ? `<select data-trial="${esc(d.name)}" aria-label="${esc(d.label || d.name)}">${['', ...choices.map(String)].map(v => `<option ${v === value ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : `<input data-trial="${esc(d.name)}" value="${esc(value)}" aria-label="${esc(d.label || d.name)}" spellcheck="false">`;
     };
-    $('#fe-trial-inputs').innerHTML = `${objSel}${list.map(d => `<label class="small">${esc(d.label || d.name)} ${control(d)}</label>`).join('')}<button type="button" class="button small" id="fe-preview">${esc(t('預覽入參（不派發）'))}</button><button type="button" class="button small primary" id="fe-trial">${esc(t('試取值'))}</button><span class="muted small">${esc(t('RPA 會真的派發一次運行'))}</span>`;
+    $('#fe-trial-inputs').innerHTML = `${objSel}${list.map(d => `<div class="small fe-given${isNative(d) ? ' wide' : ''}"><span>${esc(d.label || d.name)}</span> ${control(d)}</div>`).join('')}<button type="button" class="button small" id="fe-preview">${esc(t('預覽入參（不派發）'))}</button><button type="button" class="button small primary" id="fe-trial">${esc(t('試取值'))}</button><span class="muted small">${esc(t('RPA 會真的派發一次運行'))}</span>`;
+  };
+  const contractErrors = () => {
+    for (const n of refs()) {
+      const line = root().querySelector(`[data-err="${CSS.escape(`d:${n}`)}"]`);
+      if (!line) continue;
+      let message = '';
+      try { const d = readDef(n, true); message = isStructured(d) && d.schema === undefined ? t('要寫 schema：允許哪些欄位、每個欄位的型別和上限') : contractProblem(d); } catch (e) { message = e.message; }
+      Object.assign(line, { hidden: !message, textContent: message });
+      boxOf(`d.schema:${n}`)?.toggleAttribute('aria-invalid', !!message);
+    }
   };
   const jsonErrors = () => {
     for (const [name, check] of [...jsonNames.map(n => [`in:${n}`, () => parseNested(val(`in:${n}`), cInputs[n].type, `rpa.inputs.${n}`)]), ['combinations', () => parseCombinations(val('combinations'))]]) {
@@ -531,6 +612,7 @@ export async function fetchEditor(ctx, opts) {
   };
   const refresh = () => {
     jsonErrors();
+    contractErrors();
     const { groups, error } = locatorGroups(val('pattern').trim(), val('example').trim());
     const gbox = $('#ed-groups');
     if (error) gbox.innerHTML = `<span class="bad-text">${esc(error)}</span>`;
@@ -564,6 +646,7 @@ export async function fetchEditor(ctx, opts) {
       eq.hidden = e.target.value !== 'equals';
     }
     if (e.target.name?.startsWith('f.on:')) e.target.closest('tr')?.classList.toggle('off', !e.target.checked);
+    if (/^d\.(type|when):/.test(e.target.name || '')) { drawInputs(); boxOf(e.target.name)?.focus(); }
     if (e.target.name?.startsWith('d.') || e.target.name === 'objectKind') drawTrialInputs();
     if (e.target.id === 'fe-trial-object') st.objectId = e.target.value;
     refresh();
@@ -586,10 +669,21 @@ export async function fetchEditor(ctx, opts) {
         drawFields();
         st.trialColumns.forEach(c => { const box = root().querySelector(`[name="${CSS.escape(`f.on:${c}`)}"]`); if (box) { box.checked = true; box.closest('tr')?.classList.remove('off'); } });
       }
-      const given = () => Object.fromEntries($$('#fe-trial-inputs [data-trial]').filter(el => el.value !== '').map(el => [el.dataset.trial, el.value]));
+      const given = () => {
+        const list = defs();
+        const nulls = new Set($$('#fe-trial-inputs [data-null]').filter(el => el.checked).map(el => el.dataset.null));
+        return Object.fromEntries($$('#fe-trial-inputs [data-trial]').map(el => [el.dataset.trial, parseInput(list.find(d => d.name === el.dataset.trial) || { name: el.dataset.trial }, el.value, nulls.has(el.dataset.trial))]).filter(([, v]) => v !== undefined));
+      };
       if (b.id === 'fe-preview') {
+        st.preview = null;
+        $('#fe-trial-out').innerHTML = '';
         const r = (await post(`/api/v1/actions/${encodeURIComponent(base.id || 'new')}/preview`, { action: collect(), inputs: given(), ...(usesObject() ? (st.objectId ? { objectId: st.objectId } : { locator: val('example').trim() }) : {}) })).data;
+        st.preview = { r, full: false };
         $('#fe-trial-out').innerHTML = previewHtml(r);
+      }
+      if (b.id === 'fe-full' && st.preview) {
+        st.preview.full = !st.preview.full;
+        $('#fe-trial-out').innerHTML = previewHtml(st.preview.r, st.preview.full);
       }
       if (b.id === 'fe-trial') {
         const inputs = given();
@@ -602,7 +696,7 @@ export async function fetchEditor(ctx, opts) {
           if (!$('#fe-trial-out')) return;
           if (rt.unfiltered && rt.columns?.length) { st.trialColumns = rt.columns; $('#fe-from-trial').hidden = false; }
           else if (rt.columns?.length) st.trialColumns = rt.columns;
-          $('#fe-trial-out').innerHTML = `${realtimeCard(rt)}<p class="muted small rt-msg">${esc(t('耗時 {n} 秒', { n: Math.round((Date.now() - started) / 100) / 10 }))}</p>${d.sql ? `<details class="rt-sql"><summary>${esc(t('代入後的 SQL'))}</summary><pre class="mono-block">${esc(d.sql)}</pre></details>` : Object.values(d.sceneInputs || {}).some(isNested) ? `<details class="rt-sql"><summary>${esc(t('提交給 RPA 的入參'))}</summary><pre class="mono-block">${esc(JSON.stringify(d.sceneInputs, null, 2))}</pre></details>` : ''}`;
+          $('#fe-trial-out').innerHTML = `${realtimeCard(rt)}<p class="muted small rt-msg">${esc(t('耗時 {n} 秒', { n: Math.round((Date.now() - started) / 100) / 10 }))}</p>${d.sql ? `<details class="rt-sql"><summary>${esc(t('代入後的 SQL'))}</summary><pre class="mono-block">${esc(d.sql)}</pre></details>` : Object.values(d.sceneInputs || {}).some(isNested) ? `<details class="rt-sql"><summary>${esc(t('提交給 RPA 的入參'))}</summary><pre class="mono-block">${esc(JSON.stringify(readable(d.sceneInputs), null, 2))}</pre></details>` : ''}`;
         };
         if (d.executionId && d.realtime && !d.realtime.terminal) { show(d.realtime); pollExecution(d.executionId, show).catch(err => showError(err, $('#dialog-content'))); } else show(d.realtime || d);
       }
@@ -610,7 +704,7 @@ export async function fetchEditor(ctx, opts) {
         const q = $('#fe-ask-q').value.trim();
         if (!q) return;
         const r = (await post(`/api/v1/actions/${encodeURIComponent(base.id || 'new')}/trial-ask`, { action: collect(), question: q })).data;
-        const found = Object.entries(r.inputs || {}).map(([k, v]) => `${k}=${v}（${sourceText(r.sources?.[k])}）`).join(t('、'));
+        const found = Object.entries(r.inputs || {}).map(([k, v]) => `${k}=${inputText(v)}（${sourceText(r.sources?.[k])}）`).join(t('、'));
         $('#fe-ask-out').innerHTML = `${r.picked ? pill(t('會選中'), 'green') : pill(t('不會選中'), 'amber')} <span class="score">${esc(t('{n} 分', { n: r.score }))}</span> ${esc([found ? t('抽出 {list}', { list: found }) : '', r.missing.length ? t('缺 {list}', { list: r.missing.map(m => m.label).join(t('、')) }) : '', !r.gate ? t('問題不像動態問題') : ''].filter(Boolean).join(' · '))}`;
       }
     } catch (err) { showError(err, $('#dialog-content')); }
@@ -650,10 +744,11 @@ export async function fetchEditor(ctx, opts) {
   get('/api/v1/objects?status=在用').then(list => { st.objects = list; if ($('#fe-trial-inputs')) drawTrialInputs(); }).catch(() => {});
 }
 
-/** 參數預覽：問題（帶欄位路徑）和代入後的場景入參，不派發運行。 */
-export function previewHtml(r) {
+/** 參數預覽：問題（帶欄位路徑）和代入後的場景入參，不派發運行。對象、陣列和長文字先顯示摘要，按按鈕才顯示完整內容。 */
+export function previewHtml(r, full = false) {
+  const inputs = r.masked && !full ? readable(r.masked.inputs) : r.inputs;
   const text = p => `${p.path && p.path !== 'rpa.combinations' ? p.path : p.name}：${p.message}`;
-  return `<div class="fe-preview">${[...(r.problems || []).map(text), ...(r.warnings || [])].map(x => `<p class="notice warn">${esc(x)}</p>`).join('')}<p class="muted small rt-msg">${esc((r.problems || []).length ? t('有問題的入參不會派發：') : t('代入後的場景入參（沒有派發）：'))}</p><pre class="mono-block">${esc(r.inputs ? JSON.stringify(r.inputs, null, 2) : '—')}</pre></div>`;
+  return `<div class="fe-preview">${[...(r.problems || []).map(text), ...(r.warnings || [])].map(x => `<p class="notice warn">${esc(x)}</p>`).join('')}<p class="muted small rt-msg">${esc((r.problems || []).length ? t('有問題的入參不會派發：') : t('代入後的場景入參（沒有派發）：'))}</p><pre class="mono-block">${esc(inputs ? JSON.stringify(inputs, null, 2) : '—')}</pre>${r.masked ? `<button type="button" class="text-btn" id="fe-full">${esc(full ? t('只顯示摘要') : t('顯示完整內容'))}</button>` : ''}</div>`;
 }
 
 /** 編輯已登記的 RPA 取值 Action：讀它鎖定版本的契約。 */

@@ -202,6 +202,8 @@ ${tr('取值 Action（`kind: 取值`）另外宣告調用者入參 `inputs`（�
 
 ${tr('取值 Action 的場景入參可以是陣列和對象，例如 `"args": [["{input.key}"]]`：整個值只有一個變量時保留型別，沒寫的用場景預設值，`[]` 和 `{}` 照送。場景的 `operationInputs`（場景詳情返回）決定調用什麼，只能寫固定值，或在 `rpa.combinations` 裡逐組列出用戶審閱過的值；不要為了通用而讓調用者自由填。派發前可以用 `POST {api}/actions/{id}/preview` 帶 `inputs` 看代入後的樣子，不會派發運行。', { api })}
 
+${tr('取值 Action 也可以讓調用者直接給整個對象、陣列和長文字（例如分頁游標）：`inputs` 裡寫 `type: object` 或 `array` 加 `schema`，長文字寫 `maxLength` 和 `pattern`；可以省略的寫 `required: false` 和 `default`，可以是 null 的寫 `nullable: true`。`schema` 要列出每個欄位、型別和上限，並寫 `additionalProperties: false`；不支持的約束不能保存，錯誤會列出路徑。場景入參裡整個值寫成 `"{input.query}"`，不能夾在文字裡。游標的 Action 把 `cacheSec` 設為 0。示例和預覽只用合成數據。')}
+
 ${tr('會寫入數據的場景（場景目錄標 `writeScene`）不能登記成校驗或取值，改名、批量審閱也不行。它只能登記成寫入 Action（`kind: 寫入`），而且場景要在伺服器的寫入策略裡：`GET {api}/write-policy` 看批准的範圍和你的權限。你可以存草稿（`"enabled": false`）；預檢和發布要另外的 `actions:publish-write`，執行要另外的 `actions:execute-write`。每次執行都要用戶在這次對話裡親口給出並確認表名，再調用 `POST {api}/actions/{id}/execute` 帶 `inputs.tableName` 和一字不差的 `confirmWrite`；不要替用戶填確認，也不要重複提交。狀態是 `unconfirmed`（提交結果不明）時不要換表名重跑，請用戶先核對。返回的任務實例 ID 只表示任務已受理，最終狀態要另外查。', { api })}
 
 \`\`\`json
@@ -244,6 +246,7 @@ ${tr('取值進行中時 `status` 為 `fetching`：先把 `answer` 裡的靜態�
 4. ${tr('引用：`realtime[]` 每項帶 `cite`（例如 `〔ACT-0031·實時·12-20 10:32〕`），回答裡的實時值照抄它，不要寫成 L0 / L1，也不要和知識的層級混在一起。')}
 5. ${tr('取值失敗（`error`、502 `action_failed`）或查無資料時照實告訴用戶，不能自己補數字；文檔原文裡的數字只是示意，不是實時值。')}
 6. ${tr('權限：`GET /actions/catalog` 列出的就是你現在能調用的全部。403 `forbidden`（沒有權限）、`grant_review_required`（Action 在授權之後變了）、`object_not_granted`（這個客體不在授權內）都要照實說明沒有權限，請用戶找管理員，不要說成查無資料，也不要換參數或換 Action 去試。管理員可以給「智能體 + 消費者」金鑰單獨授權，不用換金鑰。')}
+7. ${tr('對象、陣列和長文字：`GET /actions/catalog` 的入參帶 `schema`、`maxLength`、`nullable` 時，按宣告給 JSON 值，不要轉成文字，也不要改順序或去掉重複。分頁游標把上一次結果裡的值一字不差地帶回 `inputs`；第一頁不用給。不要自己編游標，也不要從問題裡拼對象：缺了就問用戶。回答、執行記錄和 `realtime[].inputs` 只留型別、大小和摘要，完整的值要自己保留。')}
 
 ### ${tr('智能體使用規約（回答時必須遵守）')}
 1. ${tr('解析術語：把問題中的詞通過別名解析為規範主體；遇到多義別名先消歧或向用戶確認。')}

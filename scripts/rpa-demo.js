@@ -8,6 +8,7 @@
 //    問「補貨單 RO2026121800012 到哪一步了？」會實時取值；校驗 Action 可以在 Action 列表勾選後「轉成取值」。
 //  - 結構化入參（docs/api/structured-inputs.md）：場景 demo-catalog-read 上有 1 個通用、3 個專用取值 Action，掛在接口客體上，
 //    問「示例目錄編碼 0042 現在叫什麼名稱？」會按 args = [["0042"]] 調用（scripts/mock-catalog.js）。
+//  - 對象、陣列和長游標入參（docs/api/input-contracts.md）：同一個場景上的「示例目錄：分頁查詢」，資料全部是合成的。
 // 模擬 RPA 在 scripts/mock-rpa.js（運行用 scripts/mock-dms.js 的極簡 SQL 引擎算結果，大約 DEMO_RUN_MS，預設 6 秒後結束），
 // 演示資料在 scripts/rpa-demo-seed.js；兩者也用在取值測試 test/fetch-rpa.test.js。
 import fs from 'node:fs/promises';

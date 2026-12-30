@@ -11,12 +11,21 @@ export const CATALOG = {
   '0042': { key: '0042', label: '示例項', status: 'ACTIVE', alias: 'sample-item' },
   '0043': { key: '0043', label: '備用項', status: 'RETIRED', alias: 'spare-item' }
 };
+/** 分頁查詢返回的游標：288 個字，內容沒有意義，調用者原樣帶回來就是下一頁。 */
+export const PAGE_CURSOR = 'Ab09_-+='.repeat(36);
 const one = entry => (entry ? { success: true, code: 200, data: { ...entry } } : { success: false, code: 404, data: null });
 /** 模擬服務：方法名（參數類型）→ 業務響應。echo* 只把收到的參數原樣放進 data，用來核對型別。 */
 const METHODS = {
   'findMany(java.util.List)': keys => ({ success: true, code: 200, data: Object.fromEntries(keys.filter(k => CATALOG[k]).map(k => [k, { label: CATALOG[k].label, status: CATALOG[k].status }])) }),
   'findByKey(java.lang.String)': key => one(CATALOG[key]),
   'findByAlias(java.lang.String)': alias => one(Object.values(CATALOG).find(x => x.alias === alias)),
+  'findPage(demo.catalog.Query,java.util.List,java.lang.String)': (query, ids, cursor) => {
+    const start = cursor === null ? 0 : cursor === PAGE_CURSOR ? 1 : -1;
+    if (start < 0) return { success: false, code: 410, data: null };
+    const entry = Object.values(CATALOG)[start];
+    // received 把收到的參數原樣帶回來，用來核對有沒有截斷或改變型別
+    return { success: true, code: 200, data: { items: [{ ...entry }], total: Object.keys(CATALOG).length, nextCursor: start === 0 ? PAGE_CURSOR : null, received: [query, ids, cursor] } };
+  },
   'countAll()': () => ({ success: true, code: 200, data: Object.keys(CATALOG).length }),
   'echoPair(java.lang.String,java.lang.String)': (...args) => ({ success: true, code: 200, data: args.join('|') }),
   'echoAll(java.lang.String,java.util.Map,java.util.List,java.lang.Integer,java.lang.Boolean)': (...args) => ({ success: true, code: 200, data: JSON.stringify(args) })
@@ -107,13 +116,48 @@ export function catalogActions(pipelineId, extra = {}) {
   };
 }
 
-/** 演示資料：在管道上登記 operationInputs，建四個 Action，掛到接口客體，再綁到主體「示例目錄」。返回四個 Action 的 ID。 */
+/**
+ * 分頁查詢：查詢條件是對象、編碼是整數陣列、游標是長文字，三個都由調用者原樣給（docs/api/input-contracts.md）。
+ * 省略游標時傳 null，參數的個數固定；接口和方法仍然寫死。
+ */
+export const pagedAction = (pipelineId, extra = {}) => ({
+  name: '示例目錄：分頁查詢', kind: '取值', pipelineId, objectKinds: ['接口'], permission: 'consumer', enabled: true, review: { readOnly: true },
+  description: '按查詢條件和編碼分頁列出目錄項；翻頁時把返回的 nextCursor 原樣帶回來。',
+  rpa: {
+    sceneId: CATALOG_SCENE, revision: 1, contentHash: `hash-${CATALOG_SCENE}-v1`,
+    inputs: { interfaceName: SERVICE, version: '1.0.0', group: 'DEMO', method: 'findPage', paramTypes: ['demo.catalog.Query', 'java.util.List', STRING], args: ['{input.query}', '{input.ids}', '{input.cursor}'], resultPath: '/data', expected: { '/success': true, '/code': 200 } }
+  },
+  check: { mode: 'exists', expect: [{ output: 'interfaceName', equals: SERVICE }, { output: 'method', equals: 'findPage' }] },
+  inputs: [
+    {
+      name: 'query', label: '查詢條件', type: 'object', required: true,
+      schema: {
+        type: 'object', additionalProperties: false, required: ['code', 'options', 'pad'],
+        properties: {
+          code: { type: 'string', pattern: '^D[0-9]{3}$' },
+          options: {
+            type: 'object', additionalProperties: false, required: ['limit', 'active', 'note', 'labels'],
+            properties: { limit: { type: 'integer', minimum: 0, maximum: 100 }, active: { type: 'boolean' }, note: { type: ['string', 'null'], maxLength: 64 }, labels: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 16 } } }
+          },
+          pad: { type: 'string', maxLength: 1024, pattern: '^x+$' }
+        }
+      },
+      example: { code: 'D001', options: { limit: 0, active: false, note: null, labels: ['A', 'A'] }, pad: 'x' }
+    },
+    { name: 'ids', label: '編碼', type: 'array', required: true, schema: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'integer', minimum: 1 } }, example: [1, 1, 2] },
+    { name: 'cursor', label: '續傳游標', type: 'string', required: false, nullable: true, default: null, maxLength: 1024, pattern: '^[A-Za-z0-9_+=/-]+$' }
+  ],
+  result: { shape: 'record', primary: 'response.value.total', fields: [{ name: 'response.value.total', label: '總數', type: 'integer' }, { name: 'response.value.items', label: '本頁內容' }, { name: 'response.value.nextCursor', label: '下一頁游標', private: true }] },
+  answers: { questions: ['示例目錄現在一共有多少項？'], keywords: ['示例目錄', '分頁'] }, cacheSec: 0, ...extra
+});
+
+/** 演示資料：在管道上登記 operationInputs，建四個 Action 和一個分頁查詢，掛到接口客體，再綁到主體「示例目錄」。返回各個 Action 的 ID。 */
 export async function seedCatalogDemo(ctx, principal, pipelineId) {
   const S = ctx.store;
   return (await S.tx(principal, '[演示] 結構化入參：示例目錄', t => {
     const p = S.pipelines.get(pipelineId);
     S.upsertPipeline(t, { ...p, rpa: { ...p.rpa, operationInputs: { ...p.rpa.operationInputs, [CATALOG_SCENE]: CATALOG_OPERATION } } }, principal);
-    const ids = Object.fromEntries(Object.entries(catalogActions(pipelineId)).map(([k, a]) => [k, S.upsertAction(t, a, principal).id]));
+    const ids = Object.fromEntries(Object.entries({ ...catalogActions(pipelineId), paged: pagedAction(pipelineId) }).map(([k, a]) => [k, S.upsertAction(t, a, principal).id]));
     const object = S.createObject(t, { name: '示例目錄讀取接口', category: '數字', kind: '接口', locator: SERVICE, actionIds: Object.values(ids), description: '虛構的只讀接口' }, principal);
     const subject = S.createSubject(t, { name: '示例目錄', type: '業務對象', domain: 'PLN', definition: '虛構的編碼目錄：4 位編碼對應名稱、狀態和別名', owner: '示例組' }, principal);
     S.createBinding(t, subject.id, { objectId: object.id, note: '目錄讀取接口', level: 'L1' }, principal);

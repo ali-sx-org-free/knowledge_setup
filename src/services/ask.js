@@ -5,7 +5,8 @@ import { LEVEL_INFO, LEVEL_RANK } from '../store/model.js';
 import { RuleError } from '../store/validity.js';
 import { tr, currentLocale } from '../i18n/index.js';
 import { tokenize, snippet, plainDocText } from './doc-search.js';
-import { callerDefs, resultSpec, needsObject, shortTime } from './fetch.js';
+import { callerDefs, resultSpec, needsObject, shortTime, shownInputs, inputErrorText } from './fetch.js';
+import { hasContract, isNative, inputText, sealValue } from '../store/input-contract.js';
 import { withoutPrivate } from '../store/fetch-spec.js';
 import { newAskId } from './asks.js';
 import { valueView, isBlock, fenced } from '../../web/assets/value-view.js';
@@ -121,9 +122,16 @@ export class AskService {
   }
 
   // ------------------------------------------------------------ 取值規劃（docs/design/fetch-actions.md §7.2–7.4）
-  /** 調用者給的參數：按 Action 分（{ "ACT-0004": { … } }），或平鋪（對所有候選生效）。 */
+  /**
+   * 調用者給的參數：按 Action 分（{ "ACT-0004": { … } }），或平鋪（對所有候選生效）。
+   * 用了入參契約的 Action 不接受沒宣告的名稱，所以平鋪的只取它宣告過的（對象也算）；按 Action 分的照樣全部交給它檢查。
+   */
   givenFor(action, inputs) {
     if (!inputs || typeof inputs !== 'object') return {};
+    if (hasContract(action.inputs)) {
+      const own = Object.hasOwn(inputs, action.id) && inputs[action.id] && typeof inputs[action.id] === 'object' ? inputs[action.id] : {};
+      return { ...Object.fromEntries(['_object', ...callerDefs(action).map(d => d.name)].filter(k => Object.hasOwn(inputs, k)).map(k => [k, inputs[k]])), ...own };
+    }
     if (inputs[action.id] && typeof inputs[action.id] === 'object') return { ...flatInputs(inputs), ...inputs[action.id] };
     return flatInputs(inputs);
   }
@@ -132,12 +140,13 @@ export class AskService {
   scoreCandidate(c, question) {
     const reasons = [];
     let score = 0;
+    const shown = shownInputs(c.action, c.prep.inputs);
     const q = question.toLowerCase();
     for (const d of callerDefs(c.action)) {
       const src = c.prep.sources[d.name];
       if (!d.required || !src || src.source === 'default') continue;
       score += 3;
-      reasons.push({ type: c.format?.input === d.name ? 'format' : 'input', name: d.name, label: d.label || d.name, source: src.source, via: src.via || null, value: c.prep.inputs[d.name] });
+      reasons.push({ type: c.format?.input === d.name ? 'format' : 'input', name: d.name, label: d.label || d.name, source: src.source, via: src.via || null, value: shown[d.name] });
     }
     if (needsObject(c.action) && c.prep.object && objectInQuestion(c.prep.object, q)) {
       score += 3;
@@ -161,6 +170,7 @@ export class AskService {
     for (const c of candidates) {
       const inputs = [];
       for (const d of callerDefs(c.action)) {
+        if (isNative(d)) continue; // 對象、陣列和長文字只由調用者給，不讓模型拼
         const { options } = d.enum || d.from ? await this.fetcher.optionsFor(d) : { options: [] };
         inputs.push({ name: d.name, label: d.label || d.name, type: d.type, required: !!d.required, pattern: d.pattern || null, example: d.example || null, options: options.slice(0, 20).map(o => (o.label && o.label !== String(o.value) ? `${o.value}（${o.label}）` : String(o.value))) });
       }
@@ -185,7 +195,7 @@ export class AskService {
     const q = question.toLowerCase();
     for (const d of callerDefs(action)) {
       const v = raw?.[d.name];
-      if (v === undefined || v === null || v === '') continue;
+      if (isNative(d) || v === undefined || v === null || v === '') continue;
       const s = String(v).trim();
       if (q.includes(s.toLowerCase())) { out[d.name] = s; continue; }
       if (d.enum || d.from) {
@@ -273,7 +283,7 @@ export class AskService {
     const summary = candidates.map(c => ({
       actionId: c.action.id, name: c.action.name, score: c.score, reasons: c.reasons, picked: limited.includes(c), llmReason: c.llmReason || null,
       objectId: c.prep.object?.id || null, objectName: c.prep.object?.name || null,
-      inputs: c.prep.inputs, sources: c.prep.sources, missing: c.prep.missing.map(m => m.name), source: this.fetcher.pipelineType(c.action) === 'rpa' ? 'rpa' : 'http'
+      inputs: shownInputs(c.action, c.prep.inputs), sources: c.prep.sources, missing: c.prep.missing.map(m => m.name), source: this.fetcher.pipelineType(c.action) === 'rpa' ? 'rpa' : 'http'
     }));
     return { picks: limited, candidates: summary, method, gate: strong, available, denied };
   }
@@ -295,7 +305,7 @@ export class AskService {
     return {
       picked: gate && (score > 0 || dynamic || !!format),
       gate, dynamic, score, reasons,
-      inputs: prep.inputs, sources: prep.sources,
+      inputs: shownInputs(action, prep.inputs), sources: prep.sources,
       missing: prep.missing.map(m => ({ name: m.name, label: m.label || m.name })),
       object: prep.object ? { id: prep.object.id, name: prep.object.name } : null
     };
@@ -325,7 +335,7 @@ export class AskService {
 
   /** 取值失敗或參數錯誤時的一條實時結果（不帶任何數值）。 */
   failedRealtime(c, err) {
-    return { actionId: c.action.id, name: c.action.name, inputs: c.prep?.inputs || {}, state: 'failed', stateName: tr('取值失敗'), terminal: true, error: err.message, reason: err.code || null };
+    return { actionId: c.action.id, name: c.action.name, inputs: shownInputs(c.action, c.prep?.inputs), state: 'failed', stateName: tr('取值失敗'), terminal: true, error: err.message, reason: err.code || null };
   }
   /** 為作答挑選條目：按相關度與層級排序。 */
   selectItems(card, qTokens, intents) {
@@ -414,8 +424,9 @@ export class AskService {
     };
     // 建表語句、JSON 這類長文字放進代碼塊，不接在句子後面
     const blockOf = value => (isBlock(valueView(value)) ? fenced(value) : null);
-    for (const rt of realtime) {
-      const inputs = Object.entries(rt.inputs || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(tr('，'));
+    for (const item of realtime) {
+      const rt = this.withoutLongPrivate(item);
+      const inputs = Object.entries(rt.inputs || {}).map(([k, v]) => `${k}=${inputText(v)}`).join(tr('，'));
       const args = inputs ? tr('（{inputs}）', { inputs }) : '';
       if (rt.error) {
         lines.push(tr('實時取值失敗：{name}{args}：{error}。沒有給出數值。', { name: rt.name, args, error: rt.error }));
@@ -484,6 +495,15 @@ export class AskService {
       }
     }
     return { covered, answer: lines.join('\n'), citations };
+  }
+
+  /** 用了入參契約的 Action（例如分頁）返回的游標：設為「不交給模型」的長欄位，答案文字裡只寫摘要；realtime 裡的結果不變，調用者照樣能拿去續傳。 */
+  withoutLongPrivate(rt) {
+    const long = new Set((rt.fields || []).filter(f => f.private).map(f => f.name));
+    if (!long.size || !hasContract(this.store.actions.get(rt.actionId)?.inputs)) return rt;
+    const brief = row => (row ? Object.fromEntries(Object.entries(row).map(([k, v]) => [k, long.has(k) && isBlock(valueView(v)) ? inputText(sealValue(v)) : v])) : row);
+    const record = brief(rt.record);
+    return { ...rt, record, rows: rt.rows?.map(brief), value: rt.primary && long.has(rt.primary.field) && record ? record[rt.primary.field] : rt.value };
   }
 
   /** 交給模型的實時取值：去掉 private 欄位，表格最多 20 行。 */
@@ -591,11 +611,11 @@ export class AskService {
     ctx.plan = { method: plan.method, gate: plan.gate, available: plan.available, candidates: plan.candidates };
     ctx.denied = !plan.available && ((intents.dynamic && plan.denied) || deniedByFormat);
     const askId = newAskId();
-    const needInputs = plan.picks.filter(c => c.prep.missing.length).map(c => ({ actionId: c.action.id, name: c.action.name, found: c.prep.inputs, missing: c.prep.missing }));
+    const needInputs = plan.picks.filter(c => c.prep.missing.length).map(c => ({ actionId: c.action.id, name: c.action.name, found: shownInputs(c.action, c.prep.inputs), missing: c.prep.missing }));
     const runnable = plan.picks.filter(c => !c.prep.missing.length);
     const deadline = Date.now() + waitSec * 1000;
     const realtime = await Promise.all(runnable.map(async c => {
-      if (c.prep.errors?.length) return this.failedRealtime(c, new RuleError(c.prep.errors.map(e => e.message).join(tr('；')), 400, 'invalid_input'));
+      if (c.prep.errors?.length) return this.failedRealtime(c, new RuleError(c.prep.errors.map(inputErrorText).join(tr('；')), 400, 'invalid_input'));
       try {
         const out = await this.fetcher.run(c.prep, { wait: Math.max(0, (deadline - Date.now()) / 1000), askId }, principal);
         return out.view;

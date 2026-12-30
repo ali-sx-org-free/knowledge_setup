@@ -4,6 +4,7 @@
 import { conformance } from './rpa.js';
 import { templateRefs, coerce } from '../store/rpa.js';
 import { isStructure, matchesType, typeOf, wholeRef } from '../store/structure.js';
+import { isNative } from '../store/input-contract.js';
 import { WRITE_KIND } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 
@@ -69,14 +70,17 @@ export function contractDiff(before, after) {
 
 /**
  * 一個入參的映射代入後會是什麼型別，和契約對不對得上；代入之前就看得出來的才報。返回對不上的型別，沒問題返回 null。
- * 單個值照渲染時的規則先轉型；整個值是一個調用者入參時看它宣告的型別，清單可以交給陣列。
+ * 單個值照渲染時的規則先轉型；整個值是一個調用者入參時看它宣告的型別，清單可以交給陣列；
+ * 原生的對象、陣列和長文字不轉型，型別要一樣。
  */
 function wrongType(value, spec, callerInputs) {
   if (isStructure(value)) return matchesType(value, spec.type) ? null : typeOf(value);
   const nested = spec.type === 'array' || spec.type === 'object';
   const ref = wholeRef(value);
   if (ref) {
-    const type = ref.startsWith('input.') ? callerInputs.find(d => `input.${d.name}` === ref)?.type || 'string' : 'string';
+    const def = ref.startsWith('input.') ? callerInputs.find(d => `input.${d.name}` === ref) : null;
+    const type = def?.type || 'string';
+    if (isNative(def)) return [undefined, null, type].includes(spec.type) ? null : type;
     return nested && !(type === 'list' && spec.type === 'array') ? type : null;
   }
   if (templateRefs(value).length) return nested ? 'string' : null;

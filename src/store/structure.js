@@ -97,11 +97,11 @@ export const matchesType = (v, type) => !Object.hasOwn(MATCH, type || '') || MAT
  * 代入變量，返回 { value, problems }。
  *   整個值只有一個 {…}：保留原型別；夾在文字裡：換成文字。
  *   缺值不當成空字串；以 / 開頭的文字當作路徑，代入的值不能帶 / 或 ~，免得指到別的位置。
- * get(ref) 取變量的值。
+ * get(ref) 取變量的值；nullable(ref) 為 true 的變量，值是 null 時照 null 代入，不算缺值。
  */
-export function renderStructure(template, path, get) {
+export function renderStructure(template, path, get, nullable = () => false) {
   const problems = [];
-  const missing = (p, ref) => { problems.push(problem(p, 'missing_inputs', tr('{ref} 沒有值', { ref: `{${ref}}` }))); };
+  const missing = (p, ref) => { problems.push({ ...problem(p, 'missing_inputs', tr('{ref} 沒有值', { ref: `{${ref}}` })), ref }); };
   const walk = (v, p) => {
     if (Array.isArray(v)) return v.map((x, i) => walk(x, at(p, i)));
     if (isStructure(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, at(p, k))]));
@@ -109,6 +109,7 @@ export function renderStructure(template, path, get) {
     const ref = wholeRef(v);
     if (ref) {
       const x = get(ref);
+      if (x === null && nullable(ref)) return null;
       if (x === undefined || x === null) { missing(p, ref); return null; }
       return copy(x);
     }

@@ -171,6 +171,7 @@ review: { readOnly: true, by: owner-xxx, at: "…" }
 - **取值 Action 不需要** `evidence`（不寫證據）和 `schedule`。
 - **模板變量**：`{input.x}`（調用者入參）、`{locator.x}`、`{object.locator}`、固定值。校驗 Action 仍然不接受 `{input.x}`（RPA 設計 §6.2）。
 - **場景入參可以是陣列和對象**，也可以限定允許的組合（`rpa.combinations`）：代入規則、上限、只讀確認和退回舊版的限制見[結構化場景入參](../api/structured-inputs.md)。
+- **調用者入參可以是對象、陣列和長文字**：契約、上限、遮蔽和退回舊版的限制見[原生入參](../api/input-contracts.md)。
 - **配置雜湊**（RPA 設計 §6.2）把 `inputs`、`result` 也算進去，執行期間 Action 被改了就丟棄結果。
 
 #### 6.2 調用者入參

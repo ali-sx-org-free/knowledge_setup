@@ -2,6 +2,7 @@
 // 存儲（store.planAction、rpa.normalizeRpaAction）、執行服務與問答共用。
 import { RuleError } from './validity.js';
 import { isDangerousKey } from './structure.js';
+import { isContract, isNative, isNativeType, contractInput, unsupportedMessage, acceptNative } from './input-contract.js';
 import { tr } from '../i18n/index.js';
 
 export const INPUT_TYPES = ['string', 'integer', 'number', 'boolean', 'date', 'list'];
@@ -68,9 +69,11 @@ export function patternMinLength(pattern) {
 /**
  * 調用者入參（inputs[]）：沿用 HTTP 取值的欄位（name、label、required、pattern、fromObjects），再加
  * type、enum（可帶 labels）、example、default、from（objects / file + match + value）。
+ * contract：接受原生入參契約（type 為 object / array 加 schema、maxLength、nullable；store/input-contract.js），只限 RPA 取值。
+ * saved：讀已保存的配置，不認識的約束照舊忽略；登記和修改時則拒絕並說明。
  * 返回 { inputs, problems }；problems 是 R9（每個入參要有格式、可選值，或來自客體、附件）不滿足的入參。
  */
-export function normalizeCallerInputs(list) {
+export function normalizeCallerInputs(list, { contract = false, saved = false } = {}) {
   if (list === undefined || list === null) return { inputs: [], problems: [] };
   if (!Array.isArray(list)) throw bad(tr('inputs 必須是陣列'));
   if (list.length > 20) throw bad(tr('調用者入參最多 {n} 個', { n: 20 }));
@@ -84,39 +87,59 @@ export function normalizeCallerInputs(list) {
     if (seen.has(name)) throw bad(tr('入參 {name} 重複', { name }));
     seen.add(name);
     const type = clean(d.type) || 'string';
-    if (!INPUT_TYPES.includes(type)) throw bad(tr('入參 {name} 的 type 必須為 {list}', { name, list: INPUT_TYPES.join(' / ') }));
-    const out = { name, label: clean(d.label) || null, type, required: d.required === true };
-    const pattern = clean(d.pattern) || null;
-    if (pattern) { compilePattern(pattern, name); out.pattern = pattern; }
-    if (d.enum !== undefined && d.enum !== null) {
-      if (!Array.isArray(d.enum) || !d.enum.length || d.enum.some(v => !isScalar(v))) throw bad(tr('入參 {name} 的 enum 必須是非空的值列表', { name }));
-      if (d.enum.length > 200) throw bad(tr('入參 {name} 的可選值最多 {n} 個', { name, n: 200 }));
-      out.enum = d.enum.map(v => (typeof v === 'string' ? v.trim() : v));
-      if (d.labels && typeof d.labels === 'object' && !Array.isArray(d.labels)) out.labels = Object.fromEntries(Object.entries(d.labels).filter(([k, v]) => out.enum.some(e => String(e) === k) && typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()]));
+    const wanted = isContract({ ...d, type });
+    if (wanted && !contract && !(saved && !isNativeType(type))) throw bad(tr('入參 {name}：對象、陣列、maxLength、nullable 和 schema 只能用在 RPA 的取值 Action', { name }));
+    if (!INPUT_TYPES.includes(type) && !isNativeType(type)) throw bad(tr('入參 {name} 的 type 必須為 {list}', { name, list: [...INPUT_TYPES, ...(contract ? ['object', 'array'] : [])].join(' / ') }));
+    const ignored = saved ? null : unsupportedMessage(d, name, MAX_LIST_ITEMS);
+    if (ignored) throw bad(ignored);
+    const label = clean(d.label) || null;
+    if (wanted && contract) {
+      const out = contractInput(d, { name, type, label, legacy: () => legacyInput(d, { name, type, label }) });
+      if (!isNative(out)) uncheckedProblem(out, problems);
+      return out;
     }
-    if (d.example !== undefined && d.example !== null && d.example !== '') out.example = String(d.example);
-    if (d.default !== undefined && d.default !== null && d.default !== '') {
-      if (!isScalar(d.default)) throw bad(tr('入參 {name} 的 default 必須是字串或數字', { name }));
-      out.default = d.default;
-    }
-    const from = d.from && typeof d.from === 'object' ? d.from : d.fromObjects ? { objects: d.fromObjects } : null;
-    if (from) {
-      const f = {};
-      if (clean(from.objects)) f.objects = clean(from.objects);
-      if (clean(from.file)) {
-        f.file = clean(from.file);
-        if (!/^FILE-\d+$/.test(f.file)) throw bad(tr('入參 {name} 的 from.file 必須是附件 ID，例如 {example}', { name, example: 'FILE-0001' }));
-        const match = (Array.isArray(from.match) ? from.match : from.match ? [from.match] : []).map(x => clean(String(x))).filter(Boolean);
-        f.value = clean(from.value) || match[0] || null;
-        if (!f.value) throw bad(tr('入參 {name} 的 from.value 必填：附件裡哪一列是要填入的值', { name }));
-        f.match = match.length ? [...new Set(match)] : [f.value];
-      }
-      if (f.objects || f.file) out.from = f;
-    }
-    if (!out.pattern && !out.enum && !out.from && type !== 'boolean') problems.push({ name, message: tr('入參 {name} 沒有格式（pattern）、可選值（enum），也不是來自客體或附件：問題裡的文字無法核對，可能被引導去查別的對象', { name }) });
+    const out = legacyInput(d, { name, type, label });
+    uncheckedProblem(out, problems);
     return out;
   });
   return { inputs, problems };
+}
+
+/** 單個值和清單入參（轉型、去空白、去重都在 coerceInput）。 */
+function legacyInput(d, { name, type, label }) {
+  const out = { name, label, type, required: d.required === true };
+  const pattern = clean(d.pattern) || null;
+  if (pattern) { compilePattern(pattern, name); out.pattern = pattern; }
+  if (d.enum !== undefined && d.enum !== null) {
+    if (!Array.isArray(d.enum) || !d.enum.length || d.enum.some(v => !isScalar(v))) throw bad(tr('入參 {name} 的 enum 必須是非空的值列表', { name }));
+    if (d.enum.length > 200) throw bad(tr('入參 {name} 的可選值最多 {n} 個', { name, n: 200 }));
+    out.enum = d.enum.map(v => (typeof v === 'string' ? v.trim() : v));
+    if (d.labels && typeof d.labels === 'object' && !Array.isArray(d.labels)) out.labels = Object.fromEntries(Object.entries(d.labels).filter(([k, v]) => out.enum.some(e => String(e) === k) && typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()]));
+  }
+  if (d.example !== undefined && d.example !== null && d.example !== '') out.example = String(d.example);
+  if (d.default !== undefined && d.default !== null && d.default !== '') {
+    if (!isScalar(d.default)) throw bad(tr('入參 {name} 的 default 必須是字串或數字', { name }));
+    out.default = d.default;
+  }
+  const from = d.from && typeof d.from === 'object' ? d.from : d.fromObjects ? { objects: d.fromObjects } : null;
+  if (from) {
+    const f = {};
+    if (clean(from.objects)) f.objects = clean(from.objects);
+    if (clean(from.file)) {
+      f.file = clean(from.file);
+      if (!/^FILE-\d+$/.test(f.file)) throw bad(tr('入參 {name} 的 from.file 必須是附件 ID，例如 {example}', { name, example: 'FILE-0001' }));
+      const match = (Array.isArray(from.match) ? from.match : from.match ? [from.match] : []).map(x => clean(String(x))).filter(Boolean);
+      f.value = clean(from.value) || match[0] || null;
+      if (!f.value) throw bad(tr('入參 {name} 的 from.value 必填：附件裡哪一列是要填入的值', { name }));
+      f.match = match.length ? [...new Set(match)] : [f.value];
+    }
+    if (f.objects || f.file) out.from = f;
+  }
+  return out;
+}
+
+function uncheckedProblem({ name, type, pattern, enum: values, from }, problems) {
+  if (!pattern && !values && !from && type !== 'boolean') problems.push({ name, message: tr('入參 {name} 沒有格式（pattern）、可選值（enum），也不是來自客體或附件：問題裡的文字無法核對，可能被引導去查別的對象', { name }) });
 }
 
 /** 服務端時區的今天（YYYY-MM-DD）。 */
@@ -132,8 +155,11 @@ const DATE_WORDS = { 今天: 0, 今日: 0, today: 0, 昨天: -1, 昨日: -1, yes
 /**
  * 按入參宣告轉型並檢查一個值（保存的示例、調用時的參數、從問題抽出的值都走這裡）。
  * 可選值也認標籤（labels 裡的名稱）；不符合時 400 invalid_input。
+ * 對象、陣列和宣告了 maxLength 的長文字按契約檢查後原樣返回，不轉型；nullable 的入參接受 null。
  */
 export function coerceInput(def, raw, { now = Date.now() } = {}) {
+  if (raw === null && def.nullable === true) return null;
+  if (isNative(def)) return acceptNative(def, raw);
   const label = def.label || def.name;
   const fail = reason => bad(tr('參數 {name} 不符合要求：{reason}', { name: label, reason }));
   if (def.type === 'list') {
