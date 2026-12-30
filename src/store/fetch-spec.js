@@ -1,9 +1,10 @@
 // 取值 Action 的配置規則（純函數）：調用者入參、SQL 模板、返回結果。設計見 docs/design/fetch-actions.md §6。
 // 存儲（store.planAction、rpa.normalizeRpaAction）、執行服務與問答共用。
 import { RuleError } from './validity.js';
+import { isDangerousKey } from './structure.js';
 import { tr } from '../i18n/index.js';
 
-export const INPUT_TYPES = ['string', 'integer', 'number', 'date', 'list'];
+export const INPUT_TYPES = ['string', 'integer', 'number', 'boolean', 'date', 'list'];
 export const RESULT_SHAPES = ['value', 'record', 'table'];
 export const FIELD_TYPES = ['string', 'number', 'integer', 'date', 'datetime', 'text'];
 export const MAX_ROWS = 200;
@@ -79,6 +80,7 @@ export function normalizeCallerInputs(list) {
     if (!d || typeof d !== 'object') throw bad(tr('inputs[{i}] 必須是對象', { i }));
     const name = clean(d.name);
     if (!name || !NAME_RE.test(name)) throw bad(tr('inputs[{i}].name 必填，只能用字母、數字和底線，不能以數字開頭', { i }));
+    if (isDangerousKey(name)) throw bad(tr('入參不能叫「{name}」', { name }));
     if (seen.has(name)) throw bad(tr('入參 {name} 重複', { name }));
     seen.add(name);
     const type = clean(d.type) || 'string';
@@ -111,7 +113,7 @@ export function normalizeCallerInputs(list) {
       }
       if (f.objects || f.file) out.from = f;
     }
-    if (!out.pattern && !out.enum && !out.from) problems.push({ name, message: tr('入參 {name} 沒有格式（pattern）、可選值（enum），也不是來自客體或附件：問題裡的文字無法核對，可能被引導去查別的對象', { name }) });
+    if (!out.pattern && !out.enum && !out.from && type !== 'boolean') problems.push({ name, message: tr('入參 {name} 沒有格式（pattern）、可選值（enum），也不是來自客體或附件：問題裡的文字無法核對，可能被引導去查別的對象', { name }) });
     return out;
   });
   return { inputs, problems };
@@ -141,6 +143,11 @@ export function coerceInput(def, raw, { now = Date.now() } = {}) {
     return [...new Set(items.map(x => coerceInput({ ...def, type: 'string' }, x, { now })))];
   }
   if (raw === undefined || raw === null || raw === '') throw fail(tr('沒有值'));
+  if (typeof raw === 'object') throw fail(tr('必須是單個值，不能是陣列或對象'));
+  if (def.type === 'boolean') {
+    if (!/^(true|false)$/i.test(String(raw).trim())) throw fail(tr('必須是 true 或 false'));
+    return String(raw).trim().toLowerCase() === 'true';
+  }
   let v = typeof raw === 'string' ? raw.trim() : raw;
   if (typeof v === 'string' && /[\u0000-\u001f\u007f]/.test(v)) throw fail(tr('含控制字元'));
   if (def.enum) {
@@ -240,6 +247,7 @@ export function sqlLiteral(value, def = {}) {
     if (!Number.isFinite(value)) throw bad(tr('參數 {name} 不是有效的數字', { name: def.label || def.name }), 'sql_param_invalid');
     return String(value);
   }
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
   const s = String(value ?? '');
   if (/[\\\u0000-\u001f\u007f]/.test(s)) throw bad(tr('參數 {name} 含反斜線或控制字元，不能放進 SQL', { name: def.label || def.name }), 'sql_param_invalid');
   return `'${s.replace(/'/g, "''")}'`;
@@ -338,15 +346,17 @@ export function normalizeFetchExtras(input) {
 // ------------------------------------------------------------------ 結果整理
 const getPath = (obj, dotted) => (!dotted ? obj : String(dotted).split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj));
 
+/** 按欄位名取值：先找同名的鍵（不分大小寫），沒有而且帶「.」時按路徑找（例如出參 response 裡的 response.value）。 */
+function readField(row, name) {
+  const key = Object.hasOwn(row, name) ? name : Object.keys(row).find(k => k.toLowerCase() === name.toLowerCase());
+  if (key !== undefined) return row[key];
+  if (!name.includes('.')) return undefined;
+  return name.split('.').reduce((o, k) => (o !== null && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined), row);
+}
+
 function pick(row, fields) {
   if (!fields.length) return { ...row };
-  const out = {};
-  const lower = new Map(Object.keys(row).map(k => [k.toLowerCase(), k]));
-  for (const f of fields) {
-    const key = f.name in row ? f.name : lower.get(f.name.toLowerCase());
-    out[f.name] = key === undefined ? null : row[key];
-  }
-  return out;
+  return Object.fromEntries(fields.map(f => [f.name, readField(row, f.name) ?? null]));
 }
 
 const shown = v => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -418,7 +428,7 @@ export function shapeResult(result, raw, { lookups = {}, legacyValue } = {}) {
       let v;
       if (legacyValue !== undefined) v = legacyValue;
       else if (result.output && src && typeof src === 'object' && result.output in src) v = src[result.output];
-      else if (first) v = primaryName && primaryName in first ? first[primaryName] : Object.values(first)[0];
+      else if (first) v = primaryName && (primaryName in first || primaryName.includes('.')) ? readField(first, primaryName) : Object.values(first)[0];
       out.value = v ?? null;
       out.record = primaryName ? { [primaryName]: out.value } : null;
       out.display = primaryField ? disp({ [primaryName]: out.value }) : {};

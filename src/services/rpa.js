@@ -141,15 +141,21 @@ export function conformance(scene, contract, roles = null) {
   return out;
 }
 
+const NESTED = new Set(['array', 'object']);
+/** 草稿裡不寫的入參：預設值是空字串、陣列或對象的，用場景的預設值；沒有預設值的陣列、對象要人填。 */
+const leftOut = s => NESTED.has(s.type) || s.default === '' || (s.default !== null && typeof s.default === 'object');
+
 /**
  * 從場景契約生成 Action 草稿，負責人審閱後保存：
  *  - 沒有預設值、沒有可選值的入參當作「定位分組」，按宣告順序用「.」連接成 locator.pattern；
- *  - 有預設值或可選值的入參給固定值（預設值或第一個可選值）；
+ *  - 有預設值或可選值的入參給固定值（預設值或第一個可選值）；空字串、陣列、對象不寫進草稿（leftOut），
+ *    管道登記為「決定調用什麼」的入參（operation）也不寫：只能由人寫死；
  *  - 與入參同名或同詞幹的出參（例如 databasePrefix ↔ databaseName）生成精確相等的守衛，其餘出參要求非空。
  */
-export function draftAction({ pipelineId, scene, revision, contract, objectKind }) {
-  const identity = Object.entries(contract.inputs).filter(([, s]) => s.default === undefined && !s.enum);
-  const fixed = Object.entries(contract.inputs).filter(([, s]) => s.default !== undefined || s.enum);
+export function draftAction({ pipelineId, scene, revision, contract, objectKind, operation = [] }) {
+  const usable = Object.entries(contract.inputs).filter(([name, s]) => !leftOut(s) && !operation.includes(name));
+  const identity = usable.filter(([, s]) => s.default === undefined && !s.enum);
+  const fixed = usable.filter(([, s]) => s.default !== undefined || s.enum);
   const group = name => (/^[A-Za-z_]\w*$/.test(name) ? name : `g${Math.abs([...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7))}`);
   const groups = identity.map(([name]) => [name, group(name)]);
   const inputs = {};
@@ -159,7 +165,7 @@ export function draftAction({ pipelineId, scene, revision, contract, objectKind 
   const keep = [];
   const digest = [];
   for (const out of Object.keys(contract.outputs)) {
-    const match = Object.keys(contract.inputs).find(i => i === out) || Object.keys(contract.inputs).find(i => stem(i) === stem(out));
+    const match = Object.keys(inputs).find(i => i === out) || Object.keys(inputs).find(i => stem(i) === stem(out));
     if (match) {
       expect.push({ output: out, equals: inputs[match] });
       keep.push(out);
@@ -184,4 +190,10 @@ export function draftAction({ pipelineId, scene, revision, contract, objectKind 
     evidence: { keep, digest },
     schedule: 'manual'
   };
+}
+
+/** 取值的草稿：保留「等於」守衛，去掉證據和「非空」守衛；不啟用、不確認只讀，由負責人挑好返回欄位後再確認。 */
+export function draftFetchAction(draft) {
+  const { evidence, schedule, ...rest } = draft;
+  return { ...rest, kind: '取值', permission: 'consumer', enabled: false, review: { readOnly: false }, check: { mode: 'exists', expect: draft.check.expect.filter(e => !e.nonEmpty) }, inputs: [], answers: { questions: [], keywords: [] } };
 }

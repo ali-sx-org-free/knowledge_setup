@@ -103,6 +103,7 @@ export class FetchService {
     const sources = [];
     const add = o => { if (out.length < MAX_OPTIONS && !out.some(x => String(x.value) === String(o.value))) out.push(o); };
     if (def.enum) { sources.push({ type: 'enum' }); def.enum.forEach(v => add({ value: v, label: def.labels?.[String(v)] || String(v), source: 'enum' })); }
+    if (def.type === 'boolean' && !def.enum) [true, false].forEach(v => add({ value: v, label: String(v), source: 'enum' }));
     if (def.from?.objects) {
       const objs = [...this.store.objects.values()].filter(o => o.category === def.from.objects && o.status !== '下線');
       sources.push({ type: 'objects', category: def.from.objects, count: objs.length });
@@ -451,7 +452,7 @@ export class FetchService {
     for (const a of this.usable(principal)) {
       const inputs = [];
       for (const d of callerDefs(a)) {
-        const { options } = d.enum || d.from ? await this.optionsFor(d) : { options: null };
+        const { options } = d.enum || d.from || d.type === 'boolean' ? await this.optionsFor(d) : { options: null };
         inputs.push({ name: d.name, label: d.label || d.name, type: d.type, required: !!d.required, pattern: d.pattern || null, example: d.example || null, default: d.default ?? null, options });
       }
       const spec = resultSpec(a);

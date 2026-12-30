@@ -792,7 +792,7 @@ Object.assign(OPS, {
       run: async () => {
         const d = formData($('#dialog-content'));
         const r = (await post(`/api/v1/actions/${id}/preview`, d.locator ? { locator: d.locator } : { objectId: d.objectId })).data;
-        $('#preview-box').innerHTML = `${r.warnings.map(w => `<p class="notice warn">${esc(w)}</p>`).join('')}${r.problems.map(p => `<p class="notice warn">${esc(p.name)}：${esc(p.message)}</p>`).join('')}<dl class="kv"><dt>${t('定位分組')}</dt><dd class="mono">${esc(JSON.stringify(r.groups))}</dd><dt>${t('RPA 入參')}</dt><dd><pre class="mono-block">${esc(JSON.stringify(r.inputs, null, 2))}</pre></dd><dt>${t('守衛')}</dt><dd>${(r.expect || []).map(e => `${esc(e.output)} ${e.nonEmpty ? t('非空') : `= ${esc(JSON.stringify(e.equals))}`}`).join('<br>') || '—'}</dd></dl>`;
+        $('#preview-box').innerHTML = `${r.warnings.map(w => `<p class="notice warn">${esc(w)}</p>`).join('')}${r.problems.map(p => `<p class="notice warn">${esc(p.path || p.name)}：${esc(p.message)}</p>`).join('')}<dl class="kv"><dt>${t('定位分組')}</dt><dd class="mono">${esc(JSON.stringify(r.groups))}</dd><dt>${t('RPA 入參')}</dt><dd><pre class="mono-block">${esc(JSON.stringify(r.inputs, null, 2))}</pre></dd><dt>${t('守衛')}</dt><dd>${(r.expect || []).map(e => `${esc(e.output)} ${e.nonEmpty ? t('非空') : `= ${esc(JSON.stringify(e.equals))}`}`).join('<br>') || '—'}</dd></dl>`;
         return true;
       }
     });

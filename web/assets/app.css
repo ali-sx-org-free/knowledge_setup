@@ -1375,6 +1375,15 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .sql-checks{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;margin-top:6px}
 .sql-checks .ok{color:var(--success)}
 .sql-checks .bad{color:var(--danger)}
+.ed-val textarea.fe-json,.fe-combos textarea{width:100%;font-size:12px;min-height:0}
+.fe-json[aria-invalid]{border-color:var(--red,#c0392b)}
+.field-err{display:block;color:var(--red,#b42318);font-size:11px;margin-top:3px;overflow-wrap:anywhere}
+.field-err[hidden]{display:none}
+.fe-combos{margin-top:10px}
+.fe-combos>summary{cursor:pointer;font-size:12px;margin-bottom:6px}
+.fe-preview{padding:8px 10px}
+.fe-preview .notice{margin:0 0 6px}
+.json-val{white-space:pre-wrap;overflow-wrap:anywhere}
 .sql-render{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
 .fe-table{width:100%;font-size:12px}
 .fe-table td,.fe-table th{padding:6px 8px;vertical-align:top}

@@ -82,7 +82,7 @@ curl -s "$BASE/api/v1/pipelines/P-0002/scenes" -H "Authorization: Bearer $KEY"  
 curl -s "$BASE/api/v1/pipelines/P-0002/scenes/tech-dms-list-databases?objectKind=數據庫" -H "Authorization: Bearer $KEY"
 ```
 
-場景詳情返回 `contract`（入參、出參、登入角色、期限）、`conformance`（可註冊規範檢查）和 `draft`：已鎖定目前的發布版本和 `contentHash`，入參按名稱對應到定位分組或預設值，回顯入參的出參生成「等於」守衛。草稿的 `review.readOnly` 是 `false`，要用戶確認只讀後才改成 `true`。
+場景詳情返回 `contract`（入參、出參、登入角色、期限）、`conformance`（可註冊規範檢查）和 `draft`：已鎖定目前的發布版本和 `contentHash`，入參按名稱對應到定位分組或預設值，回顯入參的出參生成「等於」守衛。加 `kind=取值` 返回取值草稿；`operationInputs` 是這個場景裡決定調用什麼、只能寫死的入參（[結構化場景入參](structured-inputs.md)）。草稿的 `review.readOnly` 是 `false`，要用戶確認只讀後才改成 `true`。
 
 **2. dryRun：先檢查，交給用戶審閱**
 
@@ -195,3 +195,4 @@ curl -s -X POST "$BASE/api/v1/actions/ACT-0011/review" -H "Authorization: Bearer
 ## 8. 變更記錄
 
 - 第一版：新增附加權限 `actions:register`（授權註冊）；`POST /actions`、`PUT /actions/{id}` 支持 `dryRun` 和 `version`；審閱計劃返回每個 Action 的 `reviewVersion`，`POST /actions/review` 接受 `items`；Action 的 `change`、`review.method` 等審計欄位；後台金鑰頁的「Action 權限」、Action 詳情的「授權註冊」標記。場景目錄、場景詳情、版本狀態、審閱計劃、預覽從「只限負責人」改為「負責人或 `actions:register`」。
+- 結構化場景入參：取值 Action 的 `rpa.inputs` 接受陣列和對象，`rpa.combinations` 限定允許的組合；`dryRun` 多返回 `newReview`；預覽可以附還沒保存的 `action`。見 [structured-inputs.md](structured-inputs.md)。

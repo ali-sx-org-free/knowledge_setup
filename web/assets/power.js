@@ -7,6 +7,8 @@
 import { $, $$, esc, longText, toast, modal, showError, get, post, put, api, pill, vpill, tag, panel, table, field, input, select, textarea, setHeading, fmtTime } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { fetchEditor, editFetchAction, openConvert } from './fetch.js';
+import { showValue } from './structured.js';
+import { valueText } from './value-view.js';
 import { writeEditor, editWriteAction, writeDetailHtml, writeDetailOps, registerWriteOps } from './write.js';
 
 // ------------------------------------------------------------------ 純函數（test/power.test.js）
@@ -72,10 +74,10 @@ export function filterRows(rows, { bucket = 'all', q = '', pipeline = '', scene 
 export const canConvert = r => !!r.rpa && r.kind === '校驗' && !r.builtin;
 
 const secText = ms => (ms ? t('{n} 秒', { n: Math.round(ms / 1000) }) : t('未宣告'));
-const valText = v => (v === null || v === undefined ? '—' : Array.isArray(v) ? v.join(' / ') : String(v));
+const valText = (v, field) => (v === null || v === undefined ? '—' : field === 'enum' && Array.isArray(v) ? v.join(' / ') : showValue(v));
 const FIELD_TEXT = { type: tk('型別'), enum: tk('可選值'), default: tk('預設值'), pattern: tk('格式') };
 /** 一個入參或出參的宣告：型別、可選值、預設值。 */
-export const specText = s => [s.type, s.enum ? t('可選 {values}', { values: s.enum.join(' / ') }) : '', s.default !== undefined && s.default !== null ? t('預設 {value}', { value: s.default }) : '', s.pattern ? t('格式 {pattern}', { pattern: s.pattern }) : ''].filter(Boolean).join(t('，'));
+export const specText = s => [s.type, s.enum ? t('可選 {values}', { values: s.enum.join(' / ') }) : '', s.default !== undefined && s.default !== null ? t('預設 {value}', { value: showValue(s.default) }) : '', s.pattern ? t('格式 {pattern}', { pattern: s.pattern }) : ''].filter(Boolean).join(t('，'));
 
 /**
  * 兩個版本的契約差異 → 給人看的條目 [{ kind: add|remove|change, label, name, detail }]。
@@ -87,7 +89,7 @@ export function diffLines(diff) {
   const part = (m, [added, removed, changed]) => {
     for (const x of m.added) out.push({ kind: 'add', label: t(added), name: x.name, detail: specText(x) });
     for (const x of m.removed) out.push({ kind: 'remove', label: t(removed), name: x.name, detail: '' });
-    for (const x of m.changed) out.push({ kind: 'change', label: t(changed), name: x.name, detail: x.changes.map(c => `${t(FIELD_TEXT[c.field] || c.field)} ${valText(c.before)} → ${valText(c.after)}`).join(t('；')) });
+    for (const x of m.changed) out.push({ kind: 'change', label: t(changed), name: x.name, detail: x.changes.map(c => `${t(FIELD_TEXT[c.field] || c.field)} ${valText(c.before, c.field)} → ${valText(c.after, c.field)}`).join(t('；')) });
   };
   part(diff.inputs, [tk('新增入參'), tk('刪除入參'), tk('入參有變')]);
   part(diff.outputs, [tk('新增出參'), tk('刪除出參'), tk('出參有變')]);
@@ -294,7 +296,7 @@ export async function actionEditor(ctx, { mode, base, pipelineId, sceneId, scene
   const inputRows = Object.entries(contract.inputs || {}).map(([name, spec]) => {
     const value = base.rpa?.inputs?.[name];
     const list = spec.enum ? `<datalist id="ed-enum-${esc(name)}">${spec.enum.map(v => `<option value="${esc(v)}">`).join('')}</datalist>` : '';
-    return `<tr><td class="mono">${esc(name)}<span class="cell-sub">${esc(specText(spec))}</span></td><td class="wrap muted">${esc(spec.description || '')}</td><td class="ed-val"><input name="in:${esc(name)}" value="${esc(value ?? '')}" ${spec.enum ? `list="ed-enum-${esc(name)}"` : ''} placeholder="${esc(spec.default !== undefined && spec.default !== null ? t('留空用預設 {value}', { value: spec.default }) : t('必填'))}" spellcheck="false">${list}<span class="cell-sub ed-example" data-for="${esc(name)}"></span></td></tr>`;
+    return `<tr><td class="mono">${esc(name)}<span class="cell-sub">${esc(specText(spec))}</span></td><td class="wrap muted">${esc(spec.description || '')}</td><td class="ed-val"><input name="in:${esc(name)}" value="${esc(value ?? '')}" ${spec.enum ? `list="ed-enum-${esc(name)}"` : ''} placeholder="${esc(spec.default !== undefined && spec.default !== null ? t('留空用預設 {value}', { value: showValue(spec.default) }) : t('必填'))}" spellcheck="false">${list}<span class="cell-sub ed-example" data-for="${esc(name)}"></span></td></tr>`;
   });
   const guardRows = guardNames.map(name => {
     const g = guardBy.get(name);
@@ -415,8 +417,21 @@ async function editRpaAction(ctx, a) {
 export const delegatedNote = x => (x?.method === 'delegated' ? ` · ${t('授權註冊（{scope}）', { scope: x.scope || 'actions:register' })}` : '');
 /** 最近一次修改：誰、何時；授權金鑰另標權限。 */
 const changeRow = a => (a.change?.by ? `<dt>${esc(t('最近修改'))}</dt><dd>${esc(`${a.change.by.name || a.change.by.id}${a.change.by.name && a.change.by.id ? `（${a.change.by.id}）` : ''}${a.updatedAt ? ` · ${fmtTime(a.updatedAt)}` : ''}${delegatedNote(a.change)}`)}</dd>` : '');
+/** 一個映射值的來源：調用者、客體，或固定值；陣列和對象裡可能不止一種。 */
+function sourceOf(value) {
+  const text = JSON.stringify(value);
+  return [/\{input\./.test(text) && t('調用者給的參數'), /\{locator\./.test(text) && t('從客體定位取'), /\{object\./.test(text) && t('取客體欄位')].filter(Boolean).join(t('、')) || t('固定值');
+}
+
+/** 允許的組合（rpa.combinations）：一行一組。 */
+function combinationsHtml(list) {
+  if (!list?.length) return '';
+  const keys = Object.keys(list[0]);
+  return `<h4 class="dialog-h">${esc(t('允許的組合（{n}）', { n: list.length }))}</h4>${table(keys.map(esc), list.map(c => `<tr>${keys.map(k => `<td class="mono wrap">${esc(showValue(c[k]))}</td>`).join('')}</tr>`))}<p class="muted ed-hint">${esc(t('代入後的入參要整組等於其中一行，否則不派發。'))}</p>`;
+}
+
 function rpaDetailHtml(a, row, ctx, pipeName) {
-  const ins = Object.entries(a.rpa.inputs || {}).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="mono wrap">${esc(typeof v === 'string' ? v : JSON.stringify(v))}</td><td class="muted nowrap">${/\{locator\./.test(String(v)) ? esc(t('從客體定位取')) : /\{object\./.test(String(v)) ? esc(t('取客體欄位')) : esc(t('固定值'))}</td></tr>`);
+  const ins = Object.entries(a.rpa.inputs || {}).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="mono wrap json-val">${esc(typeof v === 'string' ? v : valueText(v))}</td><td class="muted nowrap">${esc(sourceOf(v))}</td></tr>`);
   const guards = (a.check?.expect || []).map(e => `<tr><td class="mono">${esc(e.output)}</td><td>${e.nonEmpty ? esc(t('非空')) : `${esc(t('等於'))} <code>${esc(String(e.equals))}</code>`}</td></tr>`);
   const ev = a.evidence || {};
   const reviewed = a.review?.readOnly ? `${t('{by} 於 {at} 確認只讀', { by: a.review.by || '—', at: a.review.at ? fmtTime(a.review.at) : '—' })}${delegatedNote(a.review)}` : t('還沒確認只讀');
@@ -437,7 +452,7 @@ function fetchDetailHtml(a, ins, guards) {
   const defs = (a.inputs || []).map(d => `<tr><td class="mono">${esc(d.name)}</td><td>${esc(d.label || '')}</td><td>${esc(d.type || 'string')}</td><td class="wrap">${esc([d.pattern ? t('格式 {pattern}', { pattern: d.pattern }) : '', d.enum ? t('可選 {values}', { values: d.enum.join(' / ') }) : '', d.from?.objects ? t('來自{category}客體', { category: tv(d.from.objects) }) : '', d.from?.file ? t('來自附件 {id}', { id: d.from.file }) : ''].filter(Boolean).join(t('；')))}</td></tr>`);
   const fields = (a.result?.fields || []).map(f => `<tr><td class="mono">${esc(f.name)}${a.result.primary === f.name ? ` ${pill(t('主值'), 'blue')}` : ''}</td><td>${esc(f.label || '')}</td><td>${esc(f.type)}${f.unit ? ` · ${esc(f.unit)}` : ''}</td><td class="wrap">${esc([f.codes ? t('代碼翻譯 {n} 個', { n: Object.keys(f.codes).length }) : '', f.private ? t('不交給模型') : ''].filter(Boolean).join(t('；')))}</td></tr>`);
   const q = a.answers?.questions || [];
-  return `<div class="contract-cols"><div><h4 class="dialog-h">${esc(t('場景入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}</div><div><h4 class="dialog-h">${esc(t('調用者入參'))}</h4>${table([t('名稱'), t('標籤'), t('類型'), t('約束')], defs, t('沒有調用者入參'))}</div></div>
+  return `<div class="contract-cols"><div><h4 class="dialog-h">${esc(t('場景入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}${combinationsHtml(a.rpa.combinations)}</div><div><h4 class="dialog-h">${esc(t('調用者入參'))}</h4>${table([t('名稱'), t('標籤'), t('類型'), t('約束')], defs, t('沒有調用者入參'))}</div></div>
   <div class="contract-cols"><div><h4 class="dialog-h">${esc(t('返回欄位（{shape}，最多 {n} 行）', { shape: a.result?.shape || '—', n: a.result?.maxRows ?? '—' }))}</h4>${table([t('欄位'), t('標籤'), t('類型'), t('說明')], fields, t('還沒有列出返回欄位'))}</div><div><h4 class="dialog-h">${esc(t('守衛'))}</h4>${table([t('出參'), t('規則')], guards, '—')}<h4 class="dialog-h">${esc(t('能回答的問題'))}</h4>${q.length ? `<ul class="plain-list">${q.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : `<p class="muted">${esc(t('還沒有寫'))}</p>`}${(a.answers?.keywords || []).length ? `<p class="muted ed-hint">${esc(t('關鍵詞：{list}', { list: a.answers.keywords.join(t('、')) }))}</p>` : ''}</div></div>`;
 }
 
@@ -468,7 +483,7 @@ function actionDetail(a, row, ctx, pipeName) {
 // ------------------------------------------------------------------ JSON 對話框（HTTP / mock 管道與 Action）
 const actionTemplate = () => ({ name: t('查詢可售庫存（SKU，倉庫）'), kind: '取值', pipelineId: 'P-0001', objectKinds: ['API'], request: { method: 'GET', path: '/inventory/v1/availability', query: { sku: '{input.sku}', warehouse: '{input.warehouse}' } }, inputs: [{ name: 'sku', label: 'SKU', required: true, pattern: 'SKU-\\d+', example: 'SKU-123' }, { name: 'warehouse', label: t('倉庫'), required: true, from: { objects: '物理' } }], result: { shape: 'value', fields: [{ name: 'available_qty', label: t('可售庫存'), type: 'integer', unit: t('件') }] }, answers: { questions: [t('SKU-123 在上海一號倉還有多少可售？')], keywords: [t('可售'), t('庫存')] }, permission: 'consumer', description: '' });
 const pipelineTemplate = () => ({ name: t('API 網關'), type: 'http', baseUrl: 'https://gateway.internal.example', headers: { Authorization: 'Bearer ${env:GATEWAY_TOKEN}' }, timeoutMs: 8000, description: '' });
-const rpaPipelineTemplate = () => ({ name: t('RPA（生產）'), type: 'rpa', baseUrl: 'http://rpa.internal:8081/agent-api/v1', headers: { Authorization: 'Bearer ${env:RPA_KB_TOKEN}' }, timeoutMs: 10000, rpa: { portalUrl: 'http://rpa.internal:8080', target: null, workerId: null, pollIntervalMs: 3000, maxPollIntervalMs: 15000, queueTimeoutSec: 300, deadlineSec: null, maxConcurrent: 2, sqlTableScenes: [] }, description: t('知識庫專用的 API 用戶端：scenes:read、runs:execute、runs:read') });
+const rpaPipelineTemplate = () => ({ name: t('RPA（生產）'), type: 'rpa', baseUrl: 'http://rpa.internal:8081/agent-api/v1', headers: { Authorization: 'Bearer ${env:RPA_KB_TOKEN}' }, timeoutMs: 10000, rpa: { portalUrl: 'http://rpa.internal:8080', target: null, workerId: null, pollIntervalMs: 3000, maxPollIntervalMs: 15000, queueTimeoutSec: 300, deadlineSec: null, maxConcurrent: 2, sqlTableScenes: [], operationInputs: {} }, description: t('知識庫專用的 API 用戶端：scenes:read、runs:execute、runs:read') });
 
 function jsonDialog(ctx, title, value, save) {
   modal(title, `${field(t('定義（JSON）'), textarea('json', JSON.stringify(value, null, 2), 'class="code" spellcheck="false"'))}<p class="muted" style="font-size:12px;margin-top:6px">${t('模板變量：{input.x}、{object.locator}、{item.structured.value}；管道憑證用 ${env:變數名}。這裡只登記只讀的請求；會寫入數據的場景從「場景目錄」登記成寫入 Action。')}</p>`, {
@@ -588,7 +603,7 @@ async function pipelinesPage(ctx) {
   };
   const draw = status => {
     ctx.content().innerHTML = `<p class="notice" style="margin-bottom:12px">${t('管道屬於基礎設施，使用者通常只看到 Action。示意（mock）管道按路由返回模板結果；接入真實系統時改為 http 類型。')} ${t('RPA 管道對應瀏覽器 RPA 上的一個 API 用戶端：先在這裡新增並測試，再打開「場景目錄」為場景新建 Action。')}</p>${panel(t('管道（{n}）', { n: list.length }), table(['ID', t('名稱'), t('類型'), t('地址 / 路由'), 'Action', t('操作')], list.map(p => `<tr><td>${tag(p.id)}</td><td class="wrap">${esc(p.name)}${p.description ? `<span class="cell-sub">${longText(p.description)}</span>` : ''}</td><td>${pill(...(typeName[p.type] || [p.type]))}</td><td class="mono wrap">${esc(p.type === 'mock' ? (p.routes || []).map(r => `${r.method || 'GET'} ${r.path}`).join('\n') : p.type === 'docs' ? t('本系統文檔庫') : p.baseUrl)}${p.rpa ? `<span class="cell-sub">${esc(t('並發 {n} · 排隊上限 {sec} 秒', { n: p.rpa.maxConcurrent, sec: p.rpa.queueTimeoutSec }))}${p.rpa.target ? ` · ${esc(p.rpa.target)}` : ''}</span>` : ''}</td><td class="pipe-count">${countCell(p, status)}</td><td><div class="cell-actions">${owner ? `${p.type === 'rpa' ? `<a class="button small" href="#scenes/${esc(p.id)}">${t('場景目錄')}</a>` : ''}<button class="text-btn test-pipe" data-id="${esc(p.id)}">${t('測試')}</button>${p.builtin ? '' : `<button class="text-btn edit-pipe" data-id="${esc(p.id)}">${t('編輯')}</button>`}` : ''}</div></td></tr>`), t('尚無管道')))}`;
-    $$('.edit-pipe').forEach(b => (b.onclick = () => { const p = list.find(x => x.id === b.dataset.id); const { id, updatedAt, ...rest } = p; if (rest.rpa) rest.rpa = { sqlTableScenes: [], ...rest.rpa }; jsonDialog(ctx, t('編輯 {id}', { id }), rest, body => put(`/api/v1/pipelines/${id}`, body)); }));
+    $$('.edit-pipe').forEach(b => (b.onclick = () => { const p = list.find(x => x.id === b.dataset.id); const { id, updatedAt, ...rest } = p; if (rest.rpa) rest.rpa = { sqlTableScenes: [], operationInputs: {}, ...rest.rpa }; jsonDialog(ctx, t('編輯 {id}', { id }), rest, body => put(`/api/v1/pipelines/${id}`, body)); }));
     $$('.test-pipe').forEach(b => (b.onclick = async () => {
       const r = await post(`/api/v1/pipelines/${b.dataset.id}/test`);
       if (!r.data.checks) return toast(t('{id}：{state}（{detail}）', { id: b.dataset.id, state: r.data.ok ? t('可用') : t('不可用'), detail: r.data.detail }), 5000);
@@ -660,7 +675,7 @@ async function scenesPage(ctx, { param }) {
 /** 場景草稿（校驗）→ 取值草稿：保留「等於」守衛，去掉證據和數據欄位上的「非空」守衛。 */
 export const fetchDraft = draft => {
   const { evidence, schedule, ...rest } = draft;
-  return { ...rest, kind: '取值', permission: 'consumer', check: { mode: 'exists', expect: (draft.check?.expect || []).filter(e => !e.nonEmpty) }, inputs: [], answers: { questions: [], keywords: [] } };
+  return { ...rest, kind: '取值', permission: 'consumer', enabled: false, check: { mode: 'exists', expect: (draft.check?.expect || []).filter(e => !e.nonEmpty) }, inputs: [], answers: { questions: [], keywords: [] } };
 };
 
 const sceneUrl = (pipelineId, sceneId, kind) => `/api/v1/pipelines/${encodeURIComponent(pipelineId)}/scenes/${encodeURIComponent(sceneId)}${kind ? `?objectKind=${encodeURIComponent(kind)}` : ''}`;
@@ -700,7 +715,7 @@ async function sceneDialog(ctx, pipelineId, sceneId, loaded = null) {
   ${actionsTable}
   <details class="rg-contract" ${sc.actions.length ? '' : 'open'}><summary>${esc(t('入參（{a}）和出參（{b}）', { a: Object.keys(c.inputs || {}).length, b: Object.keys(c.outputs || {}).length }))}</summary>${contractTables(c)}</details>
   <details class="rg-contract"><summary>${esc(t('規範檢查明細（{n} 項）', { n: sc.conformance.length }))}</summary>${checkList(sc.conformance)}</details>`;
-  const editorOpts = { mode: 'create', pipelineId, sceneId, sceneName: name, revision: { number: sc.revision.number, contentHash: sc.revision.contentHash }, contract: c };
+  const editorOpts = { mode: 'create', pipelineId, sceneId, sceneName: name, revision: { number: sc.revision.number, contentHash: sc.revision.contentHash }, contract: c, operation: sc.operationInputs };
   modal(`${name} · v${sc.revision.number}`, html, sc.writeScene === 'approved' ? { label: t('新建寫入 Action'), run: async () => { await writeEditor(ctx, { pipelineId, sceneId, sceneName: name }); return true; } } : bad.length || !sc.draft ? null : {
     label: t('新建校驗 Action'),
     run: async () => { await actionEditor(ctx, { ...editorOpts, base: sc.draft }); return true; }

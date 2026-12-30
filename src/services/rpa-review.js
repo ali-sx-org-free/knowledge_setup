@@ -2,7 +2,8 @@
 // 一個場景常登記多個 Action（例如每張表一個），RPA 發布新版本後它們一起落後；
 // 審閱的是「場景的新版本仍然只讀」，所以按場景分組：同一組只看一次版本差異，一次採用。
 import { conformance } from './rpa.js';
-import { templateRefs } from '../store/rpa.js';
+import { templateRefs, coerce } from '../store/rpa.js';
+import { isStructure, matchesType, typeOf, wholeRef } from '../store/structure.js';
 import { WRITE_KIND } from '../store/model.js';
 import { tr } from '../i18n/index.js';
 
@@ -67,6 +68,22 @@ export function contractDiff(before, after) {
 }
 
 /**
+ * 一個入參的映射代入後會是什麼型別，和契約對不對得上；代入之前就看得出來的才報。返回對不上的型別，沒問題返回 null。
+ * 單個值照渲染時的規則先轉型；整個值是一個調用者入參時看它宣告的型別，清單可以交給陣列。
+ */
+function wrongType(value, spec, callerInputs) {
+  if (isStructure(value)) return matchesType(value, spec.type) ? null : typeOf(value);
+  const nested = spec.type === 'array' || spec.type === 'object';
+  const ref = wholeRef(value);
+  if (ref) {
+    const type = ref.startsWith('input.') ? callerInputs.find(d => `input.${d.name}` === ref)?.type || 'string' : 'string';
+    return nested && !(type === 'list' && spec.type === 'array') ? type : null;
+  }
+  if (templateRefs(value).length) return nested ? 'string' : null;
+  return matchesType(coerce(value, spec), spec.type) ? null : typeOf(value);
+}
+
+/**
  * 用新版本的契約檢查 Action 的入參映射、固定值和守衛還對不對得上。
  * error：照原樣採用會出錯（RPA 拒收，或守衛永遠不通過、把有效的知識判成不符），要先修改；warn：可以採用，但要知道。
  */
@@ -80,7 +97,12 @@ export function actionDrift(action, contract, number) {
       add('error', 'input_removed', name, tr('v{n} 沒有入參 {name}：要從入參映射裡刪掉', { n: number, name }));
       continue;
     }
-    if (templateRefs(value).length) continue; // 從客體定位取值：具體值要用客體預覽
+    const got = wrongType(value, spec, action.inputs || []);
+    if (got) {
+      add('error', 'input_type', name, tr('v{n} 的入參 {name} 是 {want}，現在的映射給的是 {got}：要先修改映射', { n: number, name, want: spec.type, got }));
+      continue;
+    }
+    if (isStructure(value) || templateRefs(value).length) continue; // 從客體定位、調用者取值：具體值要用客體或示例預覽
     if (spec.enum && !spec.enum.some(e => String(e) === String(value))) add('error', 'fixed_enum', name, tr('入參 {name} 的固定值「{value}」不在 v{n} 的可選值 {values} 內', { name, value, n: number, values: spec.enum.join(' / ') }));
     else if (spec.pattern && typeof value === 'string') {
       let re = null;
@@ -98,7 +120,9 @@ export function actionDrift(action, contract, number) {
   if (action.kind === '取值') {
     // 取值：返回欄位引用的出參（SQL 場景的列名在 rows 裡，不在契約裡，不檢查；SQL 入參被刪時上面的 input_removed 已報）
     if (!action.result?.table) {
-      for (const f of action.result?.fields || []) {
+      // 設了 result.path 時欄位是那個出參裡面的鍵，只查出參本身
+      const names = action.result?.path ? [action.result.path] : (action.result?.fields || []).map(f => f.name);
+      for (const f of names.map(name => ({ name }))) {
         if (!(root(f.name) in contract.outputs)) add('error', 'field_output_removed', f.name, tr('v{n} 沒有出參 {name}：返回欄位要改掉或刪掉', { n: number, name: f.name }));
       }
     }

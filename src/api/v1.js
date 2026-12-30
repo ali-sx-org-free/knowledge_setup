@@ -8,7 +8,7 @@ import { VERSION } from '../version.js';
 import { RuleError } from '../store/validity.js';
 import { kindOfId, CONFIRM_SCOPES, confirmScopesOf, SCOPE_REGISTER_ACTIONS, canDelegateRegister, WRITE_KIND, canPublishWrite, canExecuteWrite } from '../store/model.js';
 import { tr } from '../i18n/index.js';
-import { RpaClient, RpaError, conformance, draftAction } from '../services/rpa.js';
+import { RpaClient, RpaError, conformance, draftAction, draftFetchAction } from '../services/rpa.js';
 import { reviewState, reviewPlan, adoptedAction, actionDrift, REVIEWABLE } from '../services/rpa-review.js';
 import { executionView, calledBy } from '../services/executions.js';
 import { writeView } from '../services/writes.js';
@@ -499,7 +499,8 @@ export function v1Router(ctx) {
       actions: registered.filter(a => a.rpa.sceneId === sc.id).map(a => ({ id: a.id, name: a.name, revision: a.rpa.revision, enabled: a.enabled !== false, needsReview: !!sc.publishedRevision && sc.publishedRevision !== a.rpa.revision, state: reviewState(a, sc) }))
     })), { roles });
   });
-  // 一個場景的契約：發布版本（或 ?revision=n）的入參、出參、登入角色、期限；按 §5 檢查；生成 Action 草稿（?objectKind=）
+  // 一個場景的契約：發布版本（或 ?revision=n）的入參、出參、登入角色、期限；按 §5 檢查；
+  // 生成 Action 草稿（?objectKind=；預設是校驗，?kind=取值 是取值）
   r.get('/pipelines/:id/scenes/:sceneId', registrar, async (req, res) => {
     const p = rpaPipeline(req.params.id);
     const client = clientOf(p);
@@ -511,21 +512,25 @@ export function v1Router(ctx) {
     const { revision, contract } = await rpaCall(() => client.contract(scene.id, number));
     const { files, ...revisionMeta } = revision;
     const writeScene = writeSceneOf(p.id, scene, contract, revision.contentHash);
+    const operationInputs = p.rpa?.operationInputs?.[scene.id] || [];
+    const draft = writeScene ? null : draftAction({ pipelineId: p.id, scene, revision, contract, objectKind: req.query.objectKind || null, operation: operationInputs });
     ok(res, {
       writeScene,
+      operationInputs,
       scene: { ...scene, revisions: undefined },
       revision: revisionMeta,
       scenario: req.query.source === '1' ? files?.['scenario.yaml'] ?? null : undefined,
       contract,
       conformance: conformance(scene, contract, roles),
       // 會寫入的場景不給只讀草稿：從「寫入」編輯器按策略登記
-      draft: writeScene ? null : draftAction({ pipelineId: p.id, scene, revision, contract, objectKind: req.query.objectKind || null }),
+      draft: draft && req.query.kind === '取值' ? draftFetchAction(draft) : draft,
       actions: registered
     });
   });
-  // 預覽：用一個客體（或一個定位字串）算出定位分組、提交給 RPA 的入參與守衛期望值，不派發運行
+  // 預覽：用一個客體（或一個定位字串）算出定位分組、提交給 RPA 的入參與守衛期望值，不派發運行。
+  //   body.action 是編輯器裡還沒保存的取值配置（按保存時的規則檢查），和試取值相同
   r.post('/actions/:id/preview', registrar, async (req, res) => {
-    const { action, pipeline } = rpaAction(req.params.id);
+    const { action, pipeline } = req.body?.action && typeof req.body.action === 'object' ? unsavedFetch(req) : rpaAction(req.params.id);
     if (action.kind === WRITE_KIND) return ok(res, ctx.writes.preview(action, req.body?.inputs));
     const object = req.body?.objectId ? S().getObject(req.body.objectId) : { id: null, name: null, locator: String(req.body?.locator || '') };
     const out = { objectId: object.id, locator: object.locator, groups: null, inputs: null, expect: null, problems: [], warnings: [] };
@@ -549,11 +554,13 @@ export function v1Router(ctx) {
       out.missing = resolved.missing.map(d => ({ name: d.name, label: d.label || d.name }));
       out.problems.push(...resolved.errors.map(e => ({ name: e.name, code: e.code || 'invalid_input', message: e.message })));
     }
+    const write = S().writeSceneProblem({ ...action, contract });
+    if (write) out.problems.push({ name: 'rpa', code: write.code, message: write.message });
     const rendered = renderSceneInputs(action, { object, groups: out.groups, input }, contract);
     out.inputs = rendered.inputs;
     if (action.rpa?.sqlInput) out.sql = rendered.inputs?.[action.rpa.sqlInput] ?? null;
     out.problems.push(...rendered.problems);
-    out.expect = (action.check?.expect || []).map(e => (e.nonEmpty ? { output: e.output, nonEmpty: true } : { output: e.output, equals: renderValue(e.equals, { locator: out.groups, object }) }));
+    out.expect = (action.check?.expect || []).map(e => (e.nonEmpty ? { output: e.output, nonEmpty: true } : { output: e.output, equals: renderValue(e.equals, { locator: out.groups, object, input }) }));
     ok(res, out);
   });
   // 寫入 Action 另外看發布審核：定義、策略或管道在發布後變了，或不是經這個服務發布的，都不能執行
@@ -676,6 +683,14 @@ export function v1Router(ctx) {
     const { execution } = ctx.executions.start({ ref: null, action, object, principal: req.principal, dryRun: true });
     ok(res, { executionId: execution.id, state: execution.state, statusUrl: `/api/v1/action-executions/${execution.id}`, execution: executionView(execution) }, {}, 202);
   });
+  /** 編輯器裡還沒保存的取值配置：按保存時的規則檢查（權限也是），當作草稿；已登記的沿用它的 ID。 */
+  const unsavedFetch = req => {
+    const saved = S().actions.has(req.params.id) ? req.params.id : undefined;
+    const plan = S().planAction({ ...req.body.action, id: saved, kind: '取值', enabled: false, review: { readOnly: false } }, req.principal);
+    const pipeline = S().pipelines.get(plan.action.pipelineId);
+    if (pipeline.type !== 'rpa') throw new HttpError(400, tr('Action {id} 不是 RPA Action', { id: plan.id }), 'not_rpa_action');
+    return { action: { ...plan.action, id: saved || plan.id }, pipeline };
+  };
   // 試取值（負責人）：用示例參數走一遍完整流程，記錄標 dryRun，不進快取、不計限流。
   //   body.action 是編輯器裡還沒保存的配置（按保存時的規則檢查，存為草稿的形狀）；沒給時用已保存的 Action。
   r.post('/actions/:id/trial-fetch', owner, async (req, res) => {
@@ -816,8 +831,8 @@ export function v1Router(ctx) {
     }
     const drift = await assertSceneReviewed(plan);
     if (req.body?.dryRun === true) {
-      const { mode, id, action, previous, reviewVersion: version, warnings } = plan;
-      return ok(res, { dryRun: true, id, created: !previous, action, before: previous, reviewVersion: version, ...(plan.policy ? { publish: !!plan.publishWrite, scopes: action.change.scopes, policy: plan.policy } : {}), ...(mode === 'delegated' ? { method: 'delegated', scope: SCOPE_REGISTER_ACTIONS } : {}) }, { warnings: [...warnings, ...drift] });
+      const { mode, id, action, previous, reviewVersion: version, newReview, warnings } = plan;
+      return ok(res, { dryRun: true, id, created: !previous, action, before: previous, reviewVersion: version, newReview: !!newReview, ...(plan.policy ? { publish: !!plan.publishWrite, scopes: action.change.scopes, policy: plan.policy } : {}), ...(mode === 'delegated' ? { method: 'delegated', scope: SCOPE_REGISTER_ACTIONS } : {}) }, { warnings: [...warnings, ...drift] });
     }
     const version = req.body?.version == null || req.body.version === '' ? null : String(req.body.version);
     const published = plan.publishWrite ? `（受控寫入發布，權限 ${plan.action.change.scopes.join(' + ')}）` : '';

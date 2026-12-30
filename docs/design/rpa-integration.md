@@ -140,6 +140,8 @@ rpa:
   deadlineSec: 900                # 整次作業期限；不填時取場景 deadline + queueTimeoutSec
   maxConcurrent: 2                # 本管道同時在途的運行數，應小於 API 用戶端的排隊上限
   sqlTableScenes: [tech-dms-sql-query]        # 選填；遵守 SQL 表格協議的場景（fetch-actions.md §6.6）
+  operationInputs:                            # 選填；通用調用場景裡決定「調用什麼」的入參，只能寫死（../api/structured-inputs.md §4）
+    demo-catalog-read: [interfaceName, version, group, method, paramTypes]
 ```
 
 場景範圍、Worker 清單、權限範圍都**不**存在這裡，以 RPA 的 API 用戶端為準。
