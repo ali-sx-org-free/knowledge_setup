@@ -1,6 +1,6 @@
 // 教程 Prompt：三方智能體拉取後即可學會如何使用本系統生產或消費知識。
 // 教程與 Schema 的說明文字按請求語言返回（見 ../i18n/index.js）；枚舉值是 API 的值，表格中保留繁體原文並附譯名。
-import { SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, LEVEL_INFO, ACTION_KINDS, DOC_STATUS, DOC_REVISION, DOC_PURPOSE, DOC_FIELD_TYPES, FILE_TYPES, FILE_STATUS } from '../store/model.js';
+import { SUBJECT_TYPES, IMPORTANCE, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, LEVEL_INFO, ACTION_KINDS, DOC_STATUS, DOC_REVISION, DOC_PURPOSE, DOC_FIELD_TYPES, FILE_TYPES, FILE_STATUS } from '../store/model.js';
 import { csvLimitBytes, CSV_MAX_ROWS, CSV_MAX_COLUMNS } from '../store/files.js';
 import { localizeTemplate } from '../store/doc-templates.js';
 import { tr, currentLocale } from '../i18n/index.js';
@@ -90,7 +90,7 @@ ${table([tr('方法'), tr('路徑'), tr('用途')], [
   ['GET', '/schema', tr('類型、關係方向、層級、領域代碼')],
   ['GET', '/resolve?text=', tr('術語解析：別名 → 規範主體（多義會列出候選）')],
   ['GET', '/subjects?q=&type=&domain=&level=', tr('搜索主體')],
-  ['GET', '/subjects?state=pending&owner=none&tag=&sort=-priority&offset=&limit=', tr('按狀態、負責人、標籤篩選並排序；多值用逗號分隔，前綴 ! 表示排除；page.total 是符合條件的總數')],
+  ['GET', '/subjects?state=pending&importance=A,B&owner=none&tag=&sort=-priority&offset=&limit=', tr('按狀態、重要性、負責人、標籤篩選並排序；多值用逗號分隔，前綴 ! 表示排除；page.total 是符合條件的總數')],
   ['GET', '/subjects/similar?name=', tr('新增前查重：同名、名稱相似的主體與別名')],
   ['GET', '/subjects/{id}', tr('主體知識卡（含綁定、斷言、關係、Action）')],
   ['POST', '/subjects', tr('新建主體；別名類型可帶 aliasOf: [規範主體ID]')],
@@ -102,7 +102,7 @@ ${table([tr('方法'), tr('路徑'), tr('用途')], [
   ['PATCH', '/assertions/{id}', tr('修改斷言（內容變化會降級並需重新驗證）')],
   ['POST', '/relations', tr('新增關係 {from, type, to, evidence?}')],
   ['POST', '/batch', tr('批量提交（單次提交，推薦）')],
-  ['POST', '/subjects/batch', tr('批量整理已有主體：{ids 或 query, set: {owner, errorCost, …}, addTags, removeTags}；先帶 dryRun: true 看計畫')],
+  ['POST', '/subjects/batch', tr('批量整理已有主體：{ids 或 query, set: {owner, importance, errorCost, …}, addTags, removeTags}；先帶 dryRun: true 看計畫')],
   ['POST', '/items/{id}/evidence', tr('補充證據 L2 → L1')],
   ['POST', '/validate/{id}', tr('用校驗 Action 驗證（通過 → L0，不符 → L1，客體不存在 → 下線）')],
   ['GET', '/action-executions/{id}', tr('RPA 校驗是異步的：POST /validate 返回 202 和 executionId，輪詢這裡到 terminal 為 true；只有 verdict 為 pass 才寫回，「無法判定」不改有效性')],
@@ -140,6 +140,27 @@ curl -X POST ${api}/subjects/S-INV-0012/assertions \\
   -d '{"type":"規則","content":"預佔 30 分鐘未支付，自動釋放","structured":{"key":"reserve.ttl","value":"30m"},"evidence":{"objectIds":["O-0004"]}}'
 \`\`\`
 ${tr('回應：{example}', { example: '`{"data": {"id": "A-0005", "validity": {"level": "L1", ...}}, "commit": "a1b2c3d", "warnings": []}`' })}
+
+### ${tr('評重要性：統一調整主體的等級')}
+${table([tr('等級'), tr('含義')], Object.entries(IMPORTANCE).map(([k, v]) => [k, tr(v)]))}
+
+1. ${tr('重要性 `importance` 是選填的：沒有評過的主體返回 null，不要當成 D。它只用於顯示、篩選和排序，不改變有效性層級、重驗優先級和問答的依據。別名不設重要性。')}
+2. ${tr('找要評的主體：`GET {api}/subjects?view=all&importance=none&limit=1000`（`view=all` 不含別名；`page.total` 是總數，超過一頁用 `offset`）；各等級現有幾個看 `GET {api}/subjects/facets?view=all` 的 `groups.importance`。', { api })}
+3. ${tr('先和用戶說清楚評級的標準，再對全部主體用同一個標準。不屬於這個知識庫所管領域的評 `Other`，它不參與 A–D 的比較；拿不準的先不評，列給用戶決定。')}
+4. ${tr('一次提交，每個主體寫各自的等級：`POST {api}/subjects/batch` 帶 `items`（一次最多 500 個，清除寫 null）。先帶 `"dryRun": true`，把 `updated` 裡每個主體的 `from` → `to` 給用戶看，用戶同意後去掉 `dryRun` 再發一次。要把一批主體改成同一個等級時，用 `ids`（或 `query`）加 `set.importance`。', { api })}
+5. ${tr('評錯了可以整批撤銷：`POST {api}/subjects/batch/undo` 帶 `{"commit": "<回應裡的 commit>"}`。', { api })}
+
+\`\`\`json
+POST ${api}/subjects/batch
+{
+  "items": [
+    {"id": "S-INV-0012", "importance": "A"},
+    {"id": "S-INV-0013", "importance": "B"},
+    {"id": "S-TMS-0003", "importance": "Other"}
+  ],
+  "dryRun": true
+}
+\`\`\`
 
 ### ${tr('授權確認（僅限疊加了確認權限的金鑰）')}
 ${tr('管理員可以在你的「智能體 + 貢獻者」金鑰上疊加確認權限（不改變類型和角色），按種類分開授予：`assertions:confirm` 斷言、`relations:confirm` 關係、`bindings:confirm` 客體綁定。有了它，你可以在**用戶已審閱並明確同意**之後，代為把對應種類的 L1 或 L2 條目確認為 L0。沒有用戶的明確同意時不要調用，也不要自行判斷晉升；沒有任何確認權限時返回 403。')}
@@ -553,6 +574,7 @@ export function buildSchema(store) {
     locale: currentLocale(),
     note: tr('枚舉值（各類型的鍵、kinds、from/to）是 API 的值，任何語言下都原樣使用；label 只用於顯示。'),
     subjectTypes: map(SUBJECT_TYPES, (v, k) => ({ ...v, label: tr(k), desc: tr(v.desc), example: tr(v.example) })),
+    importance: map(IMPORTANCE, v => tr(v)),
     objectCategories: map(OBJECT_CATEGORIES, (v, k) => ({ ...v, label: tr(k), desc: tr(v.desc), kindLabels: Object.fromEntries(v.kinds.map(x => [x, tr(x)])) })),
     assertionTypes: map(ASSERTION_TYPES, v => tr(v)),
     relationTypes: map(RELATION_TYPES, (v, k) => ({ ...v, label: tr(`rel|${k}`), direction: tr(v.direction), example: tr(v.example) })),

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SUBJECT_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, OBJECT_STATUS, RELATION_TYPES, ACTION_KINDS, DEFAULT_DOMAINS, LEVEL_INFO, PIPELINE_TYPES, PENDING_REASONS, DOC_STATUS, DOC_REVISION, DOC_PURPOSE } from '../src/store/model.js';
+import { SUBJECT_TYPES, IMPORTANCE, ASSERTION_TYPES, OBJECT_CATEGORIES, OBJECT_STATUS, RELATION_TYPES, ACTION_KINDS, DEFAULT_DOMAINS, LEVEL_INFO, PIPELINE_TYPES, PENDING_REASONS, DOC_STATUS, DOC_REVISION, DOC_PURPOSE } from '../src/store/model.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const TARGET_LOCALES = ['zh-CN', 'en'];
@@ -53,7 +53,7 @@ export async function webKeys() {
 /** 知識模型的說明文字（Schema、教程按請求語言返回）。 */
 export function modelTexts() {
   return [
-    ...Object.values(SUBJECT_TYPES).flatMap(v => [v.desc, v.example]), ...Object.values(OBJECT_CATEGORIES).map(v => v.desc),
+    ...Object.values(SUBJECT_TYPES).flatMap(v => [v.desc, v.example]), ...Object.values(IMPORTANCE), ...Object.values(OBJECT_CATEGORIES).map(v => v.desc),
     ...Object.values(ASSERTION_TYPES), ...Object.values(RELATION_TYPES).flatMap(v => [v.direction, v.example]),
     ...Object.values(ACTION_KINDS), ...Object.values(PIPELINE_TYPES), ...Object.values(PENDING_REASONS),
     ...Object.values(LEVEL_INFO).flatMap(v => [v.name, v.condition, v.usage]),

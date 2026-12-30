@@ -138,7 +138,7 @@ export function v1Router(ctx) {
     if (!name) throw new HttpError(400, tr('{field} 必填', { field: 'name' }), 'invalid_input');
     ok(res, S().similarSubjects(name, { limit: Math.min(20, Number(req.query.limit) || 8) }));
   });
-  // 批量整理：負責人、指定負責人、出錯代價、有效期、標籤。dryRun 只返回計畫；提交後記下撤銷記錄
+  // 批量整理：負責人、指定負責人、重要性、出錯代價、有效期、標籤；或用 items 逐個指定重要性。dryRun 只返回計畫；提交後記下撤銷記錄
   r.post('/subjects/batch', contributor, async (req, res) => {
     const body = req.body || {};
     const opts = { me: meOf(req) };
@@ -156,7 +156,7 @@ export function v1Router(ctx) {
   r.post('/subjects/batch/undo', contributor, async (req, res) => {
     const commit = String(req.body?.commit || '').trim();
     const record = ctx.batches.get(commit);
-    if (!record) throw new HttpError(404, tr('找不到提交 {commit} 的批量記錄：只有批量整理（負責人、標籤、出錯代價、有效期）可以撤銷', { commit: commit || '—' }), 'not_found');
+    if (!record) throw new HttpError(404, tr('找不到提交 {commit} 的批量記錄：只有批量整理（負責人、標籤、重要性、出錯代價、有效期）可以撤銷', { commit: commit || '—' }), 'not_found');
     if (record.undoneBy) throw new HttpError(409, tr('提交 {commit} 已撤銷（{undo}）', { commit: record.commit, undo: record.undoneBy.commit }), 'already_undone');
     planSubjectUndo(S(), record, req.principal);
     const out = await S().tx(req.principal, x => x.message, t => {

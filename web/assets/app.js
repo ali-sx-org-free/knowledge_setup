@@ -2,7 +2,7 @@
 // 介面文字一律經 t() 取譯文（繁體原文即字典鍵，見 i18n.js）；枚舉值經 tv()，服務端寫入倉庫的固定措辭經 td()。
 import {
   $, $$, esc, longText, structuredValueText, icon, shell, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del,
-  setUnauthorizedHandler, level, pill, vpill, tag, idLink, fmtTime, ago, pct, panel, table, formData, field, input, select, textarea, markdown, LEVEL_TEXT
+  setUnauthorizedHandler, level, pill, vpill, tag, idLink, fmtTime, ago, pct, panel, table, formData, field, input, select, textarea, markdown, LEVEL_TEXT, importance, importanceOptions, saveOnPick
 } from './core.js';
 import { renderNeighborhood } from './graph.js';
 import { registerGraphPage } from './graph-page.js';
@@ -351,7 +351,7 @@ PAGES.changes = async () => {
   const rows = filter => log.filter(l => !filters[filter] || filters[filter](l)).map(l => `<tr><td class="mono">${esc(l.hash)}</td><td>${esc(td(l.author))}<span class="cell-sub">${esc(l.email)}</span></td><td>${fmtTime(l.date)}</td><td class="wrap">${esc(l.subject)}</td><td>${undoCell(l)}</td></tr>`);
   const head = [t('commit|提交'), t('作者'), t('時間'), t('說明'), ''];
   const initial = new URLSearchParams(location.hash.split('?')[1] || '').get('filter') || '';
-  content().innerHTML = panel(t('提交記錄（{n}）', { n: log.length }), `<div class="toolbar"><label>${t('顯示')} ${select('filter', [['', t('全部')], ['batch', t('只看批量')], ['docs', t('只看文檔')], ['knowledge', t('不含文檔')]], initial, 'id="f-commits"')}</label><small class="muted">${t('批量整理（負責人、標籤、出錯代價、有效期）可以撤銷：寫一個反向提交，批量之後又被改過的主體跳過。')}</small></div><div id="commit-table">${table(head, rows(initial), t('尚無提交'))}</div>`);
+  content().innerHTML = panel(t('提交記錄（{n}）', { n: log.length }), `<div class="toolbar"><label>${t('顯示')} ${select('filter', [['', t('全部')], ['batch', t('只看批量')], ['docs', t('只看文檔')], ['knowledge', t('不含文檔')]], initial, 'id="f-commits"')}</label><small class="muted">${t('批量整理（負責人、標籤、重要性、出錯代價、有效期）可以撤銷：寫一個反向提交，批量之後又被改過的主體跳過。')}</small></div><div id="commit-table">${table(head, rows(initial), t('尚無提交'))}</div>`);
   $('#f-commits').onchange = e => ($('#commit-table').innerHTML = table(head, rows(e.target.value), t('尚無提交')));
   $('#commit-table').onclick = e => {
     const b = e.target.closest('[data-undo]');
@@ -378,7 +378,7 @@ PAGES.subject = async ({ param }) => {
   const ctxBar = subjectContext(s.id);
   setHeading(s.name, s.definition || '', `${t('知識庫')} › ${t('主體')} › ${s.id}`);
   document.title = `${s.name} · ${NAV.title}`;
-  $('#title').insertAdjacentHTML('beforeend', ` <span class="title-chips">${tag(s.id)}${s.type === '別名' ? pill(t('別名')) : level(s.level)}<span class="badge">${esc(tv(s.type))} · ${esc(s.domain)}</span></span>`);
+  $('#title').insertAdjacentHTML('beforeend', ` <span class="title-chips">${tag(s.id)}${s.type === '別名' ? pill(t('別名')) : level(s.level)}${importance(s.importance, true)}<span class="badge">${esc(tv(s.type))} · ${esc(s.domain)}</span></span>`);
   const canWrite = me.isAdmin || me.role !== 'consumer';
   const moreMenu = items => `<details class="menu"><summary class="button">${t('更多')}</summary><div class="menu-list">${items}</div></details>`;
   if (s.type === '別名') {
@@ -416,6 +416,7 @@ PAGES.subject = async ({ param }) => {
     const info = `<dl class="kv" id="subject-info"><dt>ID</dt><dd>${tag(s.id)}</dd><dt>${t('類型 / 領域')}</dt><dd>${esc(tv(s.type))} · ${esc(s.domain)}</dd><dt>${t('綜合層級')}</dt><dd>${level(s.level)}<span class="cell-sub">${esc(s.levelNote)}</span></dd>
       <dt>${t('定義')}</dt><dd data-field="definition">${editable('definition', longText(s.definition || t('（未填寫定義）')), t('定義'))}</dd>
       <dt>${t('負責人')}</dt><dd data-field="owner">${editable('owner', esc(s.owner || '—'), t('負責人'))}</dd>
+      ${s.importance || canWrite ? `<dt>${t('重要性')}</dt><dd data-field="importance">${editable('importance', importance(s.importance) || `<span class="muted">${t('設定等級')}</span>`, t('重要性'))}</dd>` : ''}
       <dt>${t('出錯代價')}</dt><dd data-field="errorCost">${editable('errorCost', `${s.errorCost} / 5`, t('出錯代價'))}</dd>
       <dt>${t('標籤')}</dt><dd data-field="tags">${editable('tags', (s.tags || []).map(x => `<span class="tag-chip">${esc(x)}</span>`).join(' ') || '—', t('標籤'))}</dd>
       <dt>${t('別名')}</dt><dd>${card.aliases.map(a => `${idLink(a.id, a.name)}${a.ambiguous ? ` <span class="badge amber">${t('多義')}</span>` : ''}`).join(' ') || '—'}${canWrite ? ` <button type="button" class="text-btn" id="add-alias-inline">+ ${t('別名')}</button>` : ''}</dd>
@@ -492,7 +493,9 @@ function inlineEdit(s, field, dd) {
   if (dd.querySelector('input, textarea')) return;
   const old = field === 'tags' ? (s.tags || []).join(', ') : field === 'errorCost' ? String(s.errorCost ?? 3) : s[field] || '';
   const before = dd.innerHTML;
-  dd.innerHTML = field === 'definition'
+  dd.innerHTML = field === 'importance'
+    ? `${select('importance', importanceOptions(), old, `class="inline-input" aria-label="${esc(t('重要性'))}"`)}<small class="muted">${t('選好即保存；用鍵盤時按 Enter 保存 · Esc 取消')}</small>`
+    : field === 'definition'
     ? `<textarea class="inline-input" rows="3" aria-label="${esc(t('定義'))}">${esc(old)}</textarea><small class="muted">${t('Enter 保存 · Shift+Enter 換行 · Esc 取消')}</small>`
     : `<input class="inline-input" ${field === 'errorCost' ? 'type="number" min="1" max="5"' : ''} value="${esc(old)}" aria-label="${esc(field)}"><small class="muted">${t('Enter 保存 · Esc 取消')}</small>`;
   const box = dd.querySelector('.inline-input');
@@ -505,7 +508,7 @@ function inlineEdit(s, field, dd) {
     const v = box.value.trim();
     if (!save || v === old) { dd.innerHTML = before; return; }
     try {
-      const body = field === 'tags' ? { tags: v.split(/[,，、]/).map(x => x.trim()).filter(Boolean) } : field === 'errorCost' ? { errorCost: Number(v) } : { [field]: v };
+      const body = field === 'tags' ? { tags: v.split(/[,，、]/).map(x => x.trim()).filter(Boolean) } : field === 'errorCost' ? { errorCost: Number(v) } : field === 'importance' ? { importance: v || null } : { [field]: v };
       await patch(`/api/v1/subjects/${s.id}`, body);
       toast(t('已保存'));
       render();
@@ -516,6 +519,7 @@ function inlineEdit(s, field, dd) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
   });
   box.addEventListener('blur', () => finish(false));
+  if (field === 'importance') saveOnPick(box, () => finish(true));
 }
 
 function historyHtml(history) {

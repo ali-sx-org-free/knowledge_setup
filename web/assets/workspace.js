@@ -1,7 +1,7 @@
 // 列表工作台（設計 §3–§10、§14）：導航欄（視圖、我的視圖、分組與聯動計數）、篩選條、搜索語法、
 // 表格（排序、分組、密度、欄位、自動載入、行內修改）、選擇與批量操作條、預覽欄、網址狀態、我的視圖、快捷鍵。
 // 主體、斷言、客體、關係、重驗隊列共用；資料可以來自服務端（主體：分頁與計數由 API 算）或一次載入後在瀏覽器裡篩選。
-import { $, $$, esc, icon, toast, modal, showError, copy, get, put, field, input } from './core.js';
+import { $, $$, esc, icon, toast, modal, showError, copy, get, put, field, input, select, saveOnPick } from './core.js';
 import { t } from './i18n.js';
 import { setPageKeys, kbd } from './keys.js';
 
@@ -159,14 +159,14 @@ const noun = (cfg, n) => cfg.noun(n);
  *   views                   內置視圖 [{ key, label, icon }]；defaultView
  *   groups                  導航分組 [{ key, label, collapsed, items(facets, st) → [{ value, label, title, dot, tone, bar }], more, hidden(st) }]
  *   syntax                  搜索語法 { keys: { domain: 'domain', 領域: 'domain', is: 'is' }, is: { pending: ['state','pending'] }, normalize }
- *   columns                 [{ key, label, def, sort, cls, render(row, ws), edit: { type, min, max, save(row, value) } }]
+ *   columns                 [{ key, label, def, sort, cls, render(row, ws), edit: { type, min, max, options(), save(row, value) } }]（type 為 select 時用 options）
  *   sorts / defaultSort     [[key, label]]
- *   groupBy                 [[key, label, row → [groupKey, groupLabel]]]
+ *   groupBy                 [[key, label, row → [groupKey, groupLabel], [groupKey…]?]]（第四項是固定的分組順序，沒有時按行出現的先後）
  *   preview(row, el, ws)    預覽欄
  *   rowActions              懸停時行尾的小按鈕 [{ key, label, run(row, ws), when(row) }]
  *   bulk                    批量操作 [{ key, label, keys, when(), run(ids, ws) }]
  *   open(row)               打開詳情的網址（不含 #）
- *   drop(group, value, ids) 拖曳行到導航項（負責人、標籤）
+ *   drop(group, value, ids) 拖曳行到導航項（負責人、標籤、重要性）
  *   matrix                  { label, render(el, st, ws) } 切換到矩陣
  *   newItem(st)             `n` 新增
  *   noun(n)                 「486 個主體」
@@ -341,7 +341,9 @@ export function mountWorkspace(root, cfg) {
       buckets.get(k).rows.push(r);
     }
     const span = visibleCols().length + 1 + (cfg.rowActions?.length ? 1 : 0);
-    return [...buckets.entries()].map(([k, b]) => `<tr class="ws-group-row"><td colspan="${span}"><button type="button" class="ws-caret${groupCollapsed.has(k) ? '' : ' open'}" data-collapse="${esc(k)}" aria-expanded="${!groupCollapsed.has(k)}">${esc(b.label)} <small>${b.rows.length}</small></button></td></tr>${groupCollapsed.has(k) ? '' : b.rows.map(rowHtml).join('')}`).join('');
+    const entries = [...buckets.entries()];
+    if (by[3]) entries.sort((a, b) => by[3].indexOf(a[0]) - by[3].indexOf(b[0]));
+    return entries.map(([k, b]) => `<tr class="ws-group-row"><td colspan="${span}"><button type="button" class="ws-caret${groupCollapsed.has(k) ? '' : ' open'}" data-collapse="${esc(k)}" aria-expanded="${!groupCollapsed.has(k)}">${esc(b.label)} <small>${b.rows.length}</small></button></td></tr>${groupCollapsed.has(k) ? '' : b.rows.map(rowHtml).join('')}`).join('');
   }
   async function emptyHtml() {
     const relax = [];
@@ -708,7 +710,7 @@ export function mountWorkspace(root, cfg) {
       if (el.closest('input[data-sel]')) { setFocus(id, { scroll: false }); return; }
     }
     const cell = el.closest('td[data-edit]');
-    if (cell && !cell.querySelector('input')) return startEdit(cell, r);
+    if (cell && !cell.querySelector('input, select')) return startEdit(cell, r);
     anchor = id;
     if (window.innerWidth < 700) return openRow(r);
     setFocus(id, { scroll: false, keyboard: true });
@@ -746,7 +748,7 @@ export function mountWorkspace(root, cfg) {
     if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(0); }
   });
 
-  // 拖曳行到導航項（負責人、標籤）
+  // 拖曳行到導航項（負責人、標籤、重要性）
   if (cfg.drop) {
     root.addEventListener('dragstart', e => {
       const tr = e.target.closest?.('tr.ws-row');
@@ -780,10 +782,10 @@ export function mountWorkspace(root, cfg) {
     const col = cfg.columns.find(c => c.key === cell.dataset.edit);
     if (!col?.edit || (col.edit.when && !col.edit.when(r))) return;
     const old = col.edit.value(r);
-    cell.innerHTML = `<input class="ws-inline" value="${esc(old ?? '')}" ${col.edit.type === 'number' ? `type="number" min="${col.edit.min}" max="${col.edit.max}"` : ''} aria-label="${esc(col.label)}">`;
-    const box = $('input', cell);
+    cell.innerHTML = col.edit.type === 'select' ? select('inline', col.edit.options(), old ?? '', `class="ws-inline" aria-label="${esc(col.label)}"`) : `<input class="ws-inline" value="${esc(old ?? '')}" ${col.edit.type === 'number' ? `type="number" min="${col.edit.min}" max="${col.edit.max}"` : ''} aria-label="${esc(col.label)}">`;
+    const box = $('.ws-inline', cell);
     box.focus();
-    box.select();
+    box.select?.();
     let done = false;
     const finish = async save => {
       if (done) return;
@@ -796,6 +798,7 @@ export function mountWorkspace(root, cfg) {
     };
     box.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); } });
     box.addEventListener('blur', () => finish(false));
+    if (col.edit.type === 'select') saveOnPick(box, () => finish(true));
   }
 
   // ---- 快捷鍵

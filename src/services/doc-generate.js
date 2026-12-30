@@ -32,6 +32,7 @@ function subjectHandbook(store, lib, subjectId) {
   const facts = [];
   if (card.aliases?.length) facts.push(`- 別名：${card.aliases.map(a => `${a.name}（[[${a.id}]]${a.ambiguous ? '，多義' : ''}）`).join('、')}`);
   if (s.owner) facts.push(`- 負責人：${s.owner}`);
+  if (s.importance) facts.push(`- 重要性：${s.importance === 'Other' ? 'Other（其他領域）' : s.importance}`);
   facts.push(`- 出錯代價：${s.errorCost}/5`);
   out.push(...facts, '');
 
