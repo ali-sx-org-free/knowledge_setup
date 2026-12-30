@@ -22,6 +22,16 @@ export const SUBJECT_TYPES = {
   別名: { en: 'alias', desc: '某個主體的其他叫法', example: 'ATP、可用庫存' }
 };
 
+// 主體的重要性等級（docs/api/subject-importance.md）：A 最重要，B、C、D 依次降低；Other 是其他領域的主體，不參與 A–D 的比較。
+// 沒有評過的主體不存這個欄位，也不顯示。只影響顯示、篩選和排序，不影響有效性層級、重驗優先級和問答。
+export const IMPORTANCE = { A: '最重要', B: '次於 A', C: '次於 B', D: '次於 C', Other: '其他領域，不參與 A–D 的比較' };
+export const IMPORTANCE_LEVELS = Object.keys(IMPORTANCE);
+/** 輸入 → 等級：不分大小寫；null 和空字串是「不評級」；不認識的返回 undefined。 */
+export function parseImportance(value) {
+  const s = String(value ?? '').trim().toLowerCase();
+  return s ? IMPORTANCE_LEVELS.find(k => k.toLowerCase() === s) : null;
+}
+
 export const OBJECT_CATEGORIES = {
   數字: { desc: '數據表與字段、API、消息主題、配置項、代碼模塊、監控指標', kinds: ['表字段', '數據表', 'API', '消息主題', '配置項', '代碼模塊', '代碼符號', '頁面', '定時任務', '監控指標'] },
   制度: { desc: '設計文檔、SOP、口徑定義文檔、SLA、評審記錄', kinds: ['設計文檔', 'SOP', '口徑定義', 'SLA', '評審記錄', '知識文檔', '用例'] },

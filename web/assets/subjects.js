@@ -1,6 +1,6 @@
 // 主體工作台（設計 §3–§10）、新增主體的預填與查重（§12）、批量導入（第二期）、批量整理與撤銷（§8）。
 // 主體頁本身仍在 app.js（沿用條目操作與對話框）；列表上下文條與主體頁快捷鍵由這裡提供。
-import { $, $$, esc, longText, toast, modal, showError, download, copy, api, get, post, patch, level, pill, fmtTime, ago, field, input, select, formData, LEVEL_TEXT, structuredValueText } from './core.js';
+import { $, $$, esc, longText, toast, modal, showError, download, copy, api, get, post, patch, level, pill, fmtTime, ago, field, input, select, formData, LEVEL_TEXT, structuredValueText, IMPORTANCE, importance, importanceTitle, importanceOptions } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { mountWorkspace, multiParam, recentIds, pushRecent, prefsNow, listContext, local } from './workspace.js';
 import { kbd, setPageKeys } from './keys.js';
@@ -21,7 +21,7 @@ const STATE_DESC = {
   isolated: tk('除別名外沒有任何非 E1 的關係'), ambiguous: tk('別名指向多個規範主體')
 };
 export const STATE_TONE = { pending: 'red', conflict: 'red', feedback: 'red', expiring: 'amber', ambiguous: 'amber', no_owner: 'gray', no_definition: 'gray', no_assertion: 'gray', isolated: 'gray' };
-const FIELD_LABEL = { owner: tk('負責人'), ownerIds: tk('指定負責人'), errorCost: tk('出錯代價'), expiryDays: tk('有效期'), tags: tk('標籤') };
+const FIELD_LABEL = { owner: tk('負責人'), ownerIds: tk('指定負責人'), importance: tk('重要性'), errorCost: tk('出錯代價'), expiryDays: tk('有效期'), tags: tk('標籤') };
 const DAY = 86400000;
 
 const aliasesIncluded = st => !st.view || !!st.filters.type?.in.includes('別名');
@@ -30,6 +30,7 @@ const domainLabel = code => {
   return d ? `${d.code} ${tv(d.name)}` : code;
 };
 const ownerLabel = v => (v === 'none' ? t('（無負責人）') : v);
+const importanceLabel = v => (v === 'none' ? t('（未評級）') : v === 'Other' ? t('Other（其他領域）') : v);
 
 // ------------------------------------------------------------------ 資料來源（服務端篩選、計數、分頁）
 function params(st, extra = {}) {
@@ -75,6 +76,10 @@ const GROUPS = () => [
   { key: 'domain', label: t('領域'), items: domainItems, valueLabel: domainLabel },
   { key: 'level', label: t('層級'), items: () => ['L0', 'L1', 'L2'].map(l => ({ value: l, label: LEVEL_TEXT[l], dot: l })), valueLabel: l => LEVEL_TEXT[l] || l },
   {
+    key: 'importance', label: t('重要性'), drop: true, valueLabel: importanceLabel,
+    items: () => [...IMPORTANCE.map(v => ({ value: v, label: importanceLabel(v), title: importanceTitle(v), dot: `imp-${v}` })), { value: 'none', label: importanceLabel('none') }]
+  },
+  {
     key: 'state', label: t('狀態'), valueLabel: k => (STATE_TEXT[k] ? t(STATE_TEXT[k]) : k),
     items: (fc, st) => Object.keys(STATE_TEXT).filter(k => k !== 'ambiguous' || aliasesIncluded(st)).map(k => ({ value: k, label: t(STATE_TEXT[k]), title: t(STATE_DESC[k]), tone: STATE_TONE[k] }))
   },
@@ -94,13 +99,14 @@ const GROUPS = () => [
 // 搜索語法：鍵在三種語言下相同，另接受繁簡中文鍵；值可以寫代碼或顯示名稱。
 const SYNTAX = () => ({
   keys: {
-    domain: 'domain', 領域: 'domain', 领域: 'domain', level: 'level', 層級: 'level', 层级: 'level', type: 'type', 類型: 'type', 类型: 'type',
+    domain: 'domain', 領域: 'domain', 领域: 'domain', level: 'level', 層級: 'level', 层级: 'level', importance: 'importance', 重要性: 'importance', type: 'type', 類型: 'type', 类型: 'type',
     owner: 'owner', 負責人: 'owner', 负责人: 'owner', tag: 'tag', 標籤: 'tag', 标签: 'tag', state: 'state', 狀態: 'state', 状态: 'state', is: 'is'
   },
   is: { ...Object.fromEntries(Object.keys(STATE_TEXT).map(k => [k, ['state', k]])), orphan: ['state', 'isolated'], noowner: ['state', 'no_owner'] },
   normalize: {
     domain: v => schema().domains.find(d => d.code.toLowerCase() === v.toLowerCase() || d.name === v || tv(d.name).toLowerCase() === v.toLowerCase())?.code || v.toUpperCase(),
     level: v => v.toUpperCase(),
+    importance: v => [...IMPORTANCE, 'none'].find(k => k.toLowerCase() === v.toLowerCase()) || v,
     type: v => typeOrder().find(k => k === v || tv(k).toLowerCase() === v.toLowerCase()) || v,
     state: v => Object.keys(STATE_TEXT).find(k => k === v || t(STATE_TEXT[k]) === v) || v
   }
@@ -130,6 +136,10 @@ const COLUMNS = () => [
   { key: 'type', label: t('類型'), render: r => esc(tv(r.type)) },
   { key: 'domain', label: t('領域'), def: true, render: r => `<span title="${esc(domainLabel(r.domain))}">${esc(r.domain)}</span>` },
   { key: 'level', label: t('綜合層級'), def: true, sort: 'level', render: r => (r.type === '別名' ? `<span class="muted">${t('不適用')}</span>` : level(r.level)) },
+  {
+    key: 'importance', label: t('重要性'), def: true, sort: 'importance', render: r => importance(r.importance),
+    edit: { type: 'select', options: importanceOptions, when: r => r.type !== '別名', value: r => r.importance || '', save: (r, v, ws) => saveField(r, { importance: v || null }, ws) }
+  },
   { key: 'flags', label: t('狀態'), def: true, render: r => flagBadges(r) },
   { key: 'assertions', label: '#' + t('斷言'), def: true, cls: 'numeric', render: r => num(r.assertions) },
   { key: 'bindings', label: '#' + t('綁定'), cls: 'numeric', render: r => num(r.bindings) },
@@ -156,7 +166,7 @@ async function saveField(r, body, ws) {
 
 // ------------------------------------------------------------------ 預覽（§6）
 function previewHead(r) {
-  return `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${r.type === '別名' ? pill(t('別名')) : level(r.level)}<span class="badge">${esc(tv(r.type))} · ${esc(r.domain)}</span></div><h2>${esc(r.name)}</h2><p class="muted small">${longText(r.definition || (r.type === '別名' ? '' : t('（未填寫定義）')))}</p></div>`;
+  return `<div class="ws-pv-head"><div class="chip-row"><span class="tag">${esc(r.id)}</span>${r.type === '別名' ? pill(t('別名')) : level(r.level)}${importance(r.importance, true)}<span class="badge">${esc(tv(r.type))} · ${esc(r.domain)}</span></div><h2>${esc(r.name)}</h2><p class="muted small">${longText(r.definition || (r.type === '別名' ? '' : t('（未填寫定義）')))}</p></div>`;
 }
 let previewSeq = 0;
 async function preview(r, el, ws, { from = null } = {}) {
@@ -345,6 +355,13 @@ function bulkTags(ids, ws) {
       const removeTags = splitList(val('removeTags'));
       return addTags.length || removeTags.length ? { addTags, removeTags } : null;
     }
+  });
+}
+function bulkImportance(ids, ws) {
+  return organizeDialog(ws, ids, {
+    title: t('重要性（{n} 個主體）', { n: ids.length }),
+    form: field(t('重要性'), select('importance', [['?', t('請選擇')], ...importanceOptions()], '?'), t('A 最重要，B、C、D 依次降低；Other 是其他領域，不和 A–D 比較。不評級的不顯示。')),
+    body: () => (val('importance') === '?' ? null : { set: { importance: val('importance') || null } })
   });
 }
 function bulkErrorCost(ids, ws) {
@@ -566,7 +583,7 @@ export async function subjectDialog(existing, preset = {}) {
     <div id="canon-box" ${type === '別名' ? 'hidden' : ''}>
     ${field(t('定義'), `<textarea name="definition" rows="3" placeholder="${esc(t('一句話說明它是什麼、不是什麼'))}">${esc(s.definition || '')}</textarea>`)}
     <div class="field-pair">${field(t('負責人'), input('owner', editing ? s.owner : preset.owner ?? myName(), `placeholder="${esc(t('對該主體知識有效性負責的人'))}"`))}${field(t('出錯代價（1–5）'), input('errorCost', s.errorCost ?? 3, 'type="number" min="1" max="5"'), t('用於重驗優先級'))}</div>
-    ${field(t('標籤（選填，逗號分隔）'), input('tags', (s.tags || []).join(', '), 'list="tag-options"'))}
+    <div class="field-pair">${field(t('重要性（選填）'), select('importance', importanceOptions(), s.importance || ''))}${field(t('標籤（選填，逗號分隔）'), input('tags', (s.tags || []).join(', '), 'list="tag-options"'))}</div>
     ${editing ? field(t('有效期覆蓋（天，選填）'), input('expiryDays', s.expiryDays || '', 'type="number" min="1"'), t('負責人可按主體調整有效期')) : ''}
     </div>
     ${editing ? '' : `<label class="check"><input type="checkbox" name="continue" ${local.get('subjects.continue', false) ? 'checked' : ''}> ${t('連續新增：保存後保留領域、類型和負責人，清空名稱和定義')}</label>`}`, {
@@ -576,6 +593,7 @@ export async function subjectDialog(existing, preset = {}) {
       const tagList = splitList(d.tags);
       if (editing) {
         const body = s.type === '別名' ? { name: d.name } : { name: d.name, definition: d.definition, owner: d.owner, errorCost: Number(d.errorCost), tags: tagList };
+        if (s.type !== '別名' && (d.importance || null) !== (s.importance || null)) body.importance = d.importance || null;
         if (String(d.expiryDays || '') !== String(s.expiryDays || '')) body.expiryDays = d.expiryDays ? Number(d.expiryDays) : null;
         await patch(`/api/v1/subjects/${s.id}`, body);
         toast(t('已保存'));
@@ -585,7 +603,7 @@ export async function subjectDialog(existing, preset = {}) {
       const t2 = $('#subject-type').value;
       const body = { name: d.name, type: t2, domain: d.domain };
       if (t2 === '別名') body.aliasOf = d.aliasOf.split(/[,，]/).map(x => x.trim().split(/\s+/)[0]).filter(Boolean);
-      else Object.assign(body, { definition: d.definition, owner: d.owner, errorCost: Number(d.errorCost), tags: tagList });
+      else Object.assign(body, { definition: d.definition, owner: d.owner, errorCost: Number(d.errorCost), tags: tagList, ...(d.importance ? { importance: d.importance } : {}) });
       const r = await post('/api/v1/subjects', body);
       const cont = $('#dialog-content [name=continue]')?.checked;
       local.set('subjects.continue', !!cont);
@@ -648,7 +666,8 @@ export async function subjectDialog(existing, preset = {}) {
 // ------------------------------------------------------------------ 批量導入（第二期）：貼上表格或 CSV
 const IMPORT_HEADERS = {
   name: ['name', '名稱', '名称', '主體', '主体'], type: ['type', '類型', '类型'], domain: ['domain', '領域', '领域'], definition: ['definition', '定義', '定义'],
-  owner: ['owner', '負責人', '负责人'], aliases: ['aliases', 'alias', '別名', '别名'], tags: ['tags', 'tag', '標籤', '标签'], errorCost: ['errorcost', 'error cost', '出錯代價', '出错代价']
+  owner: ['owner', '負責人', '负责人'], aliases: ['aliases', 'alias', '別名', '别名'], tags: ['tags', 'tag', '標籤', '标签'], errorCost: ['errorcost', 'error cost', '出錯代價', '出错代价'],
+  importance: ['importance', '重要性']
 };
 export function parseTable(text) {
   // 共用的 CSV 解析（csv.js）：每行記下它在表格中的行號（表頭是第 1 行），查重提示「與第 n 行重名」用同一個行號
@@ -668,7 +687,7 @@ export function parseTable(text) {
 const IMPORT_STATUS = { create: ['新增', 'green'], skip: ['跳過', 'amber'], error: ['錯誤', 'red'] };
 export function importDialog(after) {
   let planned = null;
-  modal(t('批量導入主體'), `<p class="notice">${t('從 Excel 複製表格貼上，或選 CSV 檔案。第一行是表頭：名稱、類型、領域（代碼或名稱）、定義、負責人、別名、標籤、出錯代價；多個別名或標籤用逗號或頓號分隔。先預覽每行的查重和校驗結果，再一次提交。')}</p>
+  modal(t('批量導入主體'), `<p class="notice">${t('從 Excel 複製表格貼上，或選 CSV 檔案。第一行是表頭：名稱、類型、領域（代碼或名稱）、定義、負責人、別名、標籤、出錯代價、重要性；多個別名或標籤用逗號或頓號分隔。先預覽每行的查重和校驗結果，再一次提交。')}</p>
     ${field(t('CSV 檔案'), '<input type="file" name="file" accept=".csv,.tsv,.txt,text/csv">')}
     ${field(t('或貼上表格'), `<textarea name="table" rows="8" spellcheck="false" placeholder="${esc(t('名稱\t類型\t領域\t定義\n可用庫存\t指標\tINV\t…'))}"></textarea>`)}
     <div id="import-plan" class="batch-plan" aria-live="polite"></div>`, {
@@ -751,13 +770,14 @@ async function pageSubjects() {
   const ws = mountWorkspace(C.content(), {
     scope: 'subjects', page: 'subjects', source,
     views: VIEWS(), defaultView: 'all', groups: GROUPS(), syntax: SYNTAX(), columns: COLUMNS(),
-    sorts: [['usage', t('使用次數')], ['priority', t('優先級（使用 × 代價）')], ['updated', t('最近更新')], ['pending', t('待重驗數')], ['level', t('綜合層級')], ['name', t('名稱')], ['id', 'ID']],
+    sorts: [['usage', t('使用次數')], ['priority', t('優先級（使用 × 代價）')], ['importance', t('重要性')], ['updated', t('最近更新')], ['pending', t('待重驗數')], ['level', t('綜合層級')], ['name', t('名稱')], ['id', 'ID']],
     defaultSort: '-usage',
     groupBy: [
       ['domain', t('領域'), r => [r.domain, domainLabel(r.domain)]],
       ['type', t('類型'), r => [r.type, tv(r.type)]],
       ['owner', t('負責人'), r => [r.owner || 'none', ownerLabel(r.owner || 'none')]],
-      ['level', t('綜合層級'), r => [r.level || '—', r.level ? LEVEL_TEXT[r.level] : t('別名')]]
+      ['level', t('綜合層級'), r => [r.level || '—', r.level ? LEVEL_TEXT[r.level] : t('別名')]],
+      ['importance', t('重要性'), r => (r.type === '別名' ? ['—', t('別名')] : [r.importance || 'none', importanceLabel(r.importance || 'none')]), [...IMPORTANCE, 'none', '—']]
     ],
     preview: (r, el, w) => preview(r, el, w),
     rowActions: contributor ? [
@@ -771,6 +791,7 @@ async function pageSubjects() {
       { key: 'validate', label: t('校驗'), keys: 'v', run: (ids, w) => bulkValidate(ids, w) },
       ...(isOwner() ? [{ key: 'confirm', label: t('確認為 L0'), keys: 'c', run: (ids, w) => bulkConfirm(ids, w) }] : []),
       { key: 'edit', label: t('編輯'), keys: 'e', hidden: true, run: (ids, w) => { const r = w.rows().find(x => x.id === (w.st.focus || ids[0])) || w.rows().find(x => x.id === ids[0]); if (r) subjectDialog({ ...r }); } },
+      { key: 'importance', label: t('重要性'), keys: 'i', more: true, run: (ids, w) => bulkImportance(ids, w) },
       { key: 'errorCost', label: t('出錯代價'), more: true, run: (ids, w) => bulkErrorCost(ids, w) },
       ...(isOwner() ? [{ key: 'expiry', label: t('有效期'), more: true, run: (ids, w) => bulkExpiry(ids, w) }] : []),
       { key: 'relations', label: t('批量新增關係'), more: true, run: (ids, w) => bulkRelations(ids, w) },
@@ -787,6 +808,7 @@ async function pageSubjects() {
     open: r => `subject/${r.id}`,
     drop: contributor ? async (group, value, ids, w) => {
       if (group === 'owner') return organizeDialog(w, ids, { title: t('改負責人（{n} 個主體）', { n: ids.length }), form: `<p>${esc(t('把負責人改為「{name}」', { name: ownerLabel(value) }))}</p>`, body: () => ({ set: { owner: value === 'none' ? null : value } }) });
+      if (group === 'importance') return organizeDialog(w, ids, { title: t('重要性（{n} 個主體）', { n: ids.length }), form: `<p>${esc(t('把重要性改為「{name}」', { name: importanceLabel(value) }))}</p>`, body: () => ({ set: { importance: value === 'none' ? null : value } }) });
       if (group === 'tag') return organizeDialog(w, ids, { title: t('標籤（{n} 個主體）', { n: ids.length }), form: `<p>${esc(t('加上標籤「{name}」', { name: value }))}</p>`, body: () => ({ addTags: [value] }) });
     } : null,
     matrix: { label: t('矩陣'), render: renderMatrix },

@@ -7,7 +7,7 @@ import YAML from 'yaml';
 import {
   SUBJECT_TYPES, RELATION_TYPES, ASSERTION_TYPES, OBJECT_CATEGORIES, OBJECT_STATUS, ACTION_KINDS, PIPELINE_TYPES,
   DEFAULT_EXPIRY_DAYS, DEFAULT_DOMAINS, LEVEL_INFO, LEVEL_RANK, ID_PREFIX, kindOfId, maxLevel, hasScope, CONFIRM_SCOPES, confirmScopesOf,
-  SCOPE_REGISTER_ACTIONS, canDelegateRegister, WRITE_KIND, SCOPE_PUBLISH_WRITE, canPublishWrite
+  SCOPE_REGISTER_ACTIONS, canDelegateRegister, WRITE_KIND, SCOPE_PUBLISH_WRITE, canPublishWrite, parseImportance
 } from './model.js';
 import {
   RuleError, normalizeValidity, hasEvidence, sourceOf, capSubmittedLevel, transition, setPending, clearPending,
@@ -23,7 +23,7 @@ import { looksLikeWriteSql } from './write-sql.js';
 import { DocLibrary, DOCS_README } from './docs.js';
 import { BUILTIN_TEMPLATES, upgradeTemplate } from './doc-templates.js';
 import { normalizeCodeRepos } from '../services/usecase.js';
-import { derived, querySubjects, subjectFacets, similarSubjects } from './subject-query.js';
+import { derived, querySubjects, subjectFacets, similarSubjects, importanceValue } from './subject-query.js';
 import { normalizeService } from './qa-services.js';
 
 const DIRS = {
@@ -205,6 +205,7 @@ export class KnowledgeStore {
           doc.bindings = (doc.bindings || []).map(b => ({ ...b, validity: normalizeValidity(b.validity) }));
           doc.tags ||= [];
           doc.ownerIds ||= [];
+          if (doc.importance !== undefined) doc.importance = parseImportance(doc.importance) || null; // 直接改 Git 檔案寫錯的等級當作沒有評級
           for (const a of doc.assertions) this.assertionIndex.set(a.id, doc.id);
           for (const b of doc.bindings) this.bindingIndex.set(b.id, doc.id);
         }
@@ -624,7 +625,7 @@ export class KnowledgeStore {
     const rel = r => ({ id: r.id, type: r.type, note: r.note ?? null, level: r.validity.level, usage: levelUsage(r.validity.level), from: this.subjectSummary(this.subjects.get(r.from)), to: this.subjectSummary(this.subjects.get(r.to)), validity: strip(r.validity) });
     const actions = this.actionsForSubject(s).map(a => ({ id: a.id, name: a.name, kind: a.kind, inputs: a.inputs || [], output: a.output || null, description: a.description || null, ...(a.kind === '取值' ? { enabled: a.enabled !== false, rpa: !!a.rpa, answers: a.answers || null, result: a.result ? { shape: a.result.shape, fields: (a.result.fields || []).map(f => ({ name: f.name, label: f.label, unit: f.unit })) } : null } : {}) }));
     return {
-      subject: { id: s.id, name: s.name, type: s.type, domain: s.domain, definition: s.definition, owner: s.owner, ownerIds: s.ownerIds || [], level: this.subjectLevel(s), levelNote: tr('綜合層級 = 所有有效客體綁定中的最高層級；沒有有效綁定時為 L2'), errorCost: s.errorCost ?? 3, expiryDays: s.expiryDays ?? null, tags: s.tags || [], updatedAt: s.updatedAt },
+      subject: { id: s.id, name: s.name, type: s.type, domain: s.domain, definition: s.definition, owner: s.owner, ownerIds: s.ownerIds || [], level: this.subjectLevel(s), levelNote: tr('綜合層級 = 所有有效客體綁定中的最高層級；沒有有效綁定時為 L2'), importance: s.importance || null, errorCost: s.errorCost ?? 3, expiryDays: s.expiryDays ?? null, tags: s.tags || [], updatedAt: s.updatedAt },
       aliases: this.aliasesOf(s.id),
       bindings,
       assertions,
@@ -841,6 +842,8 @@ export class KnowledgeStore {
     if (dup) throw new RuleError(tr('名稱「{name}」已被 {id}（{type}）使用；同名概念請用別名或更精確的規範名', { name, id: dup.id, type: dup.type }), 409, 'duplicate_name');
     const domainCode = clean(input.domain) || this.config.domains[0]?.code || 'GEN';
     if (!this.config.domains.some(d => d.code === domainCode)) throw new RuleError(tr('未知領域 {domain}；可用：{list}', { domain: domainCode, list: this.config.domains.map(d => d.code).join(', ') }), 400, 'invalid_domain');
+    const importance = importanceValue(input.importance);
+    if (importance && input.type === '別名') throw new RuleError(tr('別名不設重要性：請設在它指向的規範主體上'), 400, 'invalid_input');
     if (input.type !== '別名' && !clean(input.definition)) t.warn(tr('建議填寫定義：一句話說明它是什麼、不是什麼'));
     const id = this.nextId(`${ID_PREFIX.subject}-${domainCode}`);
     const s = {
@@ -848,6 +851,7 @@ export class KnowledgeStore {
       definition: clean(input.definition) || null,
       owner: clean(input.owner) || null,
       ownerIds: Array.isArray(input.ownerIds) ? input.ownerIds : [],
+      importance,
       errorCost: input.errorCost ? Math.min(5, Math.max(1, Number(input.errorCost))) : 3,
       expiryDays: input.expiryDays ? Number(input.expiryDays) : null,
       tags: this.docs.normalizeTags(Array.isArray(input.tags) ? input.tags : []),
@@ -877,6 +881,11 @@ export class KnowledgeStore {
       s.name = name;
     }
     for (const k of ['definition', 'owner']) if (patch[k] !== undefined) s[k] = clean(patch[k]) || null;
+    if (patch.importance !== undefined) {
+      const next = importanceValue(patch.importance);
+      if (next && s.type === '別名') throw new RuleError(tr('別名不設重要性：請設在它指向的規範主體上'), 400, 'invalid_input');
+      s.importance = next;
+    }
     if (patch.errorCost !== undefined) s.errorCost = Math.min(5, Math.max(1, Number(patch.errorCost) || 3));
     if (patch.expiryDays !== undefined && Number(patch.expiryDays || 0) !== Number(s.expiryDays || 0)) {
       this.assertOwner(principal, s);
