@@ -212,7 +212,7 @@ export class FetchAccess {
     if (input.etag != null && input.etag !== this.etagOf(key)) throw bad(tr('這把金鑰的取值授權剛剛被改過：請核對目前的清單再保存'), 409, 'stale_grants', { current: { etag: this.etagOf(key) } });
     if (grant.size && input.confirmReadOnly !== true) throw bad(tr('授予前要確認這些查詢只讀、返回的欄位可以給這把金鑰看（confirmReadOnly: true）'), 400, 'review_required');
     const policy = this.store.writePolicy.current();
-    if (grant.size && policy.error) throw bad(tr('伺服器的寫入策略不能用，現在分不清哪些場景會寫入數據，暫時不能授權：{error}', { error: policy.error }), 409, 'write_policy_unavailable');
+    if (grant.size && policy.blind) throw bad(tr('伺服器的寫入策略不能用，現在分不清哪些場景會寫入數據，暫時不能授權：{error}', { error: policy.error }), 409, 'write_policy_unavailable');
 
     const held = key.fetchGrants || [];
     const problems = [];

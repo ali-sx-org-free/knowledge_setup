@@ -4,6 +4,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createServer } from '../src/server.js';
 import { startServer, tmpDir } from './helpers.js';
 import { mockWriteRpa, demoPolicy, WRITE_SCENE, RENAMED_SCENE, READ_SCENE, STATUS_SCENE, TEMPLATE_SQL } from '../scripts/mock-write.js';
 
@@ -562,4 +563,55 @@ test('後台會話按目前的金鑰核對：停用或收回權限後，已登�
   assert.ok(!(await (await get('/admin/api/me')).json()).data.scopes.includes(EXECUTE));
   await s.admin('PATCH', `/admin/api/keys/${owner.id}`, { disabled: true });
   assert.equal((await get('/api/v1/actions/status')).status, 401);
+});
+
+test('策略檔的欄位：sqlPattern 能用而且真的會擋；有不認識的欄位時寫入全停，只讀場景照常確認，寫入場景仍然不能當只讀', async () => {
+  const query = { ...demoPolicy(pipelineId).policies[0].query, callerSql: true };
+  const reg = await issue([REGISTER]);
+  const all = await issue([REGISTER, PUBLISH, EXECUTE]);
+  const readOnly = (sceneId, field, inputs) => ({ name: '示例：只讀預檢', kind: '取值', pipelineId, permission: 'consumer', enabled: true, review: { readOnly: true }, rpa: { sceneId, revision: 1, contentHash: `hash-${sceneId}-v1`, inputs }, result: { shape: 'record', fields: [{ name: field }] }, dryRun: true });
+  const look = () => reg.call('POST', '/api/v1/actions', readOnly(READ_SCENE, 'rows', { tableName: 'demo_source' }));
+  const sneak = id => reg.call('POST', '/api/v1/actions', readOnly(id, 'targetTable', { projectName: 'demo_project', targetTable: 'demo_result_001', lifecycle: 7, query: 'SELECT 1' }));
+
+  await setPolicy({ query: { ...query, sqlPattern: "^SELECT sku_id FROM demo_source WHERE ds = '[0-9]{8}' LIMIT [0-9]+$" } });
+  const w = okData(await reg.call('GET', '/api/v1/write-policy'));
+  assert.equal(w.error, null);
+  assert.match(w.policies[0].query.sqlPattern, /^\^SELECT/);
+  assert.equal(okData(await look()).action.review.readOnly, true);
+  const a = await publish(all, { inputs: undefined, write: undefined });
+  const send = (table, sql) => all.call('POST', `/api/v1/actions/${a.id}/execute`, { inputs: { tableName: table, sql }, confirmWrite: table });
+  const no = nextTable();
+  assert.match(expectErr(await send(no, "SELECT qty FROM demo_source WHERE ds = '20260101' LIMIT 5"), 400, 'write_sql_rejected').message, /sqlPattern/);
+  assert.equal(m.posts, 0);
+  const yes = nextTable();
+  const done = await settle(okData(await send(yes, "SELECT sku_id FROM demo_source WHERE ds = '20260101' LIMIT 5"), 202).executionId);
+  assert.equal(done.verdict, 'submitted');
+
+  await setPolicy({ query: { ...query, notSupported: 'x' } });
+  const broken = okData(await reg.call('GET', '/api/v1/write-policy'));
+  assert.match(broken.error, /notSupported/);
+  assert.equal(broken.blind, false);
+  assert.equal((await look()).status, 200, '無關的只讀場景不受影響');
+  expectErr(await sneak(WRITE_SCENE), 409, 'write_scene');
+  expectErr(await sneak(RENAMED_SCENE), 409, 'write_scene');
+  expectErr(await all.call('POST', '/api/v1/actions', { ...spec({ ...published, inputs: undefined, write: undefined }), dryRun: true }), 409, 'write_policy_unavailable');
+  expectErr(await send(nextTable(), "SELECT sku_id FROM demo_source WHERE ds = '20260101' LIMIT 5"), 409, 'write_policy_unavailable');
+
+  await fs.writeFile(policyFile, '{');
+  expectErr(await look(), 409, 'write_policy_unavailable');
+});
+
+test('啟動時就讀策略檔：有錯馬上記進日誌，正常時記下載入了幾條', async () => {
+  const seen = [];
+  const start = async content => {
+    seen.length = 0;
+    const f = path.join(await tmpDir(), 'policy.json');
+    await fs.writeFile(f, JSON.stringify(content));
+    const srv = await createServer({ dataDir: await tmpDir(), env: { ADMIN_PASSWORD: 'x', KNOWLEDGE_WRITE_POLICY_FILE: f }, schedulers: false, logger: { log: x => seen.push(String(x)), warn: x => seen.push(String(x)), error() {} } });
+    await srv.close();
+    return seen.join('\n');
+  };
+  const doc = demoPolicy('P-0001');
+  assert.match(await start(doc), /寫入策略已載入：批准 1 個場景，另列 1 個不批准的/);
+  assert.match(await start({ ...doc, policies: [{ ...doc.policies[0], query: { ...doc.policies[0].query, notSupported: 'x' } }] }), /寫入策略不能用.*notSupported/);
 });

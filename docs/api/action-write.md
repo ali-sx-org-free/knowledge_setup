@@ -84,11 +84,21 @@ policies:
       # functions: [count, sum]     # 不寫就用內置的純計算函數清單
       # callerSql: true             # 由調用者在執行時提交查詢；預設查詢寫在 Action 裡、隨發布一起審核
       # sha256: [...]               # 只允許這些查詢（按最後執行的 SQL 計算）
+      # sqlPattern: "SELECT [a-z_, ]+ FROM .+ LIMIT [0-9]+"   # v0.24.1 起：整條 SQL 還要符合這個正則
     timeoutSec: 600
     # followUp: { actionId: ACT-0042, input: instanceId }   # 查最終狀態用的取值 Action
 ```
 
-有任何一處不認識、缺少或格式不對，整份策略都不用，寫入一律拒絕（409 `write_policy_unavailable`）。這時分不清哪些場景會寫入，所以新的只讀確認也會暫停，已登記的只讀 Action 照常執行。
+`sqlPattern` 是在 §4 的檢查之外再加一道，不能放寬任何一項。寫不寫 `^`、`$` 都按整條 SQL 比對，大小寫、空格也要一致；查詢寫在 Action 裡時，按代入參數之後的 SQL 比對。
+
+有任何一處不認識、缺少或格式不對，整份策略都不用，寫入一律拒絕（409 `write_policy_unavailable`）。服務啟動時就會讀一次，有錯會在日誌記「寫入策略不能用」。
+
+只讀 Action 受不受影響，看還認不認得出寫入場景（`GET /write-policy` 的 `blind`）：
+
+- `false`：每一條的場景 ID、內容雜湊、入參名和出參名都讀得出來，例如只是 `query` 裡多了一個不認識的欄位。這些場景照樣不能登記成只讀，其他場景可以照常確認只讀。
+- `true`：檔案讀不到、摘要對不上、不是合法的 YAML，或有一條認不全。這時分不清哪些場景會寫入，新的只讀確認和取值授權都暫停。
+
+已登記的只讀 Action 兩種情況都照常執行。
 
 **請把 RPA 上所有會寫入的場景都列進來**：獲批准的寫在 `policies`，其餘寫在 `writeScenes`。沒有列出、契約又不像已知寫入場景的，知識庫無從得知它會寫入，仍然靠審閱的人判斷。
 
@@ -226,7 +236,7 @@ node scripts/write-policy.js merge /etc/knowledge/write-policy.yaml --add 片段
 
 在 `config.env` 加 `KNOWLEDGE_WRITE_POLICY_FILE=/etc/knowledge/write-policy.yaml`，重啟服務，再用服務帳號跑 `check /etc/knowledge/write-policy.yaml --data-dir <安裝目錄>/data`。檔案屬主用 root，服務帳號只給讀（`640`）。
 
-策略檔讀不到或格式不對時，除了拒絕寫入，新的只讀確認也會暫停，所以一定先預覽再替換。
+策略檔有錯時會拒絕所有寫入，嚴重時新的只讀確認也會暫停（§3）。所以不要直接編輯正式的檔案，先用 `check` 或 `merge` 核對。
 
 **2. 批准一個場景。** `scenes … --scene <場景 ID>` 按目前的發布版本產生片段，版本和內容雜湊已經填好，其餘 `TODO` 由業務和運維填；沒填完或留著示例值的片段不能合併。然後照上面 `merge`。已經設過環境變數的不用重啟。用了 `KNOWLEDGE_WRITE_POLICY_SHA256` 時要換成新值並重啟，換好之前寫入一律拒絕。
 

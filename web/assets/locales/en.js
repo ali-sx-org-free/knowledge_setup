@@ -3249,6 +3249,7 @@ export default {
   "必須限定分區 {name}": "Partition {name} must be specified",
   "查詢上限": "Query limits",
   "{rows} 行，{chars} 字": "{rows} rows, {chars} characters",
+  "整條 SQL 要符合": "Whole SQL must match",
   "逾時": "Timeout",
   "伺服器還沒有設定寫入策略：請運維設定 KNOWLEDGE_WRITE_POLICY_FILE 之後再登記寫入 Action": "The server has no write policy yet: ask operations to set KNOWLEDGE_WRITE_POLICY_FILE before registering a write Action",
   "伺服器的寫入策略不能用：{error}": "The server's write policy cannot be used: {error}",

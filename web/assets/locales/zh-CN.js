@@ -3249,6 +3249,7 @@ export default {
   "必須限定分區 {name}": "必须限定分区 {name}",
   "查詢上限": "查询上限",
   "{rows} 行，{chars} 字": "{rows} 行，{chars} 字",
+  "整條 SQL 要符合": "整条 SQL 要符合",
   "逾時": "超时",
   "伺服器還沒有設定寫入策略：請運維設定 KNOWLEDGE_WRITE_POLICY_FILE 之後再登記寫入 Action": "服务器还没有设置写入策略：请运维设置 KNOWLEDGE_WRITE_POLICY_FILE 之后再登记写入 Action",
   "伺服器的寫入策略不能用：{error}": "服务器的写入策略不能用：{error}",

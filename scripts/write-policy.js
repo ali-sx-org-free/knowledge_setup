@@ -146,6 +146,7 @@ ${Object.entries(c.inputs || {}).map(([k, v]) => `      ${q(k)}: TODO        # $
       maxLength: TODO
       maxRows: TODO
       functions: []        # 允許的函數；整行刪掉就用內置的純計算函數
+      # sqlPattern: "…"    # 選填：整條 SQL 還要符合的正則
     timeoutSec: TODO       # 10 到 86400
 `;
 }

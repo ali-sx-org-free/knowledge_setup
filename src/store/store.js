@@ -1507,8 +1507,8 @@ export class KnowledgeStore {
     if (this.pipelines.get(input.pipelineId).type === 'rpa') {
       ({ action: a, newReview } = this.buildRpaAction(input, id, previous, by, warnings));
       if (!previous || a.enabled !== false) this.assertNotWriteScene(a); // 停用已登記的照常可以
-      // 策略檔設了卻讀不到：分不清哪些場景會寫入，先不接受新的只讀確認（已確認的照常使用）
-      if (newReview && this.writePolicy.current().error) throw new RuleError(tr('伺服器的寫入策略不能用，現在分不清哪些場景會寫入數據，暫時不能確認只讀：{error}', { error: this.writePolicy.current().error }), 409, 'write_policy_unavailable');
+      // 策略檔讀不到、或認不全它提到的寫入場景：先不接受新的只讀確認（已確認的照常使用）
+      if (newReview && this.writePolicy.current().blind) throw new RuleError(tr('伺服器的寫入策略不能用，現在分不清哪些場景會寫入數據，暫時不能確認只讀：{error}', { error: this.writePolicy.current().error }), 409, 'write_policy_unavailable');
     } else {
       if (input.request?.method && !['GET', 'HEAD', 'POST'].includes(String(input.request.method).toUpperCase())) throw new RuleError(tr('MVP 只讀：請求方法限 GET / HEAD / POST（查詢類）'), 400);
       const request = { method: (input.request?.method || 'GET').toUpperCase(), path: input.request?.path || '/', query: input.request?.query || {}, body: input.request?.body ?? null };
