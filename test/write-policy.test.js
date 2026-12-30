@@ -135,3 +135,57 @@ test('文檔裡的策略示例可以直接解析，沒有寫錯欄位', async ()
   const { write } = JSON.parse(/```json\n([\s\S]*?)```/.exec(md)[1]);
   assert.deepEqual(checkWriteSelect(write.sql, entries[0].query, { template: true }).problems, []);
 });
+
+const QUERY = demoPolicy('P-0001').policies[0].query;
+const withQuery = patch => JSON.stringify(demoPolicy('P-0001', { query: { ...QUERY, ...patch } }));
+
+test('sqlPattern：在原有檢查之外再加一道，按整條 SQL 比對；不設時策略摘要不變', () => {
+  const rules = p => parsePolicy(withQuery({ sqlPattern: p })).entries[0].query;
+  const ok = "SELECT sku_id FROM demo_source WHERE ds = '20260101' LIMIT 10";
+  for (const p of ["SELECT sku_id FROM demo_source WHERE ds = '[0-9]{8}' LIMIT [0-9]+", "^SELECT sku_id FROM demo_source WHERE ds = '[0-9]{8}' LIMIT [0-9]+$", "SELECT sku\\_id FROM .+|SELECT 1"]) {
+    assert.deepEqual(problems(ok, rules(p)), [], p);
+    assert.deepEqual(problems(` ${ok}\n`, rules(p)), [], '頭尾空白不算');
+    assert.equal(problems("SELECT qty FROM demo_source WHERE ds = '20260101' LIMIT 10", rules(p)).length, 1, p);
+  }
+  assert.ok(problems(ok, rules('SELECT sku_id')).length, '只對上一段不算');
+  // 只會更嚴：正則什麼都放行，原有的限制照樣在
+  for (const sql of ["SELECT a FROM other_table WHERE ds = '20260101' LIMIT 1", "SELECT a FROM demo_source WHERE ds = '20260101' LIMIT 1001", `${ok}; DROP TABLE demo_source`]) assert.ok(problems(sql, rules('[\\s\\S]*')).length, sql);
+  // 模板：有參數時發布前不比對，代入之後才比對
+  const tpl = 'SELECT qty FROM demo_source WHERE ds = {input.ds} LIMIT 5';
+  assert.deepEqual(problems(tpl, rules('SELECT sku_id FROM .+'), { template: true }), []);
+  assert.equal(problems(tpl.replace('{input.ds}', "'20260101'"), rules('SELECT sku_id FROM .+')).length, 1);
+  for (const bad of ['(', '', 5, ['a'], null]) assert.throws(() => rules(bad), undefined, JSON.stringify(bad));
+  // 摘要和 v0.22.0 到 v0.24.0 算出來的一樣：已發布的寫入 Action 不用重新發布
+  assert.equal(parsePolicy(JSON.stringify(demoPolicy('P-0001'))).entries[0].hash, 'da403315b57c9f7d8954a4d5a28ab88444555acd476e580ee6aaf5e78003dd39');
+  assert.notEqual(parsePolicy(withQuery({ sqlPattern: 'x' })).entries[0].hash, parsePolicy(withQuery({})).entries[0].hash);
+});
+
+test('策略有錯：寫入一律拒絕；提到的寫入場景都認得出來時不算 blind，認不全、讀不到、摘要對不上都算', async () => {
+  const file = path.join(await tmpDir(), 'policy.json');
+  const load = async (content, pin) => { await fs.writeFile(file, typeof content === 'string' ? content : JSON.stringify(content)); return new WritePolicy({ file, pin, logger: quiet }); };
+  const contract = { inputs: { projectName: {}, targetTable: {}, lifecycle: {}, query: {}, more: {} }, outputs: { projectName: {}, targetTable: {}, lifecycle: {}, accepted: {}, instanceId: {} } };
+  const p = await load(withQuery({ notSupported: 'x' }));
+  assert.match(p.current().error, /policies\[0\]\.query：.*notSupported/);
+  assert.equal(p.current().blind, false);
+  assert.throws(() => p.require({ pipelineId: 'P-0001', sceneId: WRITE_SCENE, revision: 1, contentHash: `hash-${WRITE_SCENE}-v1` }), { code: 'write_policy_unavailable' });
+  assert.deepEqual(p.summary().policies, []);
+  assert.ok(p.knows({ sceneId: WRITE_SCENE }) && p.knows({ sceneId: 'demo-drop-table' }) && p.knows({ sceneId: 'x', contentHash: `hash-${WRITE_SCENE}-v1` }));
+  assert.ok(p.resembles(contract), '改了 ID 重新發布的也認得');
+  assert.ok(!p.knows({ sceneId: 'demo-read-table' }));
+  const one = demoPolicy('P-0001').policies[0];
+  const doc = demoPolicy('P-0001');
+  for (const [name, content] of Object.entries({
+    沒有場景ID: { ...doc, policies: [{ ...one, sceneId: undefined }] },
+    第二條認不全: { ...doc, policies: [one, { ...one, sceneId: 'b', contentHash: 5 }] },
+    沒有出參: { ...doc, policies: [{ ...one, outputs: undefined }] },
+    條目有不認識的欄位: { ...doc, policies: [{ ...one, scenes: ['b'] }] },
+    最外層拼錯: { ...doc, writeScene: ['b'] },
+    寫入場景不是列表: { ...doc, writeScenes: 'b' },
+    版本不對: { ...doc, version: 2 },
+    不是YAML: '{'
+  })) assert.equal((await load(content)).current().blind, true, name);
+  assert.equal((await load(doc, 'a'.repeat(64))).current().blind, true, '摘要對不上');
+  await fs.rm(file);
+  assert.equal(new WritePolicy({ file, logger: quiet }).current().blind, true, '讀不到');
+  assert.equal(new WritePolicy({ logger: quiet }).current().blind, false, '沒設定時照舊');
+});

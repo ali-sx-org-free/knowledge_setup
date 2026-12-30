@@ -1980,6 +1980,8 @@ export default {
   "SQL 有 {n} 個字元，超過上限 {max}": "The SQL has {n} characters, over the limit of {max}",
   "SQL 有不允許的字元或寫法：「{text}」（不能有註解、分號、反引號、雙引號、反斜線）": "The SQL has characters or syntax that are not allowed: “{text}” (no comments, semicolons, backquotes, double quotes or backslashes)",
   "SQL 還有沒代入的參數": "The SQL still has parameters without values",
+  "SQL 不符合策略的 sqlPattern（整條都要符合）": "The SQL does not match the policy's sqlPattern (the whole statement must match)",
+  "寫入策略已載入：批准 {n} 個場景，另列 {m} 個不批准的（{digest}…）": "Write policy loaded: {n} scenes approved, {m} more listed as not approved ({digest}…)",
   "SQL 的字串裡有看不見的字元或不允許的字元": "A string in the SQL has invisible or disallowed characters",
   "SQL 的字串裡不能有單引號": "Strings in the SQL cannot contain single quotes",
   "SQL 不能有註解": "The SQL cannot contain comments",

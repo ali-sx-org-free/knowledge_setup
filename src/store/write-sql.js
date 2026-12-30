@@ -6,6 +6,13 @@ import { tr } from '../i18n/index.js';
 /** 沒有另外設定時允許的函數：純計算，不讀別的表、不調用外部資源。 */
 export const DEFAULT_FUNCTIONS = ['count', 'sum', 'avg', 'min', 'max', 'round', 'floor', 'ceil', 'abs', 'coalesce', 'nvl', 'if', 'concat', 'substr', 'length', 'lower', 'upper', 'trim', 'cast', 'to_char', 'to_date'];
 
+/** 策略的 sqlPattern：整條 SQL 都要符合，自己有沒有寫 ^、$ 都一樣。寫法不合法時拋錯。 */
+export function wholePattern(pattern) {
+  let flags = 'u';
+  try { new RegExp(pattern, flags); } catch { flags = ''; new RegExp(pattern, flags); } // u 模式不接受 \- 這類多餘的轉義
+  return new RegExp(`^(?:${pattern})$`, flags);
+}
+
 const FORBIDDEN = new Set(['with', 'union', 'intersect', 'except', 'minus', 'join', 'lateral', 'view', 'transform', 'map', 'reduce', 'using', 'into', 'overwrite', 'insert', 'create', 'drop', 'alter', 'delete', 'update', 'merge', 'truncate', 'grant', 'revoke', 'set', 'load', 'unload', 'export', 'import', 'table', 'call', 'exec', 'execute', 'tablesample', 'values', 'qualify', 'pivot', 'unpivot', 'cluster', 'distribute', 'sort', 'window', 'over', 'partition', 'read', 'add', 'kill', 'replace', 'exists', 'offset', 'cache', 'explain']);
 // 後面可以直接跟括號、但不是函數的關鍵字
 const BEFORE_PAREN = new Set(['in', 'and', 'or', 'not', 'where', 'when', 'then', 'else', 'case', 'having', 'by', 'select', 'distinct', 'between', 'like', 'is']);
@@ -76,6 +83,8 @@ export function checkWriteSelect(sql, rules, { template = false } = {}) {
     if (t.type === 'op' && next?.type === 'op' && t.end === next.at && ((t.value === '-' && next.value === '-') || (t.value === '/' && next.value === '*'))) add(tr('SQL 不能有註解'));
     if (t.type === 'word' && FORBIDDEN.has(t.value)) add(tr('SQL 不能用 {word}：只接受從一張批准的表查詢的單條 SELECT', { word: t.value.toUpperCase() }));
   });
+  // 還有沒代入的參數時先不比對：執行前會用代入後的 SQL 再查一次
+  if (rules.sqlPattern && !tokens.some(t => t.type === 'param') && !wholePattern(rules.sqlPattern).test(text.trim())) add(tr('SQL 不符合策略的 sqlPattern（整條都要符合）'));
   if (!isWord(tokens[0], 'select')) add(tr('SQL 必須以 SELECT 開頭'));
   if (tokens.filter(t => isWord(t, 'select')).length > 1) add(tr('SQL 只能有一個 SELECT，不能有子查詢'));
   let depth = 0;

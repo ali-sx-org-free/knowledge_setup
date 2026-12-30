@@ -45,6 +45,7 @@ export async function createServer({ dataDir = process.env.DATA_DIR || path.join
   ctx.ssh = new SshKeys({ dir: path.join(dataDir, 'ssh'), keyFile: env.KNOWLEDGE_GIT_SSH_KEY_FILE });
   // 受控寫入的可信策略：伺服器上的檔案，不在知識倉庫裡，沒有接口能改（docs/api/action-write.md §3）
   ctx.writePolicy = new WritePolicy({ file: env.KNOWLEDGE_WRITE_POLICY_FILE, pin: env.KNOWLEDGE_WRITE_POLICY_SHA256, logger });
+  ctx.writePolicy.report(); // 啟動時就讀一次：檔案有錯要馬上寫進日誌，不等第一次用到
   // 每個登入身份的後台偏好與「我的視圖」（本地，不進知識倉庫）
   ctx.prefs = new Prefs(path.join(dataDir, 'prefs'));
 

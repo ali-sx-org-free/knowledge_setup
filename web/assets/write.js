@@ -20,6 +20,7 @@ const policyFacts = p => facts([
   [t('生命週期'), esc(t('{n} 天', { n: p.target.lifecycleDays }))],
   [t('來源表'), p.query.sources.map(s => `${code(s.table)}<span class="cell-sub">${esc(t('必須限定分區 {name}', { name: s.partition }))}</span>`).join('')],
   [t('查詢上限'), esc(t('{rows} 行，{chars} 字', { rows: p.query.maxRows, chars: p.query.maxLength }))],
+  p.query.sqlPattern && [t('整條 SQL 要符合'), code(p.query.sqlPattern)],
   [t('逾時'), esc(t('{n} 秒', { n: p.timeoutSec }))]
 ]);
 

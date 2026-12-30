@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import YAML from 'yaml';
 import { RuleError } from './validity.js';
 import { tr } from '../i18n/index.js';
-import { DEFAULT_FUNCTIONS } from './write-sql.js';
+import { DEFAULT_FUNCTIONS, wholePattern } from './write-sql.js';
 
 // 摘要按寫進知識倉庫的形態算（空值、空列表、空對象不存），重新載入之後不變
 const blank = v => v === null || v === undefined || (typeof v === 'object' && !Object.values(v).some(x => !blank(x)));
@@ -61,9 +61,12 @@ function anchored(v, at) {
   return v;
 }
 
+const OUTPUT_KEYS = ['project', 'tableName', 'lifecycleDays', 'accepted', 'instanceId'];
+const ENTRY_KEYS = ['id', 'name', 'pipelineId', 'sceneId', 'revision', 'contentHash', 'inputs', 'outputs', 'target', 'query', 'timeoutSec', 'followUp'];
+
 function normalizeEntry(e, i) {
   const at = `policies[${i}]`;
-  object(e, at, ['id', 'name', 'pipelineId', 'sceneId', 'revision', 'contentHash', 'inputs', 'outputs', 'target', 'query', 'timeoutSec', 'followUp']);
+  object(e, at, ENTRY_KEYS);
   const inputs = object(e.inputs, `${at}.inputs`, Object.keys(e.inputs || {}));
   const refs = new Set();
   for (const [k, v] of Object.entries(inputs)) {
@@ -76,14 +79,14 @@ function normalizeEntry(e, i) {
   }
   // 專案、表名、生命週期、查詢都要真的交給場景：少一項就等於由場景自己決定，策略管不到
   for (const r of WRITE_REFS) if (!refs.has(r)) fail(`${at}.inputs`, tr('沒有把 {ref} 交給場景', { ref: `{${r}}` }));
-  const o = object(e.outputs, `${at}.outputs`, ['project', 'tableName', 'lifecycleDays', 'accepted', 'instanceId']);
+  const o = object(e.outputs, `${at}.outputs`, OUTPUT_KEYS);
   const accepted = object(o.accepted, `${at}.outputs.accepted`, ['output', 'equals']);
   if (!SCALAR.includes(typeof accepted.equals)) fail(`${at}.outputs.accepted.equals`, tr('必須是字串、數字或布林值'));
   const target = object(e.target, `${at}.target`, ['project', 'tablePattern', 'lifecycleDays']);
   const tablePattern = anchored(target.tablePattern, `${at}.target.tablePattern`);
   // 限定的命名空間：開頭至少 4 個固定字元，不能是「什麼表都行」
   if (!/^\^[a-z][a-z0-9_]{3,}/.test(tablePattern)) fail(`${at}.target.tablePattern`, tr('要以至少 4 個固定的小寫字元開頭，把新表限定在一個命名空間內，例如 {example}', { example: '^demo_result_[0-9]{3}$' }));
-  const q = object(e.query, `${at}.query`, ['sources', 'maxLength', 'maxRows', 'functions', 'callerSql', 'sha256']);
+  const q = object(e.query, `${at}.query`, ['sources', 'maxLength', 'maxRows', 'functions', 'callerSql', 'sha256', 'sqlPattern']);
   if (!Array.isArray(q.sources) || !q.sources.length) fail(`${at}.query.sources`, tr('至少要有一張來源表'));
   const sources = q.sources.map((s, j) => {
     const p = `${at}.query.sources[${j}]`;
@@ -94,6 +97,10 @@ function normalizeEntry(e, i) {
   if (!Array.isArray(functions) || functions.some(f => typeof f !== 'string' || !COLUMN_RE.test(f))) fail(`${at}.query.functions`, tr('必須是函數名的列表'));
   if (q.callerSql !== undefined && typeof q.callerSql !== 'boolean') fail(`${at}.query.callerSql`, tr('必須是 true 或 false'));
   if (q.sha256 !== undefined && (!Array.isArray(q.sha256) || !q.sha256.length || q.sha256.some(h => !/^[0-9a-f]{64}$/.test(h)))) fail(`${at}.query.sha256`, tr('必須是 SHA-256 的列表'));
+  if (q.sqlPattern !== undefined) {
+    text(q.sqlPattern, `${at}.query.sqlPattern`);
+    try { wholePattern(q.sqlPattern); } catch (err) { fail(`${at}.query.sqlPattern`, tr('不是合法的正則：{message}', { message: err.message })); }
+  }
   let followUp = null;
   if (e.followUp !== undefined) {
     const f = object(e.followUp, `${at}.followUp`, ['actionId', 'input']);
@@ -109,28 +116,53 @@ function normalizeEntry(e, i) {
     inputs: { ...inputs },
     outputs: { project: text(o.project, `${at}.outputs.project`, OUTPUT_RE), tableName: text(o.tableName, `${at}.outputs.tableName`, OUTPUT_RE), lifecycleDays: text(o.lifecycleDays, `${at}.outputs.lifecycleDays`, OUTPUT_RE), instanceId: text(o.instanceId, `${at}.outputs.instanceId`, OUTPUT_RE), accepted: { output: text(accepted.output, `${at}.outputs.accepted.output`, OUTPUT_RE), equals: accepted.equals } },
     target: { project: text(target.project, `${at}.target.project`, PROJECT_RE), tablePattern, lifecycleDays: int(target.lifecycleDays, `${at}.target.lifecycleDays`, 1, 366) },
-    query: { sources, maxLength: int(q.maxLength, `${at}.query.maxLength`, 20, 20000), maxRows: int(q.maxRows, `${at}.query.maxRows`, 1, 10000000), functions: [...functions], callerSql: q.callerSql === true, sha256: q.sha256 ? [...q.sha256] : null },
+    query: { sources, maxLength: int(q.maxLength, `${at}.query.maxLength`, 20, 20000), maxRows: int(q.maxRows, `${at}.query.maxRows`, 1, 10000000), functions: [...functions], callerSql: q.callerSql === true, sha256: q.sha256 ? [...q.sha256] : null, sqlPattern: q.sqlPattern ?? null },
     timeoutSec: int(e.timeoutSec, `${at}.timeoutSec`, 10, 86400),
     followUp
   };
   return { ...entry, hash: digestOf(entry) };
 }
 
-/** 解析策略檔的內容；有任何一處不對就整份不用（拋 PolicyError）。 */
-export function parsePolicy(raw) {
+/** 策略檔的最外層：版本、策略列表、不批准的寫入場景。 */
+function readDoc(raw) {
   let doc;
   try { doc = YAML.parse(raw); } catch (err) { throw new PolicyError(tr('不是合法的 YAML 或 JSON：{message}', { message: err.message })); }
   object(doc, 'policy', ['version', 'policies', 'writeScenes']);
   if (doc.version !== 1) fail('version', tr('必須是 1'));
   if (!Array.isArray(doc.policies || [])) fail('policies', tr('必須是列表'));
-  const entries = (doc.policies || []).map(normalizeEntry);
+  const writeScenes = doc.writeScenes === undefined ? [] : doc.writeScenes;
+  if (!Array.isArray(writeScenes) || writeScenes.some(s => typeof s !== 'string' || !s.trim())) fail('writeScenes', tr('必須是場景 ID 的列表'));
+  return { policies: doc.policies || [], writeScenes: writeScenes.map(s => s.trim()) };
+}
+
+/**
+ * 策略用不了時，還能不能完整認出它提到的寫入場景：每一條的場景 ID、內容雜湊、入參名和出參名都讀得出來才算，
+ * 這樣只讀那邊的判斷（knows、resembles）和策略正常時一樣嚴。有一條認不全就返回 null，當作分不清。
+ */
+function identify(raw) {
+  try {
+    const { policies, writeScenes } = readDoc(raw);
+    return { writeScenes, entries: policies.map((e, i) => {
+      const at = `policies[${i}]`;
+      object(e, at, ENTRY_KEYS);
+      const inputs = object(e.inputs, `${at}.inputs`, Object.keys(e.inputs || {}));
+      if (!Object.keys(inputs).length) fail(`${at}.inputs`, tr('必填，或格式不對'));
+      const o = object(e.outputs, `${at}.outputs`, OUTPUT_KEYS);
+      const name = (v, k) => text(v, `${at}.outputs.${k}`, OUTPUT_RE);
+      return { sceneId: text(e.sceneId, `${at}.sceneId`), contentHash: text(e.contentHash, `${at}.contentHash`), inputs, outputs: { project: name(o.project, 'project'), tableName: name(o.tableName, 'tableName'), lifecycleDays: name(o.lifecycleDays, 'lifecycleDays'), instanceId: name(o.instanceId, 'instanceId'), accepted: { output: name(o.accepted?.output, 'accepted.output') } } };
+    }) };
+  } catch { return null; }
+}
+
+/** 解析策略檔的內容；有任何一處不對就整份不用（拋 PolicyError）。 */
+export function parsePolicy(raw) {
+  const { policies, writeScenes } = readDoc(raw);
+  const entries = policies.map(normalizeEntry);
   for (const k of ['id', 'sceneId']) {
     const dup = entries.map(e => e[k]).find((v, i, all) => all.indexOf(v) !== i);
     if (dup) fail('policies', tr('{key}「{value}」重複', { key: k, value: dup }));
   }
-  const writeScenes = doc.writeScenes === undefined ? [] : doc.writeScenes;
-  if (!Array.isArray(writeScenes) || writeScenes.some(s => typeof s !== 'string' || !s.trim())) fail('writeScenes', tr('必須是場景 ID 的列表'));
-  return { entries, writeScenes: writeScenes.map(s => s.trim()) };
+  return { entries, writeScenes };
 }
 
 export class WritePolicy {
@@ -141,9 +173,12 @@ export class WritePolicy {
     this.seen = new Set(); // 讀到過的寫入場景：策略檔後來壞了，也不會因此把它們當成只讀
   }
 
-  /** 目前的策略。每次都重新讀檔（檔案很小），改了策略不用重啟；讀不到或格式不對時 error 有值、entries 為空。 */
+  /**
+   * 目前的策略。每次都重新讀檔（檔案很小），改了策略不用重啟；讀不到或格式不對時 error 有值、entries 為空，寫入一律拒絕。
+   * blind：分不清哪些場景會寫入，只讀那邊也不能做新的確認。格式不對、但提到的寫入場景都認得出來時是 false。
+   */
   current() {
-    if (!this.file) return { configured: false, error: null, digest: null, entries: [], writeScenes: [] };
+    if (!this.file) return { configured: false, error: null, blind: false, digest: null, entries: [], known: [], writeScenes: [] };
     let raw;
     try { raw = fs.readFileSync(this.file, 'utf8'); } catch (err) { return this.broken(tr('讀不到策略檔（{code}）', { code: err.code || 'error' }), null); }
     const digest = sha256(raw);
@@ -151,19 +186,30 @@ export class WritePolicy {
     if (this.pin && this.pin !== digest) return this.broken(tr('策略檔的摘要與 KNOWLEDGE_WRITE_POLICY_SHA256 不一致'), digest);
     try {
       const { entries, writeScenes } = parsePolicy(raw);
-      for (const e of entries) { this.seen.add(e.sceneId); this.seen.add(e.contentHash); }
-      for (const s of writeScenes) this.seen.add(s);
+      this.remember(entries, writeScenes);
       this.reported = null;
-      this.cache = { configured: true, error: null, digest, entries, writeScenes };
+      this.cache = { configured: true, error: null, blind: false, digest, entries, known: entries, writeScenes };
       return this.cache;
     } catch (err) {
-      return this.broken(err instanceof PolicyError ? err.message : String(err.message), digest);
+      return this.broken(err instanceof PolicyError ? err.message : String(err.message), digest, identify(raw));
     }
   }
 
-  broken(error, digest) {
+  remember(entries, writeScenes) {
+    for (const e of entries) { this.seen.add(e.sceneId); this.seen.add(e.contentHash); }
+    for (const s of writeScenes) this.seen.add(s);
+  }
+
+  broken(error, digest, found = null) {
+    if (found) this.remember(found.entries, found.writeScenes);
     if (this.reported !== error) { this.reported = error; this.logger.warn?.(`[write] ${tr('寫入策略不能用，寫入一律拒絕：{error}', { error })}`); }
-    return { configured: true, error, digest, entries: [], writeScenes: [] };
+    return { configured: true, error, blind: !found, digest, entries: [], known: found?.entries || [], writeScenes: [] };
+  }
+
+  /** 啟動時記一行：載入了什麼。有錯時 current() 已經記了警告。 */
+  report() {
+    const p = this.current();
+    if (p.configured && !p.error) this.logger.log?.(`[write] ${tr('寫入策略已載入：批准 {n} 個場景，另列 {m} 個不批准的（{digest}…）', { n: p.entries.length, m: p.writeScenes.length, digest: p.digest.slice(0, 12) })}`);
   }
 
   /** 這個場景批准的策略；沒有就拋錯（策略沒設好 409 write_policy_unavailable，場景沒獲批准 403 write_scene_not_approved）。 */
@@ -187,12 +233,12 @@ export class WritePolicy {
   resembles(contract) {
     if (!contract) return false;
     const root = p => String(p).split('.')[0];
-    return this.current().entries.some(e => Object.keys(e.inputs).every(k => k in (contract.inputs || {})) && [e.outputs.project, e.outputs.tableName, e.outputs.lifecycleDays, e.outputs.instanceId, e.outputs.accepted.output].every(k => root(k) in (contract.outputs || {})));
+    return this.current().known.some(e => Object.keys(e.inputs).every(k => k in (contract.inputs || {})) && [e.outputs.project, e.outputs.tableName, e.outputs.lifecycleDays, e.outputs.instanceId, e.outputs.accepted.output].every(k => root(k) in (contract.outputs || {})));
   }
 
   /** 給後台和登記的人看的摘要（策略裡沒有憑據）。 */
   summary() {
     const p = this.current();
-    return { configured: p.configured, error: p.error, digest: p.digest, writeScenes: p.writeScenes, policies: p.entries.map(e => structuredClone(e)) };
+    return { configured: p.configured, error: p.error, blind: p.blind, digest: p.digest, writeScenes: p.writeScenes, policies: p.entries.map(e => structuredClone(e)) };
   }
 }
