@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { RuleError } from '../store/validity.js';
-import { parseLocator, renderSceneInputs, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
+import { parseLocator, renderSceneInputs, problemText, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
 import { shapeResult } from '../store/fetch-spec.js';
 import { declaredTable, confirmedTable, tableProblem, expectFor } from '../store/table-protocol.js';
 import { RpaClient, RpaError } from './rpa.js';
@@ -51,6 +51,7 @@ export const EXECUTION_REASONS = {
   rpa_timed_out: tk('RPA 運行逾時'),
   rpa_cancelled: tk('RPA 運行已取消'),
   write_scene: tk('場景會寫入數據，不能當作只讀執行'),
+  operation_not_fixed: tk('決定調用什麼的入參沒有寫死，不能派發'),
   access_revoked: tk('派發前重新核對：調用者已沒有調用這個 Action 的權限'),
   internal_error: tk('知識庫內部錯誤'),
   http_failed: tk('管道返回錯誤'),
@@ -253,7 +254,7 @@ export class ExecutionService {
     }
     const groups = parseLocator(action, object?.locator);
     const { inputs, problems } = renderSceneInputs(action, { object, groups }, this.cachedContract(pipeline, action));
-    if (problems.length) throw Object.assign(new RuleError(tr('入參不符合場景宣告：{list}', { list: problems.map(p => `${p.name} ${p.message}`).join(tr('；')) }), 400, 'inputs_invalid'), { problems });
+    if (problems.length) throw Object.assign(new RuleError(tr('入參不符合場景宣告：{list}', { list: problems.map(problemText).join(tr('；')) }), 400, 'inputs_invalid'), { problems });
     const now = this.now();
     const id = newId(now);
     const rp = pipeline.rpa || {};
@@ -314,7 +315,7 @@ export class ExecutionService {
     }
     const groups = parseLocator(action, object?.locator);
     const rendered = renderSceneInputs(action, { object, groups, input: inputs }, this.cachedContract(pipeline, action));
-    if (rendered.problems.length) throw Object.assign(new RuleError(tr('入參不符合場景宣告：{list}', { list: rendered.problems.map(p => `${p.name} ${p.message}`).join(tr('；')) }), 400, 'inputs_invalid'), { problems: rendered.problems });
+    if (rendered.problems.length) throw Object.assign(new RuleError(tr('入參不符合場景宣告：{list}', { list: rendered.problems.map(problemText).join(tr('；')) }), 400, 'inputs_invalid'), { problems: rendered.problems });
     const now = this.now();
     const id = newId(now);
     const rp = pipeline.rpa || {};
@@ -542,10 +543,10 @@ export class ExecutionService {
       }
       // 受理之後策略可能變了；讀到契約後再認一次改了 ID 的寫入場景
       const write = this.store.writeSceneProblem?.({ ...action, contract });
-      if (write) return this.finish(exec, 'rejected', { reason: 'write_scene', detail: write.message });
+      if (write) return this.finish(exec, 'rejected', { reason: write.code === 'operation_not_fixed' ? write.code : 'write_scene', detail: write.message });
       // 按場景入參宣告轉型與檢查
       const rendered = renderSceneInputs(action, { object: { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator }, groups: exec.groups, input: exec.callerInputs || {} }, contract);
-      if (rendered.problems.length) return this.finish(exec, 'rejected', { reason: 'inputs_invalid', detail: rendered.problems.map(p => `${p.name} ${p.message}`), problems: rendered.problems });
+      if (rendered.problems.length) return this.finish(exec, 'rejected', { reason: 'inputs_invalid', detail: rendered.problems.map(problemText), problems: rendered.problems });
       exec.inputs = rendered.inputs;
       // 2. 角色預檢：需要登入時不消耗運行（unknown 照常派發；讀不到角色時交給 RPA 判斷）
       if (contract.loginRole) {

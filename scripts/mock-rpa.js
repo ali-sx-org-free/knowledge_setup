@@ -64,7 +64,8 @@ export function mockRpaApp(scenes = DEMO_SCENES, { token = 'demo-key', runMs = 6
     if (!run.finished && age >= state.runMs * 0.3) Object.assign(run, { status: 'running', workerId: 'w1', stage: 'execute' });
     if (!run.finished && !state.hold && age >= state.runMs) {
       try {
-        const output = sceneOutput(run.sceneId, run.revision, run.input);
+        const own = scenes.find(x => x.id === run.sceneId)?.run; // 場景自帶運行函數時用它，否則按 SQL 場景算
+        const output = own ? own(run.input, run.revision) : sceneOutput(run.sceneId, run.revision, run.input);
         Object.assign(run, { status: 'passed', output: state.patch ? state.patch(output, run) : output });
       } catch (e) { Object.assign(run, { status: 'failed', error: e.message }); }
       Object.assign(run, { finished: true, finishedAt: new Date().toISOString(), stage: null });

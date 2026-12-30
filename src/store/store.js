@@ -14,7 +14,8 @@ import {
   demoteToL1, promoteToL0, invalidate, addDays, isExpired
 } from './validity.js';
 import { tr, tk } from '../i18n/index.js';
-import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash } from './rpa.js';
+import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash, reviewScope, operationProblem, openInputs } from './rpa.js';
+import { hasStructure } from './structure.js';
 import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, inputRefs } from './fetch-spec.js';
 import { WritePolicy } from './write-policy.js';
 import { normalizeWriteAction, pipelineDigest } from './write-action.js';
@@ -56,12 +57,18 @@ const actionSpec = (a, creating) => {
 };
 const notFound = (what, id) => new RuleError(tr('找不到{what} {id}', { what: tr(what), id }), 404, 'not_found');
 
+/** 去掉空值再存檔。例外：RPA Action 的映射裡有陣列或對象、或限定了組合時，映射和組合照原樣，[]、{} 和內層的 null 都有意思。 */
 function compact(value) {
   if (Array.isArray(value)) return value.map(compact);
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       if (v === null || v === undefined) continue;
+      if (k === 'rpa' && (v.combinations || hasStructure(v.inputs))) {
+        const { inputs, combinations, ...rest } = v;
+        out[k] = { ...compact(rest), inputs, ...(combinations ? { combinations } : {}) };
+        continue;
+      }
       if (Array.isArray(v) && v.length === 0 && k !== 'history') continue;
       const c = compact(v);
       if (c && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).length === 0) continue;
@@ -1451,14 +1458,17 @@ export class KnowledgeStore {
    * 這個只讀 Action 會不會其實在寫：場景是已知的寫入場景（策略批准或列出的、已有寫入 Action 用的），
    * 按場景 ID 或內容雜湊認，契約和批准的寫入場景一樣（改了 ID 重新發布）也算；固定入參是寫入語句、
    * HTTP 請求直接打到寫入場景的運行接口也算。返回 null 或 { code, message }。
+   * 通用調用場景裡決定「調用什麼」的入參沒有寫死，也在這裡擋下（operationProblem）：調用者可能因此調用到寫入的方法。
    * 登記、審閱、轉換、受理、派發都核對；策略更新或直接推送知識倉庫之後，已登記的只讀 Action 也會被擋下。
    */
-  writeSceneProblem({ kind = null, rpa = null, request = null, contract = null } = {}) {
+  writeSceneProblem({ kind = null, pipelineId = null, rpa = null, request = null, contract = null } = {}) {
     if (kind === WRITE_KIND) return { code: 'write_action', message: tr('寫入 Action 只能經執行接口並逐次確認表名執行，不能校驗、取值或試問') };
     const known = (sceneId, contentHash) => this.writePolicy.knows({ sceneId, contentHash }) || [...this.actions.values()].some(a => a.kind === WRITE_KIND && a.rpa && (a.rpa.sceneId === sceneId || (contentHash && a.rpa.contentHash === contentHash)));
     const blocked = id => ({ code: 'write_scene', message: tr('場景 {id} 會寫入數據，不能當作只讀：校驗、取值、批量審閱和問答都不能用它；請用「寫入」Action，並由有寫入發布權限的人審核', { id }) });
     if (rpa?.sceneId && (known(rpa.sceneId, rpa.contentHash) || this.writePolicy.resembles(contract))) return blocked(rpa.sceneId);
     for (const [name, v] of Object.entries(rpa?.inputs || {})) if (looksLikeWriteSql(v)) return { code: 'write_sql', message: tr('入參 {name} 是寫入語句，不能登記成只讀的 Action', { name }) };
+    const loose = operationProblem(rpa, this.pipelines.get(pipelineId));
+    if (loose) return loose;
     const run = /\/scenes\/([^/?#]+)\/runs(?:[/?#]|$)/.exec(String(request?.path || ''));
     if (run) {
       let id = run[1];
@@ -1615,7 +1625,9 @@ export class KnowledgeStore {
     const objectKinds = Array.isArray(input.objectKinds) ? input.objectKinds.map(String).filter(Boolean) : [];
     if (!objectKinds.length) warnings.push(tr('沒有限定適用的客體種類（objectKinds）：任何客體都能掛這個 Action'));
     // 種類變了（校驗 ↔ 取值）也要重新確認：風險不一樣（取值接受調用者入參，結果給更多人看）
-    const sameReview = previous?.review?.readOnly && previous.kind === input.kind && previous.rpa?.revision === spec.rpa.revision && previous.rpa?.contentHash === spec.rpa.contentHash && previous.rpa?.sceneId === spec.rpa.sceneId;
+    const pipeline = this.pipelines.get(input.pipelineId);
+    const sameReview = previous?.review?.readOnly && previous.kind === input.kind && previous.rpa?.revision === spec.rpa.revision && previous.rpa?.contentHash === spec.rpa.contentHash && previous.rpa?.sceneId === spec.rpa.sceneId
+      && reviewScope(previous, pipeline) === reviewScope({ inputs: [], ...spec, pipelineId: input.pipelineId }, pipeline);
     const review = readOnly ? (sameReview ? previous.review : { readOnly: true, by: by.id, at: nowIso() }) : { readOnly: false };
     const action = {
       id, name: clean(input.name), kind: input.kind, description: clean(input.description) || null,
@@ -1629,6 +1641,8 @@ export class KnowledgeStore {
     };
     if (!fetch && action.permission === 'consumer') warnings.push(tr('RPA 校驗會真實派發運行，建議調用權限至少為 contributor'));
     if (fetch && !action.answers.questions.length && !action.answers.keywords.length) warnings.push(tr('沒有寫能回答的問題（answers）：問答只能靠格式命中或客體選中它'));
+    const open = openInputs(action, pipeline);
+    if (open.length) warnings.push(tr('場景入參 {list} 整個由調用者決定。如果它決定調用哪個接口或方法，請在管道的 rpa.operationInputs 登記這個場景，並用 rpa.combinations 列出審閱過的組合', { list: open.join(tr('、')) }));
     return { action, newReview: readOnly && !sameReview };
   }
 
