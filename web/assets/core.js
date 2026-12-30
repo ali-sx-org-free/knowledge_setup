@@ -225,6 +225,13 @@ const LEVEL_KEYS = { L0: tk('L0 可靠'), L1: tk('L1 參考'), L2: tk('L2 探索
 export const LEVEL_TEXT = new Proxy(LEVEL_KEYS, { get: (o, k) => (Object.hasOwn(o, k) ? t(o[k]) : undefined) });
 const LEVEL_CLASS = { L0: 'green', L1: 'blue', L2: 'amber', E1: 'red' };
 export const level = l => (l ? `<span class="badge ${LEVEL_CLASS[l] || ''} lvl-${esc(l)}" title="${esc(LEVEL_TEXT[l] || l)}">${esc(LEVEL_TEXT[l] || l)}</span>` : '<span class="muted">—</span>');
+// 主體的重要性：A 最重要，依次降低；Other 是其他領域，不和 A–D 比較。沒有評級的不顯示任何東西
+const IMPORTANCE_KEYS = { A: tk('最重要'), B: tk('次於 A'), C: tk('次於 B'), D: tk('次於 C'), Other: tk('其他領域') };
+export const IMPORTANCE = Object.keys(IMPORTANCE_KEYS);
+export const importanceTitle = v => t('重要性 {value}：{desc}', { value: v, desc: t(IMPORTANCE_KEYS[v]) });
+/** named：旁邊沒有「重要性」字樣時（標題、預覽）把它寫出來，免得單獨一個字母看不懂。 */
+export const importance = (v, named = false) => (IMPORTANCE_KEYS[v] ? `<span class="badge imp imp-${v}" title="${esc(importanceTitle(v))}">${esc(named ? t('重要性 {value}', { value: v }) : v)}</span>` : '');
+export const importanceOptions = () => [['', t('（不評級）')], ...IMPORTANCE.map(v => [v, `${v} — ${t(IMPORTANCE_KEYS[v])}`])];
 export const pill = (s, c = '') => `<span class="badge ${c}">${esc(s)}</span>`;
 /** 枚舉值（主體類型、客體狀態等）的徽章：顯示譯文，title 保留 API 原值。 */
 export const vpill = (v, c = '', ctx) => `<span class="badge ${c}" title="${esc(v)}">${esc(tv(v, ctx))}</span>`;
@@ -275,6 +282,13 @@ export const select = (name, options, value = '', attrs = '') => `<select name="
   const [v, l] = Array.isArray(o) ? o : [o, o];
   return `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`;
 }).join('')}</select>`;
+/** 行內的下拉選單：滑鼠選好就保存；用鍵盤時每按一下方向鍵都會觸發 change，所以等按 Enter 才保存。 */
+export function saveOnPick(box, save) {
+  let keyed = false;
+  box.addEventListener('keydown', e => { keyed = e.key !== 'Enter'; });
+  box.addEventListener('pointerdown', () => { keyed = false; });
+  box.addEventListener('change', () => { if (!keyed) save(); });
+}
 export const textarea = (name, value = '', attrs = '') => `<textarea name="${name}" ${attrs}>${esc(value)}</textarea>`;
 
 /** 極簡 Markdown 渲染（標題、段落、列表、表格、程式碼塊），給教程用；行內語法和文檔正文用同一套。 */

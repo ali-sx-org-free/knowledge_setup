@@ -3,25 +3,25 @@
 //   批量：先算計畫（將修改 / 跳過與原因），再在事務中套用；撤銷按記錄寫反向提交。
 //   派生索引（別名、狀態標記、搜索文字）按 store.gen 快取：每次寫入（t.touch）或重新載入後重算一次。
 import { RuleError, hasEvidence, sourceOf } from './validity.js';
-import { SUBJECT_TYPES } from './model.js';
+import { SUBJECT_TYPES, IMPORTANCE_LEVELS, parseImportance } from './model.js';
 import { tr, tk } from '../i18n/index.js';
 
 export const SUBJECT_STATES = {
   pending: tk('待重驗'), conflict: tk('有衝突'), feedback: tk('有反饋'), expiring: tk('30 天內到期'),
   no_owner: tk('無負責人'), no_definition: tk('缺定義'), no_assertion: tk('無斷言'), isolated: tk('孤立'), ambiguous: tk('多義別名')
 };
-export const SUBJECT_SORTS = ['usage', 'priority', 'updated', 'id', 'name', 'level', 'pending'];
+export const SUBJECT_SORTS = ['usage', 'priority', 'importance', 'updated', 'id', 'name', 'level', 'pending'];
 export const SUBJECT_VIEWS = ['all', 'mine', 'hot', 'recent'];
-export const FACET_GROUPS = ['domain', 'type', 'level', 'state', 'owner', 'tag'];
+export const FACET_GROUPS = ['domain', 'type', 'level', 'importance', 'state', 'owner', 'tag'];
 export const PIVOTS = ['domain', 'type', 'owner'];
 export const MAX_LIMIT = 1000;
 export const MAX_BATCH = 500;
 export const EXPORT_COLUMNS = {
   id: 'ID', name: tk('名稱'), type: tk('類型'), domain: tk('領域'), level: tk('綜合層級'), flags: tk('狀態'), assertions: tk('斷言數'), bindings: tk('綁定數'),
   relations: tk('關係數'), pending: tk('待重驗數'), usage: tk('使用次數'), errorCost: tk('出錯代價'), owner: tk('負責人'), tags: tk('標籤'),
-  aliases: tk('別名'), updatedAt: tk('更新時間'), nextExpiry: tk('最近到期日'), definition: tk('定義')
+  aliases: tk('別名'), updatedAt: tk('更新時間'), nextExpiry: tk('最近到期日'), definition: tk('定義'), importance: tk('重要性')
 };
-const DEFAULT_EXPORT = ['id', 'name', 'type', 'domain', 'level', 'flags', 'assertions', 'pending', 'usage', 'errorCost', 'owner', 'tags', 'updatedAt'];
+const DEFAULT_EXPORT = ['id', 'name', 'type', 'domain', 'level', 'flags', 'assertions', 'pending', 'usage', 'errorCost', 'owner', 'tags', 'updatedAt', 'importance'];
 const DAY = 86400000;
 const EXPIRING_DAYS = 30;
 const RECENT_DAYS = 14;
@@ -33,6 +33,13 @@ const bad = (message, code = 'invalid_input') => new RuleError(message, 400, cod
 const clean = v => (typeof v === 'string' ? v.trim() : v);
 const nowIso = () => new Date().toISOString();
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** 寫入時的重要性等級：A / B / C / D / Other（不分大小寫）；null 或空字串表示清除；其他值拒絕。 */
+export function importanceValue(value) {
+  const v = parseImportance(value);
+  if (v === undefined) throw bad(tr('重要性必須為 {list}，或 null（不評級）', { list: IMPORTANCE_LEVELS.join(' / ') }));
+  return v;
+}
 
 // ------------------------------------------------------------------ 參數解析
 
@@ -54,6 +61,15 @@ export function parseSubjectQuery(p = {}) {
   for (const s of [...(state?.in || []), ...(state?.not || [])]) {
     if (!SUBJECT_STATES[s]) throw bad(tr('未知狀態 {state}；可用：{list}', { state: s, list: FLAG_ORDER.join(', ') }));
   }
+  // 重要性不分大小寫；none 是還沒評級的
+  const importance = parseMulti(p.importance);
+  for (const side of importance ? [importance.in, importance.not] : []) {
+    side.forEach((raw, i) => {
+      const v = raw.toLowerCase() === 'none' ? 'none' : parseImportance(raw);
+      if (!v) throw bad(tr('{field} 必須為 {values}', { field: 'importance', values: [...IMPORTANCE_LEVELS, 'none'].join(' / ') }));
+      side[i] = v;
+    });
+  }
   let sort = null;
   if (p.sort) {
     const raw = String(p.sort);
@@ -71,7 +87,7 @@ export function parseSubjectQuery(p = {}) {
   const ids = Array.isArray(p.ids) ? p.ids : p.ids ? String(p.ids).split(',') : null;
   return {
     terms: String(p.q ?? '').toLowerCase().split(/\s+/).filter(Boolean),
-    domain: parseMulti(p.domain), type: parseMulti(p.type), level: parseMulti(p.level), state, owner: parseMulti(p.owner), tag: parseMulti(p.tag),
+    domain: parseMulti(p.domain), type: parseMulti(p.type), level: parseMulti(p.level), importance, state, owner: parseMulti(p.owner), tag: parseMulti(p.tag),
     ownerId: clean(p.ownerId) || null,
     mine: p.mine === true || p.mine === 1 || p.mine === '1' || p.mine === 'true',
     updatedSince: since,
@@ -198,6 +214,7 @@ function evaluate(store, q, { me = null, now = Date.now() } = {}) {
       domain: matchMulti(q.domain, [s.domain]),
       type: (aliasAllowed || s.type !== '別名') && matchMulti(q.type, [s.type]),
       level: matchMulti(q.level, inf.level ? [inf.level] : []),
+      importance: matchMulti(q.importance, s.type === '別名' ? [] : [s.importance || 'none']),
       state: matchMulti(q.state, flags),
       owner: matchMulti(q.owner, [s.owner || 'none']),
       tag: matchMulti(tagF, (s.tags || []).map(x => x.toLowerCase()))
@@ -212,7 +229,7 @@ const passes = e => e.base && FACET_GROUPS.every(k => e.g[k]);
 function rowOf(store, d, { s, inf, flags }) {
   return {
     id: s.id, name: s.name, type: s.type, domain: s.domain, owner: s.owner || null, ownerIds: s.ownerIds || [], definition: s.definition || null,
-    level: inf.level, assertions: s.assertions.length, bindings: s.bindings.length, relations: inf.relations,
+    level: inf.level, importance: s.type === '別名' ? undefined : s.importance || null, assertions: s.assertions.length, bindings: s.bindings.length, relations: inf.relations,
     aliasOf: s.type === '別名' ? d.aliasTargets.get(s.id) || [] : undefined,
     aliases: s.type === '別名' ? undefined : inf.aliasNames,
     usage: store.usage.subjects[s.id]?.count || 0, pending: inf.pending,
@@ -223,8 +240,11 @@ function rowOf(store, d, { s, inf, flags }) {
 
 const SORT_KEYS = {
   usage: r => r.usage, priority: r => (r.usage + 1) * r.errorCost, updated: r => r.updatedAt || '', id: r => r.id,
-  name: r => r.name || '', level: r => LEVEL_ORDER[r.level] ?? 9, pending: r => r.pending
+  name: r => r.name || '', level: r => LEVEL_ORDER[r.level] ?? 9, pending: r => r.pending, importance: r => IMPORTANCE_WEIGHT[r.importance] || 0
 };
+const IMPORTANCE_WEIGHT = { A: 4, B: 3, C: 2, D: 1 };
+/** 按重要性排序時，Other 和還沒評級的不參與比較：升序降序都排在 A–D 後面。 */
+const importanceTail = r => (IMPORTANCE_WEIGHT[r.importance] ? 0 : r.importance ? 1 : 2);
 
 function sortRows(rows, sort) {
   if (!sort) return rows.sort((a, b) => cmpId(a.id, b.id));
@@ -232,6 +252,8 @@ function sortRows(rows, sort) {
   const dir = sort.desc ? -1 : 1;
   const cmp = sort.key === 'name' ? collator.compare : cmpId;
   return rows.sort((a, b) => {
+    const tail = sort.key === 'importance' ? importanceTail(a) - importanceTail(b) : 0;
+    if (tail) return tail;
     const x = key(a);
     const y = key(b);
     const c = typeof x === 'string' ? cmp(x, y) : x - y;
@@ -291,6 +313,7 @@ export function subjectFacets(store, params = {}, opts = {}) {
     if (on('domain')) add('domain', e.s.domain);
     if (on('type')) add('type', e.s.type);
     if (on('level') && e.inf.level) add('level', e.inf.level);
+    if (on('importance') && e.s.type !== '別名') add('importance', e.s.importance || 'none');
     if (on('state')) for (const f of e.flags) add('state', f);
     if (on('owner')) add('owner', e.s.owner || 'none');
     if (on('tag')) for (const tg of e.s.tags || []) add('tag', tg);
@@ -411,7 +434,7 @@ export function similarSubjects(store, name, { limit = 8 } = {}) {
 
 // ------------------------------------------------------------------ 批量整理：計畫、套用、撤銷
 
-const FIELD_LABEL = { owner: '負責人', ownerIds: '指定負責人', errorCost: '出錯代價', expiryDays: '有效期', tags: '標籤' };
+const FIELD_LABEL = { owner: '負責人', ownerIds: '指定負責人', importance: '重要性', errorCost: '出錯代價', expiryDays: '有效期', tags: '標籤' };
 const OWNER_ONLY = new Set(['ownerIds', 'expiryDays']);
 const current = (s, field) => (field === 'errorCost' ? s.errorCost ?? 3 : field === 'tags' ? s.tags || [] : field === 'ownerIds' ? s.ownerIds || [] : s[field] ?? null);
 
@@ -423,6 +446,7 @@ function normalizeSet(store, input) {
     if (src.ownerIds !== null && !Array.isArray(src.ownerIds)) throw bad(tr('{field} 必須為陣列', { field: 'ownerIds' }));
     set.ownerIds = [...new Set((src.ownerIds || []).map(x => String(x).trim()).filter(Boolean))];
   }
+  if (src.importance !== undefined) set.importance = importanceValue(src.importance);
   if (src.errorCost !== undefined) {
     const n = Number(src.errorCost);
     if (!Number.isInteger(n) || n < 1 || n > 5) throw bad(tr('出錯代價必須是 1–5 的整數'));
@@ -439,8 +463,36 @@ function normalizeSet(store, input) {
   return { set, addTags, removeTags };
 }
 
+/**
+ * 逐個指定重要性：items: [{ id, importance }]，每個主體各寫各的等級，一次提交（智能體統一評級用）。
+ * 漏寫 importance 的拒絕，不當成清除；不能和 ids、query、set、addTags、removeTags 混用。沒有 items 時返回 null。
+ */
+function importanceItems(input) {
+  if (input.items === undefined) return null;
+  if (['ids', 'query', 'set', 'addTags', 'removeTags'].some(k => input[k] !== undefined)) throw bad(tr('items 已經逐個寫明重要性，不能和 ids、query、set、addTags、removeTags 一起用'));
+  if (!Array.isArray(input.items) || !input.items.length) throw bad(tr('{field} 必須為非空陣列', { field: 'items' }));
+  if (input.items.length > MAX_BATCH) throw bad(tr('單次批量最多 {n} 個主體', { n: MAX_BATCH }));
+  const out = new Map();
+  for (const [index, it] of input.items.entries()) {
+    const id = typeof it?.id === 'string' ? it.id.trim() : '';
+    if (!id || it.importance === undefined) throw bad(tr('items 第 {n} 項要寫 id 和 importance（清除時寫 null）', { n: index + 1 }));
+    if (out.has(id)) throw bad(tr('items 裡 {id} 重複出現', { id }));
+    out.set(id, importanceValue(it.importance));
+  }
+  return out;
+}
+
+/** 逐個評級的提交說明：按新等級計數，例如「[批量] 重要性 A 3、B 5、清空 1（9 個主體）」。 */
+function importanceMessage(updated) {
+  const n = {};
+  for (const u of updated) { const to = u.changes.importance.to || 'none'; n[to] = (n[to] || 0) + 1; }
+  const parts = [...IMPORTANCE_LEVELS, 'none'].filter(k => n[k]).map(k => `${k === 'none' ? '清空' : k} ${n[k]}`);
+  return `[批量] 重要性 ${parts.join('、') || '沒有變化'}（${updated.length} 個主體）`;
+}
+
 function batchMessage({ set, addTags, removeTags }, n) {
   const parts = [];
+  if ('importance' in set) parts.push(`重要性 → ${set.importance || '（清空）'}`);
   if ('owner' in set) parts.push(`負責人 → ${set.owner || '（清空）'}`);
   if ('ownerIds' in set) parts.push(`指定負責人 → ${set.ownerIds.join('、') || '（清空）'}`);
   if ('errorCost' in set) parts.push(`出錯代價 → ${set.errorCost}`);
@@ -464,8 +516,9 @@ export function resolveBatchIds(store, input, opts) {
 /** 批量整理的計畫：每個主體將修改什麼（目前值 → 修改後），或為什麼跳過。不修改任何數據。 */
 export function planSubjectBatch(store, input, principal, opts = {}) {
   store.assertCanContribute(principal);
-  const ops = normalizeSet(store, input);
-  const ids = resolveBatchIds(store, input, opts);
+  const graded = importanceItems(input);
+  const ops = graded ? { set: {}, addTags: [], removeTags: [] } : normalizeSet(store, input);
+  const ids = graded ? [...graded.keys()] : resolveBatchIds(store, input, opts);
   const updated = [];
   const skipped = [];
   const ownerOnly = Object.keys(ops.set).some(k => OWNER_ONLY.has(k));
@@ -474,12 +527,13 @@ export function planSubjectBatch(store, input, principal, opts = {}) {
     if (!s) { skipped.push({ id, name: null, reason: tr('找不到主體 {id}', { id }) }); continue; }
     const skip = reason => skipped.push({ id, name: s.name, reason });
     const alias = s.type === '別名';
+    const set = graded ? { importance: graded.get(id) } : ops.set;
     if (ownerOnly && !alias) {
       try { store.assertOwner(principal, s); } catch (err) { skip(err.message); continue; }
     }
     const changes = {};
     if (!alias) {
-      for (const [field, to] of Object.entries(ops.set)) if (!same(current(s, field), to)) changes[field] = { from: current(s, field), to };
+      for (const [field, to] of Object.entries(set)) if (!same(current(s, field), to)) changes[field] = { from: current(s, field), to };
     }
     if (ops.addTags.length || ops.removeTags.length) {
       const rm = new Set(ops.removeTags.map(x => x.toLowerCase()));
@@ -488,11 +542,11 @@ export function planSubjectBatch(store, input, principal, opts = {}) {
       if (!same(next, s.tags || [])) changes.tags = { from: s.tags || [], to: next };
     }
     if (Object.keys(changes).length) { updated.push({ id, name: s.name, changes }); continue; }
-    if (alias && Object.keys(ops.set).length) skip(tr('別名不設負責人、出錯代價和有效期'));
+    if (alias && Object.keys(set).length) skip(tr('別名不設負責人、重要性、出錯代價和有效期'));
     else if ('owner' in ops.set && Object.keys(ops.set).length === 1 && !ops.addTags.length && !ops.removeTags.length) skip(ops.set.owner ? tr('已經是 {value}', { value: ops.set.owner }) : tr('本來就沒有負責人'));
     else skip(tr('已經是目標值，無需修改'));
   }
-  return { updated, skipped, message: batchMessage(ops, updated.length), ops };
+  return { updated, skipped, message: graded ? importanceMessage(updated) : batchMessage(ops, updated.length), ops };
 }
 
 /** 在事務中套用計畫（只套用 updated）。 */
@@ -702,7 +756,7 @@ export function planSubjectImport(store, rows, principal) {
     const row = {
       index, line: lineOf(index), name: clean(String(raw?.name ?? '')), type: clean(String(raw?.type ?? '')), domain: clean(String(raw?.domain ?? '')),
       definition: clean(String(raw?.definition ?? '')) || null, owner: clean(String(raw?.owner ?? '')) || null,
-      aliases: listOf(raw?.aliases), tags: listOf(raw?.tags), errorCost: raw?.errorCost ? Number(raw.errorCost) : null
+      aliases: listOf(raw?.aliases), tags: listOf(raw?.tags), errorCost: raw?.errorCost ? Number(raw.errorCost) : null, importance: null
     };
     const out = { ...row, status: 'create', reason: null, existing: null, aliasPlan: [] };
     const fail = reason => Object.assign(out, { status: 'error', reason });
@@ -712,7 +766,10 @@ export function planSubjectImport(store, rows, principal) {
     if (!dom) return fail(tr('未知領域 {domain}；可用：{list}', { domain: row.domain || '—', list: domains.map(x => x.code).join(', ') }));
     out.domain = dom.code;
     if (row.errorCost !== null && !(Number.isInteger(row.errorCost) && row.errorCost >= 1 && row.errorCost <= 5)) return fail(tr('出錯代價必須是 1–5 的整數'));
-    try { out.tags = store.docs.normalizeTags(row.tags); } catch (err) { return fail(err.message); }
+    try {
+      out.importance = importanceValue(raw?.importance);
+      out.tags = store.docs.normalizeTags(row.tags);
+    } catch (err) { return fail(err.message); }
     const key = row.name.toLowerCase();
     const dup = byName.get(key);
     if (dup) {
@@ -737,7 +794,7 @@ export function applySubjectImport(store, t, plan, principal) {
   const created = [];
   for (const row of plan) {
     if (row.status !== 'create') continue;
-    const s = store.createSubject(t, { name: row.name, type: row.type, domain: row.domain, definition: row.definition, owner: row.owner, tags: row.tags, errorCost: row.errorCost || undefined }, principal);
+    const s = store.createSubject(t, { name: row.name, type: row.type, domain: row.domain, definition: row.definition, owner: row.owner, tags: row.tags, errorCost: row.errorCost || undefined, importance: row.importance }, principal);
     const aliases = [];
     for (const a of row.aliasPlan) {
       if (a.status !== 'create') continue;

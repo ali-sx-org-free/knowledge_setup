@@ -26,6 +26,9 @@ td .actions{flex-wrap:nowrap}
 .action-list .cell-actions{flex-wrap:wrap;gap:2px 10px}
 .action-description{white-space:pre-wrap;line-height:1.75}
 .badge.lvl-L0{font-weight:600}
+/* 重要性：同一個色相由深到淺；Other 不參與比較，用灰色 */
+.badge.imp:before{display:none}
+.badge.imp-A{background:#5a3fb0;color:#fff;font-weight:600}.badge.imp-B{background:#e2d9fa;color:#4b3399}.badge.imp-C{background:#f0ebfc;color:#63509f}.badge.imp-D{background:#f7f5fc;color:#6b6285}
 .subject-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .subject-overview{align-items:start;min-width:0}
 .subject-overview>.stack,.subject-overview>.stack>*,.subject-overview .panel{min-width:0}
@@ -455,6 +458,7 @@ kbd{display:inline-block;min-width:18px;padding:0 5px;border:1px solid #d5deea;b
 .ws-view .ws-box{display:none}
 .ws-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;background:#c9d5e3}
 .ws-dot.L0{background:#248569}.ws-dot.L1{background:#147fe6}.ws-dot.L2{background:#d9a441}.ws-dot.E1{background:#c9605d}
+.ws-dot.imp-A{background:#5a3fb0}.ws-dot.imp-B{background:#8f78d8}.ws-dot.imp-C{background:#bcaeea}.ws-dot.imp-D{background:#ddd6f3}
 .ws-bar{display:flex;width:34px;height:5px;border-radius:3px;overflow:hidden;background:#eef2f7;flex-shrink:0}
 .ws-bar i{display:block;height:100%}
 .ws-bar .L0{background:#248569}.ws-bar .L1{background:#147fe6}.ws-bar .L2{background:#d9a441}
