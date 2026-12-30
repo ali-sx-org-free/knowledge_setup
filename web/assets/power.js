@@ -7,7 +7,7 @@
 import { $, $$, esc, longText, toast, modal, showError, get, post, put, api, pill, vpill, tag, panel, table, field, input, select, textarea, setHeading, fmtTime } from './core.js';
 import { t, tk, tv } from './i18n.js';
 import { fetchEditor, editFetchAction, openConvert } from './fetch.js';
-import { showValue } from './structured.js';
+import { showValue, contractNotes } from './structured.js';
 import { valueText } from './value-view.js';
 import { writeEditor, editWriteAction, writeDetailHtml, writeDetailOps, registerWriteOps } from './write.js';
 
@@ -449,7 +449,7 @@ function rpaDetailHtml(a, row, ctx, pipeName) {
 
 /** 取值 Action 的詳情：場景入參、調用者入參、返回欄位、守衛、能回答的問題。 */
 function fetchDetailHtml(a, ins, guards) {
-  const defs = (a.inputs || []).map(d => `<tr><td class="mono">${esc(d.name)}</td><td>${esc(d.label || '')}</td><td>${esc(d.type || 'string')}</td><td class="wrap">${esc([d.pattern ? t('格式 {pattern}', { pattern: d.pattern }) : '', d.enum ? t('可選 {values}', { values: d.enum.join(' / ') }) : '', d.from?.objects ? t('來自{category}客體', { category: tv(d.from.objects) }) : '', d.from?.file ? t('來自附件 {id}', { id: d.from.file }) : ''].filter(Boolean).join(t('；')))}</td></tr>`);
+  const defs = (a.inputs || []).map(d => `<tr><td class="mono">${esc(d.name)}</td><td>${esc(d.label || '')}</td><td>${esc(d.type || 'string')}</td><td class="wrap">${esc([...contractNotes(d), d.pattern ? t('格式 {pattern}', { pattern: d.pattern }) : '', d.enum ? t('可選 {values}', { values: d.enum.join(' / ') }) : '', d.from?.objects ? t('來自{category}客體', { category: tv(d.from.objects) }) : '', d.from?.file ? t('來自附件 {id}', { id: d.from.file }) : ''].filter(Boolean).join(t('；')))}${d.schema ? `<details class="fe-schema"><summary>schema</summary><pre class="mono-block">${esc(JSON.stringify(d.schema, null, 2))}</pre></details>` : ''}</td></tr>`);
   const fields = (a.result?.fields || []).map(f => `<tr><td class="mono">${esc(f.name)}${a.result.primary === f.name ? ` ${pill(t('主值'), 'blue')}` : ''}</td><td>${esc(f.label || '')}</td><td>${esc(f.type)}${f.unit ? ` · ${esc(f.unit)}` : ''}</td><td class="wrap">${esc([f.codes ? t('代碼翻譯 {n} 個', { n: Object.keys(f.codes).length }) : '', f.private ? t('不交給模型') : ''].filter(Boolean).join(t('；')))}</td></tr>`);
   const q = a.answers?.questions || [];
   return `<div class="contract-cols"><div><h4 class="dialog-h">${esc(t('場景入參'))}</h4>${table([t('入參'), t('值'), t('來源')], ins, t('沒有入參'))}${combinationsHtml(a.rpa.combinations)}</div><div><h4 class="dialog-h">${esc(t('調用者入參'))}</h4>${table([t('名稱'), t('標籤'), t('類型'), t('約束')], defs, t('沒有調用者入參'))}</div></div>

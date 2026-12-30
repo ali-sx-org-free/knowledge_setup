@@ -20,6 +20,7 @@ import { registerPowerPages } from './power.js';
 import { writeExecutionHtml, writeExecutionOps, writeVerdictPill } from './write.js';
 import { openFetchGrants, grantPicker, grantCountHtml, canHoldGrants, callersHtml } from './fetch-grants.js';
 import { answerHtml, valueCell, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
+import { inputText, readable } from './structured.js';
 import { openPalette, setupPalette } from './palette.js';
 import { registerPublicQaPages, canSeePublicQa, qaMembershipHtml, publicQaDashboardPanel } from './public-qa.js';
 
@@ -697,7 +698,7 @@ const EFFECT = { promoted_L0: tk('L1 → L0'), renewed_L0: tk('L0 續期'), stal
 const statePill = (map, k) => (map[k] ? pill(t(map[k][0]), map[k][1]) : pill(k));
 const execState = e => `${statePill(EXEC_STATE, e.state)}${e.kind === 'write' ? ` ${writeVerdictPill(e)}` : e.verdict ? ` ${statePill(VERDICT, e.verdict)}` : ''}`;
 const effectText = e => (e.kind === 'write' ? e.result?.instanceId || '—' : e.kind === 'fetch' ? (e.result ? t('{n} 行', { n: e.result.rowCount ?? 0 }) : '—') : e.effect ? mapText(EFFECT, e.effect) : '—');
-const callerParams = e => Object.entries(e.callerInputs || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(' ');
+const callerParams = e => Object.entries(e.callerInputs || {}).map(([k, v]) => `${k}=${inputText(v)}`).join(' ');
 const execTarget = e => (e.withheld ? tag(e.actionId) : e.kind === 'write'
   ? `${pill(t('寫入'), 'red')}${e.trial ? ` ${pill(t('試跑草稿'), 'amber')}` : ''} ${tag(e.actionId)}<span class="cell-sub mono">${esc(e.target.locator)}</span>`
   : e.kind === 'fetch'
@@ -736,7 +737,7 @@ function fetchExecutionHtml(e) {
   if (e.target?.objectId) rows.push([t('客體'), `${idLink(e.target.objectId)} <span class="mono muted">${esc(e.target.locator || '')}</span>`]);
   if (e.rpa) rows.push([t('RPA 運行'), `${runLink(e.rpa)}${e.rpa.status ? ` · ${esc(e.rpa.status)}` : ''}${e.rpa.expectedRevision ? ` · ${esc(t('{scene} 審閱 v{expected}', { scene: e.rpa.sceneId, expected: e.rpa.expectedRevision }))}` : ''}`]);
   if (e.sql) rows.push(['SQL', `<pre class="mono-block">${esc(e.sql)}</pre>`]);
-  else if (e.inputs && e.rpa) rows.push([t('入參'), `<pre class="mono-block">${esc(JSON.stringify(e.inputs, null, 2))}</pre>`]);
+  else if (e.inputs && e.rpa) rows.push([t('入參'), `<pre class="mono-block">${esc(JSON.stringify(readable(e.inputs), null, 2))}</pre>`]);
   if (e.failures?.length) rows.push([t('守衛不符'), table([t('出參'), t('規則'), t('期望'), t('實際')], failureRows(e.failures))]);
   if (e.realtime && e.terminal) rows.push([t('結果'), `${realtimeCard(e.realtime)}<p class="muted small">${esc(t('數值只保留 24 小時；什麼都不寫進 Git。'))}</p>`]);
   rows.push([t('時間'), [`${t('受理')} ${fmtTime(e.createdAt)}`, e.finishedAt ? `${t('結束')} ${fmtTime(e.finishedAt)}` : ''].filter(Boolean).join(' · ')]);
@@ -848,8 +849,9 @@ PAGES.playground = async () => {
     $$('.disambig').forEach(b => (b.onclick = () => { $('#ask-form [name=subjectIds]').value = b.dataset.id; $('#ask-form').requestSubmit(); }));
     $('#need-ask')?.addEventListener('click', () => {
       const values = {};
-      $$('#ask-result .need-box [name]').forEach(el => { values[el.name] = el.value; });
-      const more = needInputsPayload(values);
+      $$('#ask-result .need-box [name]').forEach(el => { values[el.name] = el.type === 'checkbox' ? el.checked : el.value; });
+      let more;
+      try { more = needInputsPayload(values, r.needInputs); } catch (err) { return showError(err, $('#ask-result .need-box')); }
       for (const [id, v] of Object.entries(more)) st.inputs[id] = { ...(st.inputs[id] || {}), ...v };
       ask(true);
     });

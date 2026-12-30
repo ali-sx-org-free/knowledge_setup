@@ -4,6 +4,7 @@ import { RuleError } from '../store/validity.js';
 import { tr } from '../i18n/index.js';
 import { normalizeCallerInputs, normalizeResult, coerceInput, shapeResult, upperPattern, patternPrefix, patternMinLength } from '../store/fetch-spec.js';
 import { templateRefs, parseLocator, actionHash } from '../store/rpa.js';
+import { isContract, isNative, undeclared, inputsKey, sealInputs } from '../store/input-contract.js';
 import { csvRows } from '../store/files.js';
 import { EXECUTION_STATES, EXECUTION_REASONS, FETCH_VERDICTS, renderMessage, terminal } from './executions.js';
 
@@ -11,16 +12,26 @@ export const DEFAULT_PER_MINUTE = { rpa: 20, http: 120 };
 const MAX_OPTIONS = 50;
 const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** 調用者入參的規範形態（舊資料的 fromObjects 也轉成 from.objects）。 */
+/**
+ * 調用者入參的規範形態（舊資料的 fromObjects 也轉成 from.objects）。
+ * 直接推送到知識倉庫的契約入參寫錯了（invalid 是原因）：這個入參一律不接受，不能退回舊的規則。
+ */
 export function callerDefs(action) {
   try {
-    const defs = normalizeCallerInputs(action.inputs || []).inputs;
+    const defs = normalizeCallerInputs(action.inputs || [], { contract: !!action.rpa, saved: true }).inputs;
     // RPA 取值保存時已把模板引用的入參標為必填；舊的 HTTP 取值按原樣
     return defs.map((d, i) => ({ ...d, required: action.inputs[i]?.required === true }));
-  } catch {
-    return (action.inputs || []).map(d => ({ ...d, type: d.type || 'string', from: d.from || (d.fromObjects ? { objects: d.fromObjects } : undefined) }));
+  } catch (err) {
+    return (action.inputs || []).map(d => ({ ...d, ...(isContract(d) ? { invalid: err.message } : {}), type: d.type || 'string', from: d.from || (d.fromObjects ? { objects: d.fromObjects } : undefined) }));
   }
 }
+
+/** 目錄和缺參數清單裡，契約入參另外給的約束；其他入參沒有這幾項。 */
+const contractFields = d => (isContract(d) ? { nullable: d.nullable === true, ...(d.maxLength ? { maxLength: d.maxLength } : {}), ...(d.schema ? { schema: d.schema } : {}) } : {});
+/** 給人看的、交給模型的參數：對象、陣列和長文字換成摘要。 */
+export const shownInputs = (action, inputs) => sealInputs(action.inputs, inputs);
+/** 一條參數問題：契約入參寫出是哪個欄位。 */
+export const inputErrorText = e => (e.path ? `${e.path}：${e.message}` : e.message);
 
 /** 取值 Action 的返回結果設定：新的 result，或舊的 output（單值）；都沒有時整個響應當作一條記錄。 */
 export function resultSpec(action) {
@@ -120,8 +131,10 @@ export class FetchService {
     return { options: out, sources };
   }
 
-  /** 調用者給的值 → 規範的值：客體名稱、附件裡的名稱換成代碼；最後按宣告轉型檢查。 */
+  /** 調用者給的值 → 規範的值：客體名稱、附件裡的名稱換成代碼；最後按宣告轉型檢查。原生入參按契約檢查，原樣返回。 */
   async resolveValue(def, raw) {
+    if (def.invalid) throw new RuleError(tr('入參 {name} 的契約不能用：{reason}', { name: def.name, reason: def.invalid }), 409, 'input_contract_invalid');
+    if (raw === null || isNative(def)) return coerceInput(def, raw, { now: this.now() });
     let v = typeof raw === 'string' ? raw.trim() : raw;
     let found = !def.from;
     if (def.from && def.type !== 'list') {
@@ -179,19 +192,26 @@ export class FetchService {
 
   /**
    * 解析調用者入參：先用調用者給的值，再從問題裡找，最後用預設值。
-   * 返回 { inputs, sources, missing（帶可選值）, errors }。
+   * 契約入參：明確給的 null、空字串都是值，按宣告檢查；對象、陣列和長文字不從問題裡猜；沒宣告的入參名拒絕。
+   * 返回 { inputs, sources, missing（帶可選值）, errors（契約入參逐項帶 path、code、實際長度或個數和上限） }。
    */
   async resolveInputs(action, { given = {}, question = null } = {}) {
     const inputs = {};
     const sources = {};
     const missing = [];
-    const errors = [];
-    for (const def of callerDefs(action)) {
-      const raw = given?.[def.name];
+    const defs = callerDefs(action);
+    const errors = undeclared(defs, given);
+    for (const def of defs) {
+      const contract = isContract(def);
+      const raw = given && Object.hasOwn(given, def.name) ? given[def.name] : undefined;
       let done = false;
-      if (raw !== undefined && raw !== null && raw !== '') {
-        try { inputs[def.name] = await this.resolveValue(def, raw); sources[def.name] = { source: 'given' }; done = true; } catch (err) { errors.push({ name: def.name, label: def.label || def.name, message: err.message }); }
-      } else if (question) {
+      if (raw !== undefined && (raw !== null || contract) && (raw !== '' || isNative(def))) {
+        try { inputs[def.name] = await this.resolveValue(def, raw); sources[def.name] = { source: 'given' }; done = true; } catch (err) {
+          const at = { name: def.name, label: def.label || def.name };
+          errors.push(...(err.problems || [{ message: err.message }]).map(p => ({ ...p, ...at })));
+          if (contract) continue;
+        }
+      } else if (question && !isNative(def)) {
         const hit = await this.fromQuestion(def, question);
         if (hit) {
           try { inputs[def.name] = await this.resolveValue(def, hit.value); sources[def.name] = { source: hit.source, via: hit.via || null, raw: hit.value }; done = true; } catch { /* 抽出的值不符合要求：丟棄 */ }
@@ -202,7 +222,7 @@ export class FetchService {
       }
       if (!done && def.required) {
         const { options, sources: from } = await this.optionsFor(def);
-        missing.push({ name: def.name, label: def.label || def.name, type: def.type, pattern: def.pattern || null, example: def.example || null, options, from });
+        missing.push({ name: def.name, label: def.label || def.name, type: def.type, pattern: def.pattern || null, example: def.example ?? null, options, from, ...contractFields(def) });
       }
     }
     return { inputs, sources, missing, errors };
@@ -231,7 +251,7 @@ export class FetchService {
     const out = [];
     for (const a of actions) {
       for (const d of callerDefs(a)) {
-        if (!d.required || !d.pattern) continue;
+        if (!d.required || !d.pattern || isNative(d)) continue;
         if (patternPrefix(d.pattern).length < 2 && patternMinLength(d.pattern) < 6) continue;
         const v = findPattern(d.pattern, question);
         if (v) { out.push({ action: a, input: d.name, value: v }); break; }
@@ -279,7 +299,7 @@ export class FetchService {
   }
 
   cacheKey(action, object, inputs) {
-    return `${action.id}|${actionHash(action)}|${object?.id || ''}|${JSON.stringify(Object.keys(inputs).sort().map(k => [k, inputs[k]]))}`;
+    return `${action.id}|${actionHash(action)}|${object?.id || ''}|${inputsKey(action.inputs, inputs)}`;
   }
 
   cacheGet(action, key) {
@@ -328,7 +348,7 @@ export class FetchService {
     const action = adhoc || this.store.actions.get(actionId);
     if (!action) throw new RuleError(tr('Action {id} 不存在', { id: actionId }), 404, 'not_found');
     const p = await this.prepare(action, { inputs, objectId, question, principal, dryRun });
-    if (p.errors.length) throw Object.assign(new RuleError(p.errors.map(e => e.message).join(tr('；')), 400, 'invalid_input'), { errors: p.errors });
+    if (p.errors.length) throw Object.assign(new RuleError(p.errors.map(inputErrorText).join(tr('；')), 400, 'invalid_input'), { errors: p.errors });
     if (p.missing.length) throw Object.assign(new RuleError(tr('缺少參數：{list}', { list: p.missing.map(d => d.label).join(tr('、')) }), 400, 'missing_inputs'), { missing: p.missing });
     return this.run(p, { wait, askId, dryRun, adhoc: !!adhoc }, principal);
   }
@@ -453,7 +473,7 @@ export class FetchService {
       const inputs = [];
       for (const d of callerDefs(a)) {
         const { options } = d.enum || d.from || d.type === 'boolean' ? await this.optionsFor(d) : { options: null };
-        inputs.push({ name: d.name, label: d.label || d.name, type: d.type, required: !!d.required, pattern: d.pattern || null, example: d.example || null, default: d.default ?? null, options });
+        inputs.push({ name: d.name, label: d.label || d.name, type: d.type, required: !!d.required, pattern: d.pattern || null, example: d.example ?? null, default: d.default ?? null, options, ...contractFields(d) });
       }
       const spec = resultSpec(a);
       const { objects: allowed } = this.access.decide(a, principal);

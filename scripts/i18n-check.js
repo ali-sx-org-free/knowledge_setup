@@ -63,7 +63,9 @@ export function modelTexts() {
 
 export function serverKeys() {
   const keys = new Set([...enumKeys(), ...modelTexts()]);
-  for (const f of walk(path.join(ROOT, 'src'), p => p.endsWith('.js') && !p.includes(`${path.sep}locales${path.sep}`))) for (const k of literalCalls(fs.readFileSync(f, 'utf8'), ['tr', 'tk'])) keys.add(k);
+  // 入參契約的檢查規則和後台共用一份（web/assets/input-contract.js），說明也由服務端翻譯
+  const files = [...walk(path.join(ROOT, 'src'), p => p.endsWith('.js') && !p.includes(`${path.sep}locales${path.sep}`)), path.join(ROOT, 'web', 'assets', 'input-contract.js')];
+  for (const f of files) for (const k of literalCalls(fs.readFileSync(f, 'utf8'), ['tr', 'tk'])) keys.add(k);
   keys.delete('');
   return keys;
 }

@@ -16,6 +16,7 @@ import {
 import { tr, tk } from '../i18n/index.js';
 import { normalizeRpaBaseUrl, normalizePipelineRpa, normalizeRpaAction, actionHash, reviewScope, operationProblem, openInputs } from './rpa.js';
 import { hasStructure } from './structure.js';
+import { isContract, isLongText, hasContract } from './input-contract.js';
 import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, inputRefs } from './fetch-spec.js';
 import { WritePolicy } from './write-policy.js';
 import { normalizeWriteAction, pipelineDigest } from './write-action.js';
@@ -57,7 +58,8 @@ const actionSpec = (a, creating) => {
 };
 const notFound = (what, id) => new RuleError(tr('找不到{what} {id}', { what: tr(what), id }), 404, 'not_found');
 
-/** 去掉空值再存檔。例外：RPA Action 的映射裡有陣列或對象、或限定了組合時，映射和組合照原樣，[]、{} 和內層的 null 都有意思。 */
+/** 去掉空值再存檔。例外：RPA Action 的映射裡有陣列或對象、或限定了組合時，映射和組合照原樣，[]、{} 和內層的 null 都有意思；
+ *  用了契約欄位的調用者入參也照原樣（default: null、schema 裡的 [] 和 {}）。 */
 function compact(value) {
   if (Array.isArray(value)) return value.map(compact);
   if (value && typeof value === 'object') {
@@ -70,6 +72,10 @@ function compact(value) {
         continue;
       }
       if (Array.isArray(v) && v.length === 0 && k !== 'history') continue;
+      if (k === 'inputs' && hasContract(v)) {
+        out[k] = v.map(d => (isContract(d) ? Object.fromEntries(Object.entries(d).filter(([f, x]) => x !== undefined && !(f === 'label' && x === null))) : compact(d)));
+        continue;
+      }
       const c = compact(v);
       if (c && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).length === 0) continue;
       out[k] = c;
@@ -1643,6 +1649,8 @@ export class KnowledgeStore {
     if (fetch && !action.answers.questions.length && !action.answers.keywords.length) warnings.push(tr('沒有寫能回答的問題（answers）：問答只能靠格式命中或客體選中它'));
     const open = openInputs(action, pipeline);
     if (open.length) warnings.push(tr('場景入參 {list} 整個由調用者決定。如果它決定調用哪個接口或方法，請在管道的 rpa.operationInputs 登記這個場景，並用 rpa.combinations 列出審閱過的組合', { list: open.join(tr('、')) }));
+    const long = action.cacheSec > 0 ? (action.inputs || []).filter(isLongText) : [];
+    if (long.length) warnings.push(tr('長文字入參 {list} 如果是分頁游標，請把 cacheSec 設為 0：現在 {n} 秒內同樣的參數會返回快取的結果，不會再派發', { list: long.map(d => d.name).join(tr('、')), n: action.cacheSec }));
     return { action, newReview: readOnly && !sameReview };
   }
 

@@ -1390,6 +1390,15 @@ input[type=checkbox]{min-height:auto;width:14px;height:14px;accent-color:var(--b
 .fe-table input,.fe-table select{min-height:28px;padding:3px 7px;font-size:12px;width:100%;min-width:72px}
 .fe-table td input+input{margin-top:4px}
 .fe-table .cb{width:28px;text-align:center}
+textarea.fe-native,.dialog-body textarea.fe-native{width:100%;min-height:0;font-size:12px;line-height:1.5}
+.fe-table textarea.fe-native{min-width:150px}
+.fe-table textarea[name^="d.schema:"]{min-width:300px}
+.fe-table td select+input,.fe-table td select+textarea,.fe-table td input+.fe-null,.fe-table td select+.fe-null,.fe-table td textarea+.fe-null{margin-top:4px}
+.fe-null{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);white-space:nowrap}
+.fe-table .fe-null input,.trial-top .fe-null input,.need-box .fe-null input,.field .fe-null input{width:auto;min-width:0;min-height:auto;margin:0}
+.fe-given{display:inline-flex;align-items:center;gap:6px}
+.fe-given.wide{flex:1 1 320px;align-items:flex-start;flex-direction:column}
+.fe-schema>summary{cursor:pointer;font-size:11px;color:var(--muted)}
 .fe-table .cb input{width:auto;min-width:0;min-height:auto}
 .fe-table tr.off td{color:#9aa8b8}
 .fe-table tr.off input{color:#9aa8b8;background:#fafbfc}

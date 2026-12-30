@@ -181,6 +181,7 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **兩種管道。** HTTP（同步，例如示例資料的 `ACT-0004` 查詢可售庫存）和 RPA（異步，例如 DMS 的 SQL 查詢場景）。RPA 取值沿用校驗 Action 的場景版本鎖定和只讀確認。
 - **參數只能填進宣告過的位置。** 每個調用者入參要有格式（正則）、可選值，或者來自客體、CSV 附件（例如《倉庫代碼對照表》把「上海二號倉」換成 `SH02`）。SQL 場景存的是一段模板：`WHERE order_no = {input.orderNo} LIMIT 1`，知識庫把參數轉成字面量；保存時檢查單條、只讀、要有 LIMIT、參數不放在引號裡。
 - **場景入參可以是陣列和對象。** 一個能調用多個方法的 RPA 場景，可以登記一個通用取值 Action 和多個專用取值 Action，例如 `"args": [["{input.key}"]]`；通用的只能走審閱過的組合，決定調用什麼的入參在管道登記後只能寫死。說明、配置示例、升級和退回見 [docs/api/structured-inputs.md](docs/api/structured-inputs.md)。
+- **調用者可以直接給對象、陣列和長游標。** RPA 取值 Action 的入參可以寫 `schema`、`maxLength` 和 `nullable`：按宣告逐層檢查後原樣交給場景，記錄和答案裡只留摘要。沒有改配置的 Action 照舊。見 [docs/api/input-contracts.md](docs/api/input-contracts.md)。
 - **結果有結構。** 單值、一條記錄或表格；只返回宣告的欄位，有行數上限；狀態碼和倉庫代碼按 Action 裡的對照或附件翻譯成名稱；`private` 欄位不交給模型。數值只在執行記錄裡保留 24 小時，什麼都不寫進 Git。
 - **問答先規劃再取值。** 候選是命中主體掛著的取值 Action，以及問題裡出現了它的參數格式的 Action；配置了模型時由模型挑選，否則按規則打分。一次最多 3 個取值，其中 RPA 最多 2 個。`/ask` 預設最多等 20 秒（`wait` 可調）：沒等到時先答不需要實時數據的部分，`status` 是 `fetching`，按 `retryAfterMs` 讀 `GET /api/v1/asks/{askId}`；缺參數時 `status` 是 `need_inputs`，列出可選值，帶上 `inputs` 重問。實時值的引用寫成〔ACT-0028·實時·12-20 10:32〕，沒有層級；取不到就說取不到。動態問題沒有能用的取值 Action 時記缺口「缺取值 Action」。
 - **智能體直接調用。** `GET /api/v1/actions/catalog` 查能用的取值 Action（能回答的問題、入參和可選值、返回欄位）；`POST /api/v1/actions/{id}/invoke` 調用，RPA 沒等到時返回 202 和輪詢地址。同一組參數 60 秒內走快取；每把金鑰每分鐘有次數上限（RPA 預設 20，HTTP 120）。

@@ -7,6 +7,7 @@ import { tr, tk } from '../i18n/index.js';
 import { normalizeCallerInputs, normalizeResult, normalizeFetchExtras, checkSqlTemplate, renderSql } from './fetch-spec.js';
 import { writeActionHash } from './write-action.js';
 import { at, isStructure, hasStructure, isDangerousKey, structureProblems, structureError, nestedSqlProblems, refsAt, copy, eachLeaf, renderStructure, typeOf, matchesType, wholeRef, normalizeCombinations, looseOperationInputs, sameValue as sameContent, exact } from './structure.js';
+import { isContract, isNative, isStructured, hasContract, slowPatternProblems, sealInputs, holdsNative } from './input-contract.js';
 import { looksLikeWriteSql } from './write-sql.js';
 import { WRITE_KIND } from './model.js';
 
@@ -112,7 +113,8 @@ const isScalar = v => ['string', 'number', 'boolean'].includes(typeof v);
  *  - 校驗 · exists：參數全部來自客體定位與固定值，調用者不能傳入參；成功要滿足全部守衛（expect）。
  *  - 取值（docs/design/fetch-actions.md §6）：另外接受調用者入參 {input.x}（inputs[] 宣告格式或可選值）、
  *    SQL 模板（rpa.sqlInput 指出哪個場景入參是 SQL）和返回結果（result）；守衛可以為空，對不上就不返回數據。
- *    場景入參可以是陣列和對象（store/structure.js），也可以限定允許的組合（rpa.combinations）。
+ *    場景入參可以是陣列和對象（store/structure.js），也可以限定允許的組合（rpa.combinations）；
+ *    調用者入參可以是按 schema 檢查的對象、陣列和有上限的長文字（store/input-contract.js）。
  */
 export function normalizeRpaAction(input) {
   if (input.kind !== '校驗' && input.kind !== '取值') throw new RuleError(tr('RPA Action 的種類必須為 校驗 / 取值'), 400, 'invalid_input');
@@ -165,7 +167,7 @@ export function normalizeRpaAction(input) {
   let callerInputs = [];
   let sqlInput = null;
   if (fetch) {
-    const caller = normalizeCallerInputs(input.inputs);
+    const caller = normalizeCallerInputs(input.inputs, { contract: true });
     if (caller.problems.length) throw new RuleError(caller.problems.map(p => p.message).join(tr('；')), 400, 'input_unchecked');
     callerInputs = caller.inputs;
     sqlInput = clean(r.sqlInput) || null;
@@ -205,6 +207,11 @@ export function normalizeRpaAction(input) {
     }
   }
 
+  if (hasContract(callerInputs)) {
+    const contractProblems = [...contractRefProblems({ inputs, combinations: r.combinations, sqlInput, expect: cleanExpect }, callerInputs), ...slowPatternProblems(callerInputs.filter(isNative))];
+    if (contractProblems.length) throw structureError(contractProblems);
+  }
+
   const list = v => (Array.isArray(v) ? [...new Set(v.map(x => clean(String(x))).filter(Boolean))] : []);
   if (fetch) {
     const unused = callerInputs.filter(d => !refs.includes(`input.${d.name}`));
@@ -229,6 +236,30 @@ export function normalizeRpaAction(input) {
     evidence: { keep: list(input.evidence?.keep), digest: list(input.evidence?.digest) },
     schedule
   };
+}
+
+/**
+ * 用了契約欄位的入參能放在哪裡：對象、陣列、長文字只能整個作為一個值代入（不夾在文字、SQL 或守衛裡，也就不會再被解析）；
+ * 可以是 null 的只能放在陣列或對象裡面，頂層的場景入參不能是 null。
+ */
+function contractRefProblems({ inputs, combinations, sqlInput, expect }, defs) {
+  const out = [];
+  const add = (path, message) => out.push({ path, code: 'invalid_input', message });
+  const byRef = new Map(defs.filter(isContract).map(d => [`input.${d.name}`, d]));
+  const check = (value, path, nested, only = null) => eachLeaf(value, path, (x, p) => {
+    for (const ref of templateRefs(x)) {
+      const def = byRef.get(ref);
+      if (!def) continue;
+      const params = { ref: `{${ref}}` };
+      if (only) add(p, tr(only, params));
+      else if (wholeRef(x) !== ref) add(p, tr('{ref} 只能整個作為一個值，不能夾在文字裡', params));
+      else if (def.nullable && !nested) add(p, tr('{ref} 可以是 null，要放在陣列或對象裡面：頂層的場景入參不能是 null', params));
+    }
+  });
+  for (const [k, v] of Object.entries(inputs)) check(v, at('rpa.inputs', k), isStructure(v), k === sqlInput ? tk('{ref} 不能放進 SQL：對象、陣列、長文字和可以是 null 的入參只能傳給場景') : null);
+  (Array.isArray(combinations) ? combinations : []).forEach((c, i) => { if (c && typeof c === 'object') for (const [k, v] of Object.entries(c)) check(v, at(at('rpa.combinations', i), k), isStructure(v)); });
+  expect.forEach((e, i) => check(e.equals, `check.expect[${i}].equals`, false, tk('{ref} 不能用在守衛裡')));
+  return out;
 }
 
 /** Action 的配置雜湊：只算會影響判定的欄位，用於寫回前確認配置沒有改過。取值另外算上調用者入參與返回結果。 */
@@ -289,7 +320,10 @@ export function renderSceneInputs(action, { object, groups, input = {} }, contra
   const ctx = { locator: groups, object: object || {}, input };
   const get = ref => lookup(ctx, ref);
   const mapping = action.rpa?.inputs || {};
-  const structured = hasStructure(mapping) || !!action.rpa?.combinations;
+  // 對象、陣列和長文字整個代入：不轉型（避免變成 "[object Object]"），型別不合就擋下
+  const native = new Set((action.inputs || []).filter(isNative).map(d => `input.${d.name}`));
+  const nullable = nullableRefs(action);
+  const structured = hasStructure(mapping) || !!action.rpa?.combinations || hasContract(action.inputs);
   const out = {};
   const problems = [];
   const add = (name, message, extra = {}) => problems.push({ name, ...(structured ? { path: at('rpa.inputs', name) } : {}), message, ...extra });
@@ -305,15 +339,16 @@ export function renderSceneInputs(action, { object, groups, input = {} }, contra
         continue;
       }
     } else if (structured && (isStructure(tpl) || typeof tpl === 'string')) {
-      const r = renderStructure(tpl, at('rpa.inputs', name), get);
+      const r = renderStructure(tpl, at('rpa.inputs', name), get, nullable);
       if (r.problems.length) {
         problems.push(...r.problems.map(p => ({ name, ...p })));
         continue;
       }
-      v = isStructure(tpl) ? r.value : coerce(r.value, spec);
-      if (isStructure(tpl)) eachLeaf(v, at('rpa.inputs', name), (x, path) => { if (looksLikeWriteSql(x)) problems.push({ name, path, code: 'write_sql', message: tr('代入後是寫入語句') }); });
+      const verbatim = isStructure(tpl) || native.has(wholeRef(tpl));
+      v = verbatim ? r.value : coerce(r.value, spec);
+      if (verbatim) eachLeaf(v, at('rpa.inputs', name), (x, path) => { if (looksLikeWriteSql(x)) problems.push({ name, path, code: 'write_sql', message: tr('代入後是寫入語句') }); });
     } else v = coerce(renderValue(tpl, ctx), spec);
-    if (v === undefined || v === '') {
+    if (v === undefined || (v === '' && !native.has(wholeRef(tpl)))) {
       add(name, tr('映射結果為空'));
       continue;
     }
@@ -335,8 +370,8 @@ export function renderSceneInputs(action, { object, groups, input = {} }, contra
   const combinations = action.rpa?.combinations;
   if (combinations && !problems.length) {
     const matches = c => Object.entries(c).every(([k, tpl]) => {
-      const r = renderStructure(tpl, k, get);
-      return !r.problems.length && sameContent(isStructure(tpl) ? r.value : coerce(r.value, contract?.inputs?.[k]), out[k]);
+      const r = renderStructure(tpl, k, get, nullable);
+      return !r.problems.length && sameContent(isStructure(tpl) || native.has(wholeRef(tpl)) ? r.value : coerce(r.value, contract?.inputs?.[k]), out[k]);
     });
     if (!Array.isArray(combinations) || !combinations.some(matches)) {
       const names = Object.keys(combinations[0] || {});
@@ -346,23 +381,44 @@ export function renderSceneInputs(action, { object, groups, input = {} }, contra
   return { inputs: out, problems };
 }
 
+const nullableRefs = action => {
+  const names = new Set((action.inputs || []).filter(d => d.nullable === true).map(d => `input.${d.name}`));
+  return ref => names.has(ref);
+};
+
+/** 記錄裡留的場景入參：由對象、陣列、長文字代入的位置換成摘要，其餘照提交的樣子。 */
+export function sealSceneInputs(action, { object, groups, input = {} }, rendered) {
+  const defs = action.inputs || [];
+  if (!holdsNative(defs, input)) return rendered;
+  const ctx = { locator: groups, object: object || {}, input: sealInputs(defs, input) };
+  const native = new Set(defs.filter(isNative).map(d => `input.${d.name}`));
+  return Object.fromEntries(Object.entries(rendered).map(([k, v]) => {
+    const tpl = action.rpa.inputs[k];
+    return [k, templateRefs(tpl).some(ref => native.has(ref)) ? renderStructure(tpl, k, ref => lookup(ctx, ref), nullableRefs(action)).value : v];
+  }));
+}
+
 /** 給人看的一條渲染問題：有欄位路徑時用路徑。 */
 export const problemText = p => `${p.path && p.path !== 'rpa.combinations' ? p.path : p.name} ${p.message}`;
 
 /**
  * 只讀確認還蓋不蓋得住這次的修改：場景、版本相同還不夠。映射裡有陣列或對象、限定了組合、或場景登記了
- * operationInputs 時，同一個場景能調用不同的東西，所以映射、組合、調用者能給的範圍或管道一變就要重新確認。
+ * operationInputs，或調用者能給對象、陣列、長文字時，同一個場景能調用不同的東西，所以映射、組合、調用者能給的
+ * 範圍（schema、上限、預設值）或管道一變就要重新確認。
  * 其餘 Action 返回 null（照原來的規則，只看場景和版本）。
  */
 export function reviewScope(action, pipeline) {
   const { inputs, combinations, sceneId } = action.rpa || {};
-  if (!hasStructure(inputs) && !combinations && !pipeline?.rpa?.operationInputs?.[sceneId]) return null;
-  return exact({ pipelineId: action.pipelineId, inputs, combinations, caller: (action.inputs || []).map(d => ({ name: d.name, type: d.type, pattern: d.pattern, enum: d.enum, default: d.default, from: d.from })) });
+  if (!hasStructure(inputs) && !combinations && !pipeline?.rpa?.operationInputs?.[sceneId] && !hasContract(action.inputs)) return null;
+  return exact({ pipelineId: action.pipelineId, inputs, combinations, caller: (action.inputs || []).map(d => ({ name: d.name, type: d.type, pattern: d.pattern, enum: d.enum, default: d.default, from: d.from, ...(isContract(d) ? contractTerms(d) : {}) })) });
 }
 
+/** 契約入參裡決定「調用者能給什麼」的部分，不含標籤和示例；存檔重載後不變。 */
+export const contractTerms = d => ({ name: d.name, type: d.type, required: d.required === true, nullable: d.nullable === true, maxLength: d.maxLength, pattern: d.pattern, enum: d.enum, schema: d.schema, default: d.default });
+
 /** 場景有陣列或對象入參、又還沒登記 operationInputs 時，頂層整個由調用者決定、也沒有限定組合的入參：保存時提醒。 */
-export function openInputs({ rpa, kind }, pipeline) {
-  if (kind !== '取值' || !hasStructure(rpa?.inputs) || pipeline?.rpa?.operationInputs?.[rpa.sceneId]) return [];
+export function openInputs({ rpa, kind, inputs = [] }, pipeline) {
+  if (kind !== '取值' || !(hasStructure(rpa?.inputs) || inputs.some(isStructured)) || pipeline?.rpa?.operationInputs?.[rpa.sceneId]) return [];
   return Object.entries(rpa.inputs).filter(([k, v]) => wholeRef(v)?.startsWith('input.') && !rpa.combinations?.some(c => Object.hasOwn(c, k))).map(([k]) => k);
 }
 

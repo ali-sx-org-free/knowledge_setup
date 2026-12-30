@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RuleError } from '../store/validity.js';
 import { WRITE_KIND, ROLE_RANK, canHoldFetchGrants } from '../store/model.js';
-import { templateRefs } from '../store/rpa.js';
+import { templateRefs, contractTerms } from '../store/rpa.js';
 import { digestOf } from '../store/write-policy.js';
 import { hasStructure, exact } from '../store/structure.js';
+import { isContract, hasContract } from '../store/input-contract.js';
 import { getPath } from './template.js';
 import { callerDefs, needsObject, resultSpec } from './fetch.js';
 import { tr } from '../i18n/index.js';
@@ -32,8 +33,10 @@ export class FetchAccess {
     const p = this.store.pipelines.get(pipelineId);
     // digestOf 不看空值；映射裡有陣列或對象、或限定了組合時，[]、{}、null 的變化也要算，所以另附一份原樣的（其他 Action 的摘要不變）
     const mapping = rpa?.combinations || hasStructure(rpa?.inputs) ? { mapping: exact({ inputs: rpa.inputs, combinations: rpa.combinations }) } : {};
+    // 契約入參的 default: null、schema 裡的空列表也一樣：變了就是另一個查詢
+    const contract = hasContract(inputs) ? { contract: exact(inputs.filter(isContract).map(contractTerms)) } : {};
     return digestOf({
-      action: { kind, pipelineId, objectKinds, rpa, locator, check, request, inputs, result, output, ...mapping },
+      action: { kind, pipelineId, objectKinds, rpa, locator, check, request, inputs, result, output, ...mapping, ...contract },
       pipeline: p ? { type: p.type, baseUrl: p.baseUrl, headers: p.headers, routes: p.routes, target: p.rpa?.target, workerId: p.rpa?.workerId } : null
     });
   }

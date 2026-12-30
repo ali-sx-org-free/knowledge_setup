@@ -5,8 +5,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { RuleError } from '../store/validity.js';
-import { parseLocator, renderSceneInputs, problemText, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
+import { parseLocator, renderSceneInputs, sealSceneInputs, problemText, evaluateExpect, evidenceOf, actionHash, STALE_REASONS } from '../store/rpa.js';
 import { shapeResult } from '../store/fetch-spec.js';
+import { holdsNative, inputsKey, sealInputs, sealValue, scrubText } from '../store/input-contract.js';
 import { declaredTable, confirmedTable, tableProblem, expectFor } from '../store/table-protocol.js';
 import { RpaClient, RpaError } from './rpa.js';
 import { tr, tk, SOURCE_LOCALE } from '../i18n/index.js';
@@ -306,7 +307,7 @@ export class ExecutionService {
     if (pipeline?.type !== 'rpa') throw new RuleError(tr('Action {id} 的管道不是 RPA 管道', { id: action.id }), 422, 'pipeline_missing');
     this.assertReadOnly(action);
     const hash = actionHash(action);
-    const fetchKey = `${action.id}|${hash}|${object?.id || ''}|${JSON.stringify(Object.keys(inputs).sort().map(k => [k, inputs[k]]))}`;
+    const fetchKey = `${action.id}|${hash}|${object?.id || ''}|${inputsKey(action.inputs, inputs)}`;
     if (!dryRun) {
       for (const e of this.records.values()) if (e.kind === 'fetch' && !e.dryRun && !terminal(e.state) && e.fetchKey === fetchKey) {
         this.share(e.id, principal, { access: access?.by, via: 'joined' });
@@ -319,6 +320,8 @@ export class ExecutionService {
     const now = this.now();
     const id = newId(now);
     const rp = pipeline.rpa || {};
+    // 對象、陣列和長文字在記錄裡只留摘要；原值放在 raw，派發要用，到終態就刪掉，接口從不返回
+    const sealed = holdsNative(action.inputs, inputs);
     const exec = {
       id,
       kind: 'fetch',
@@ -333,8 +336,9 @@ export class ExecutionService {
       target: { itemId: null, itemKind: null, subjectId: null, objectId: object?.id || null, objectName: object?.name || null, locator: object?.locator || null },
       requestedBy: { kind: principal?.kind || 'system', id: principal?.id || 'system', name: principal?.name || null },
       groups,
-      callerInputs: inputs,
-      inputs: rendered.inputs,
+      callerInputs: sealed ? sealInputs(action.inputs, inputs) : inputs,
+      inputs: sealSceneInputs(action, { object, groups, input: inputs }, rendered.inputs),
+      ...(sealed ? { sealed: true, raw: inputs } : {}),
       sql: action.rpa.sqlInput ? rendered.inputs[action.rpa.sqlInput] ?? null : null,
       spec: { rpa: action.rpa, check: action.check, result: action.result, inputs: action.inputs || [] },
       // 判定依據隨執行保存：之後改管道的登記，不影響已受理的執行；沒有這一項的舊記錄照原來的規則判定
@@ -456,8 +460,8 @@ export class ExecutionService {
 
   crashed(exec, err) {
     this.logger.warn?.(`[knowledge] 執行 ${exec.id} 出錯：${err.stack || err.message}`);
-    exec.lastError = err.message;
-    if (exec.state === 'accepted') return this.finish(exec, 'rejected', { reason: 'internal_error', detail: err.message });
+    exec.lastError = this.scrub(exec, err.message);
+    if (exec.state === 'accepted') return this.finish(exec, 'rejected', { reason: 'internal_error', detail: exec.lastError });
     this.later(exec, true);
   }
 
@@ -480,11 +484,18 @@ export class ExecutionService {
     Object.assign(exec, rest);
     exec.finishedAt = nowIso(this.now());
     exec.nextAt = null;
+    delete exec.raw;
     const waiting = this.waiters.get(exec.id);
     if (waiting?.length) {
       this.waiters.delete(exec.id);
       queueMicrotask(() => waiting.forEach(f => f()));
     }
+  }
+
+  /** RPA 返回的文字可能帶著入參：記下之前把對象、陣列、長文字換掉；原值已經清除時（重新讀取逾時的運行）不留原文。 */
+  scrub(exec, text) {
+    if (!exec.sealed || text === null || text === undefined || text === '') return text;
+    return exec.raw ? scrubText(text, exec.spec.inputs, exec.raw) : tr('原文可能帶著入參，沒有保留；請到 RPA 查看這次運行');
   }
 
   pastDeadline(exec) {
@@ -510,15 +521,17 @@ export class ExecutionService {
   /** RPA 錯誤：可重試的退避（同一個冪等鍵），其餘記為 rejected（帶 RPA 的錯誤碼）。 */
   onSubmitError(exec, err) {
     if (!(err instanceof RpaError)) throw err;
-    exec.lastError = err.message;
+    const message = this.scrub(exec, err.message);
+    exec.lastError = message;
     if (err.retryable) {
-      if (this.pastDeadline(exec)) return this.finish(exec, 'expired', { reason: 'deadline', detail: msg(tk('RPA 一直不可用：{message}'), { message: err.message }) });
+      if (this.pastDeadline(exec)) return this.finish(exec, 'expired', { reason: 'deadline', detail: msg(tk('RPA 一直不可用：{message}'), { message }) });
       return this.later(exec, true);
     }
     if (err.code === 'revision_mismatch') return this.finish(exec, 'rejected', { reason: 'revision_changed', detail: msg(tk('RPA 這次會用 v{actual}，Action 審閱的是 v{expected}；請負責人審閱新版本'), { actual: err.details.revision ?? '?', expected: exec.rpa.expectedRevision }) });
-    if (err.code === 'login_required' || err.code === 'needs_login') return this.finish(exec, 'needs_login', { reason: 'needs_login', detail: err.message });
-    const problems = Array.isArray(err.details?.problems) ? err.details.problems : null;
-    this.finish(exec, 'rejected', { reason: err.code, detail: err.message, problems });
+    if (err.code === 'login_required' || err.code === 'needs_login') return this.finish(exec, 'needs_login', { reason: 'needs_login', detail: message });
+    let problems = Array.isArray(err.details?.problems) ? err.details.problems : null;
+    if (problems && exec.sealed) problems = problems.map(p => ({ name: this.scrub(exec, p?.name || p?.field), message: this.scrub(exec, p?.message) }));
+    this.finish(exec, 'rejected', { reason: err.code, detail: message, problems });
   }
 
   async submit(exec) {
@@ -545,9 +558,11 @@ export class ExecutionService {
       const write = this.store.writeSceneProblem?.({ ...action, contract });
       if (write) return this.finish(exec, 'rejected', { reason: write.code === 'operation_not_fixed' ? write.code : 'write_scene', detail: write.message });
       // 按場景入參宣告轉型與檢查
-      const rendered = renderSceneInputs(action, { object: { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator }, groups: exec.groups, input: exec.callerInputs || {} }, contract);
+      if (exec.sealed && !exec.raw) return this.finish(exec, 'rejected', { reason: 'internal_error' });
+      const from = { object: { id: exec.target.objectId, name: exec.target.objectName, locator: exec.target.locator }, groups: exec.groups, input: exec.raw || exec.callerInputs || {} };
+      const rendered = renderSceneInputs(action, from, contract);
       if (rendered.problems.length) return this.finish(exec, 'rejected', { reason: 'inputs_invalid', detail: rendered.problems.map(problemText), problems: rendered.problems });
-      exec.inputs = rendered.inputs;
+      exec.inputs = sealSceneInputs(action, from, rendered.inputs);
       // 2. 角色預檢：需要登入時不消耗運行（unknown 照常派發；讀不到角色時交給 RPA 判斷）
       if (contract.loginRole) {
         const roles = await client.roles().catch(() => null);
@@ -557,7 +572,7 @@ export class ExecutionService {
         if (role && (role.status === 'needs_login' || role.status === 'none')) return this.finish(exec, 'needs_login', { reason: 'needs_login', detail: msg(tk('登入角色 {role} 需要人工登入；請在 RPA 登入後重試'), { role: contract.loginRole }) });
       }
       // 3. 提交（同一個冪等鍵重試只會有一個運行）
-      const body = { inputs: exec.inputs, idempotencyKey: exec.rpa.idempotencyKey };
+      const body = { inputs: rendered.inputs, idempotencyKey: exec.rpa.idempotencyKey };
       if (rp.target) body.target = rp.target;
       if (rp.workerId) body.workerId = rp.workerId;
       const sceneId = action.rpa.sceneId;
@@ -599,9 +614,9 @@ export class ExecutionService {
       revision: run.revision ?? exec.rpa.revision,
       scenarioHash: run.scenarioHash ?? exec.rpa.scenarioHash,
       status: run.status || exec.rpa.status,
-      stage: run.stage ?? null,
+      stage: this.scrub(exec, run.stage ?? null),
       workerId: run.workerId ?? exec.rpa.workerId,
-      error: run.error ?? null,
+      error: this.scrub(exec, run.error ?? null),
       finishedAt: run.finishedAt ?? null,
       portalUrl: client.portalUrl(run) || exec.rpa.portalUrl
     });
@@ -617,10 +632,10 @@ export class ExecutionService {
       run = await client.getRun(exec.rpa.runId);
     } catch (err) {
       if (!(err instanceof RpaError)) throw err;
-      exec.lastError = err.message;
+      exec.lastError = this.scrub(exec, err.message);
       if (err.status === 404) return this.finish(exec, 'expired', { reason: 'run_not_found' });
       if (err.retryable && !this.pastDeadline(exec)) return this.later(exec);
-      return this.finish(exec, 'expired', { reason: err.retryable ? 'deadline' : err.code, detail: err.message });
+      return this.finish(exec, 'expired', { reason: err.retryable ? 'deadline' : err.code, detail: exec.lastError });
     }
     exec.lastError = null;
     this.absorbRun(exec, run, client);
@@ -678,7 +693,8 @@ export class ExecutionService {
   async judgeFetch(exec, run) {
     const status = run.status;
     if (status !== 'passed') {
-      const detail = [msg(tk('RPA 運行 {status}'), { status }), run.stage ? msg(tk('階段 {stage}'), { stage: run.stage }) : null, run.error || null].filter(Boolean);
+      const { stage, error } = exec.rpa; // absorbRun 記下的，入參已經換掉
+      const detail = [msg(tk('RPA 運行 {status}'), { status }), stage ? msg(tk('階段 {stage}'), { stage }) : null, error || null].filter(Boolean);
       return this.finish(exec, 'done', { verdict: 'failed', reason: `rpa_${status}`, detail });
     }
     if (Number(run.revision) !== exec.rpa.expectedRevision || (run.scenarioHash && run.scenarioHash !== exec.rpa.contentHash)) {
@@ -693,6 +709,7 @@ export class ExecutionService {
       check = { ...check, expect: expectFor(check?.expect || [], output, exec.tableProtocol) };
     }
     const checked = evaluateExpect({ check }, output, { object, groups: exec.groups, input: exec.callerInputs || {} });
+    if (exec.sealed) checked.failures.forEach(f => { f.actual = typeof f.actual === 'string' ? this.scrub(exec, f.actual) : f.actual && typeof f.actual === 'object' ? sealValue(f.actual) : f.actual; });
     if (!checked.ok) {
       const detail = checked.failures.map(f => msg(tk('{output}：期望 {expected}，實際 {actual}'), { output: f.output, expected: JSON.stringify(f.expected), actual: JSON.stringify(f.actual) }));
       return this.finish(exec, 'done', { verdict: 'failed', reason: 'expect_failed', detail, failures: checked.failures });
@@ -728,7 +745,7 @@ export const calledBy = (exec, id) => exec.requestedBy?.id === id || (exec.share
 /** 給 API 返回的精簡視圖。 */
 export function executionView(exec) {
   if (!exec) return null;
-  const { spec, nextAt, pollMs, detailMsg, adhoc, fetchKey, ...rest } = exec;
+  const { spec, nextAt, pollMs, detailMsg, adhoc, fetchKey, raw, ...rest } = exec;
   const reasonText = exec.reason && EXECUTION_REASONS[exec.reason] ? tr(EXECUTION_REASONS[exec.reason]) : null;
   const detailText = detailMsg !== undefined ? renderMessage(detailMsg) : exec.detail ?? null;
   const kind = exec.kind || 'validate';
