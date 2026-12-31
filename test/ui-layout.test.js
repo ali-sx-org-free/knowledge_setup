@@ -43,11 +43,12 @@ const { ui, open } = await uiSuite({
 });
 
 /**
- * 頁面（或打開的對話框）裡畫歪的文字。跳過能捲動看到的、滑鼠移上去看得到全文的、收起來的。
+ * 頁面（或打開的對話框）裡畫歪的文字。跳過能捲動看到的、滑鼠移上去看得到全文的（title，或 CSV 表格的「看原值」提示）、收起來的。
  * 在瀏覽器裡執行，不能引用外面的變量。
  */
 function layoutProblems() {
   const out = new Set();
+  const FULL = '[title],[data-csv-table] td[data-c]';
   const over = document.scrollingElement.scrollWidth - document.documentElement.clientWidth;
   if (over > 1) out.add(`整頁橫向溢出 ${over}px`);
   const walker = document.createTreeWalker(document.querySelector('dialog[open]') || document.querySelector('main'), NodeFilter.SHOW_TEXT);
@@ -66,14 +67,14 @@ function layoutProblems() {
     const lines = new Set(rects.map(r => Math.round(r.top))).size;
     if (text.length >= 6 && lines >= 4 && Math.max(...rects.map(r => r.width)) < size * 4.2) say(`擠成豎排（${lines} 行）`);
     if (size >= 22 && text.length > 60) say(`${size}px 的大字顯示 ${text.length} 個字`);
-    if (/\S[ \t]*\n[ \t]*\S/.test(node.data) && !/pre|break-spaces/.test(css.whiteSpace) && !el.closest('[title]')) say('換行沒有保留');
+    if (/\S[ \t]*\n[ \t]*\S/.test(node.data) && !/pre|break-spaces/.test(css.whiteSpace) && !el.closest(FULL)) say('換行沒有保留');
     const right = Math.max(...rects.map(r => r.right));
     for (let p = el; p && p !== document.body; p = p.parentElement) {
       const c = getComputedStyle(p);
       if (/auto|scroll/.test(c.overflowX)) break;
       const box = p.getBoundingClientRect();
       if (/hidden|clip/.test(c.overflowX)) {
-        if (right > box.right + 1.5 && !(c.textOverflow === 'ellipsis' && (p.closest('[title]') || p.querySelector('[title]')))) say(`被裁掉 ${Math.round(right - box.right)}px`);
+        if (right > box.right + 1.5 && !(c.textOverflow === 'ellipsis' && (p.closest(FULL) || p.querySelector('[title]')))) say(`被裁掉 ${Math.round(right - box.right)}px`);
         break;
       }
       if (p.matches('.panel,td,th,dd,button,.badge,.notice') && right > box.right + 1.5) { say(`超出框外 ${Math.round(right - box.right)}px`); break; }

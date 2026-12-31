@@ -423,14 +423,15 @@ export function chartView(index, sel) {
 }
 
 /**
- * 比例的寫法：用整數算到 0.01%，四捨五入；分母是 0 時是「—」。
+ * 比例的寫法：用整數算到 0.01%，四捨五入；分母是 0 時是「—」，分子是 0 時是「0%」。
  * 正值小於 0.01% 寫「<0.01%」；沒到 100% 但會舍入成 100.00% 的寫「>99.99%」，不讓讀者以為是全部。
  */
 export function percent(n, d) {
   if (!d) return '—';
+  if (!n) return '0%';
   const N = BigInt(n);
   const D = BigInt(d);
-  if (N > 0n && N * 10000n < D) return '<0.01%';
+  if (N * 10000n < D) return '<0.01%';
   const h = (N * 20000n + D) / (2n * D);
   if (N < D && h >= 10000n) return '>99.99%';
   return `${h / 100n}.${pad(h % 100n)}%`;

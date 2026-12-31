@@ -34,15 +34,15 @@ test('需求 §6 的樣例：每一組選擇的數量和佔比', () => {
   // 4 月 2 日：保留路徑
   const d2 = chartView(ix, { ...defaultSelection(ix), day: '2032-04-02' });
   assert.deepEqual(nums(d2), [24, 16, 8, 0, 4, 4]);
-  assert.deepEqual(shares(d2).slice(3), ['0.00%', '50.00%', '50.00%']);
+  assert.deepEqual(shares(d2).slice(3), ['0%', '50.00%', '50.00%']);
   // 4 月 1 日換到乙馆：只有一区，掃碼 100%；不沿用甲馆的一区
   const other = chartView(ix, { day: '2032-04-01', path: pickFirst(ix, '乙馆') });
   assert.deepEqual(nums(other), [40, 20, 20, 0, 0, 20]);
-  assert.deepEqual(shares(other).slice(3), ['0.00%', '0.00%', '100.00%']);
+  assert.deepEqual(shares(other).slice(3), ['0%', '0%', '100.00%']);
   // 4 月 3 日：甲馆 0%，一区和末級沒有分母
   const d3 = chartView(ix, { day: '2032-04-03', path: ['甲馆', '一区'] });
   assert.deepEqual(nums(d3), [16, 0, 0, 0, 0, 0]);
-  assert.deepEqual(shares(d3), ['20.00%', '0.00%', '—', '—', '—', '—']);
+  assert.deepEqual(shares(d3), ['20.00%', '0%', '—', '—', '—', '—']);
   // 4 月 4 日顯式的零、4 月 5 日沒有數據，都不畫成滿柱
   assert.equal(chartView(ix, { day: '2032-04-04', path: ['甲馆', '一区'] }).dayState, 'zero');
   assert.equal(chartView(ix, { day: '2032-04-05', path: ['甲馆', '一区'] }).dayState, 'missing');
@@ -62,7 +62,7 @@ test('比例的寫法：兩位小數四捨五入，極小和接近全部的不�
   assert.equal(percent(1, 20000), '<0.01%');
   assert.equal(percent(1, 10000), '0.01%');
   assert.equal(percent(19999, 20000), '>99.99%');
-  assert.equal(percent(0, 5), '0.00%');
+  assert.equal(percent(0, 5), '0%');
   assert.equal(percent(5, 5), '100.00%');
   assert.equal(percent(0, 0), '—');
   assert.equal(percent(4503599627370496, 9007199254740991), '50.00%', '大數不丟精度');

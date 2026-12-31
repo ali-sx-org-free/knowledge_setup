@@ -245,6 +245,13 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **體檢 D15**：配置錯、列名對不上、日期或數量不合法時指出行號或列名，不能發布。搜索和章節 API 讀到一行文字，壓縮包換成數值表，對外問答不帶圖表。
 - **還不做**：熱力圖等其他圖表、求和以外的聚合、小數。
 
+CSV 數值的易讀顯示：設計見 [docs/design/number-display.md](docs/design/number-display.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 AC 節。
+
+- **預設易讀，隨時看原值**：附件卡片、文檔庫側欄、附件頁和交互圖表用同一套規則，按列名把金額（元、萬元、億元）、比例、百分點、時長和數量換成好讀的寫法；「易讀／原值」一鍵切換，停在任何一格都看得到原始字串，複製得到的也是原值。
+- **不猜**：只看列名，不看數值大小。編號、日期、外幣、複合單位和互相矛盾的列名照原文顯示。「率」「占比」結尾的列預設存的是小數；存百分數時列名請寫 `_%`。
+- **逐列改格式**：附件頁每一列都可以改格式和單位，只影響自己在這個瀏覽器裡看到的樣子，換版本後不沿用。
+- **不改數據**：下載、差異、篩選、導出和 API 都是原始內容，排序和合計按原始數值。
+
 ## 代碼知識：用例
 
 設計見 [docs/design/code-knowledge-usecases.md](docs/design/code-knowledge-usecases.md)，已實作第一期；API 見 [docs/api/usecases.md](docs/api/usecases.md)，驗收步驟見 [驗收教程](docs/acceptance-guide.md) 的 U 節。
