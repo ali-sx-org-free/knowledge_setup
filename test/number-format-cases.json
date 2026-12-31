@@ -1,0 +1,476 @@
+{
+  "schemaVersion": 1,
+  "locale": "zh-CN",
+  "description": "虚构展览数据的单元格显示测试用例。模式含义见需求文档第 7 节。",
+  "cases": [
+    {
+      "id": "F01",
+      "column": "展馆编码",
+      "raw": "00073",
+      "mode": "auto",
+      "expected": "00073"
+    },
+    {
+      "id": "F02",
+      "column": "预算金额_元",
+      "raw": "258700000.000000",
+      "mode": "auto",
+      "expected": "2.59 亿元"
+    },
+    {
+      "id": "F03",
+      "column": "展陈费用_元",
+      "raw": "3684200.500000",
+      "mode": "auto",
+      "expected": "368.42 万元"
+    },
+    {
+      "id": "F04",
+      "column": "材料费_元",
+      "raw": "1250.400000",
+      "mode": "auto",
+      "expected": "1,250.40 元"
+    },
+    {
+      "id": "F05",
+      "column": "预算调整_元",
+      "raw": "-15680.000000",
+      "mode": "auto",
+      "expected": "-1.57 万元"
+    },
+    {
+      "id": "F06",
+      "column": "到场率",
+      "raw": "0.087654",
+      "mode": "auto",
+      "expected": "8.77%"
+    },
+    {
+      "id": "F07",
+      "column": "费用占比",
+      "raw": "0.326700",
+      "mode": "auto",
+      "expected": "32.67%"
+    },
+    {
+      "id": "F08",
+      "column": "同比差_百分点",
+      "raw": "1.2500",
+      "mode": "auto",
+      "expected": "1.25 个百分点"
+    },
+    {
+      "id": "F09",
+      "column": "参观人次",
+      "raw": "23456.0000",
+      "mode": "auto",
+      "expected": "23,456"
+    },
+    {
+      "id": "F10",
+      "column": "布展天数",
+      "raw": "3.5",
+      "mode": "auto",
+      "expected": "3.50 天"
+    },
+    {
+      "id": "F11",
+      "column": "测量值",
+      "raw": "0.3750",
+      "mode": "auto",
+      "expected": "0.3750"
+    },
+    {
+      "id": "F12",
+      "column": "场次日期",
+      "raw": "2034-05-01",
+      "mode": "auto",
+      "expected": "2034-05-01"
+    },
+    {
+      "id": "F13",
+      "column": "开放时长_分钟",
+      "raw": "120",
+      "mode": "auto",
+      "expected": "120.00 分钟"
+    },
+    {
+      "id": "F14",
+      "column": "备注",
+      "raw": "虚构场次甲",
+      "mode": "auto",
+      "expected": "虚构场次甲"
+    },
+    {
+      "id": "M01",
+      "column": "金额_元",
+      "raw": "0.0000",
+      "mode": "auto",
+      "expected": "0"
+    },
+    {
+      "id": "M02",
+      "column": "金额_元",
+      "raw": "-0.0000",
+      "mode": "auto",
+      "expected": "0"
+    },
+    {
+      "id": "M03",
+      "column": "金额_元",
+      "raw": "1.005",
+      "mode": "auto",
+      "expected": "1.01 元"
+    },
+    {
+      "id": "M04",
+      "column": "金额_元",
+      "raw": "-1.005",
+      "mode": "auto",
+      "expected": "-1.01 元"
+    },
+    {
+      "id": "M05",
+      "column": "金额_元",
+      "raw": "9999.994",
+      "mode": "auto",
+      "expected": "9,999.99 元"
+    },
+    {
+      "id": "M06",
+      "column": "金额_元",
+      "raw": "9999.995",
+      "mode": "auto",
+      "expected": "1.00 万元"
+    },
+    {
+      "id": "M07",
+      "column": "金额_元",
+      "raw": "10000",
+      "mode": "auto",
+      "expected": "1.00 万元"
+    },
+    {
+      "id": "M08",
+      "column": "金额_元",
+      "raw": "99999999.99",
+      "mode": "auto",
+      "expected": "1.00 亿元"
+    },
+    {
+      "id": "M09",
+      "column": "金额_元",
+      "raw": "100000000",
+      "mode": "auto",
+      "expected": "1.00 亿元"
+    },
+    {
+      "id": "M10",
+      "column": "金额_元",
+      "raw": "-100000000",
+      "mode": "auto",
+      "expected": "-1.00 亿元"
+    },
+    {
+      "id": "M11",
+      "column": "金额_元",
+      "raw": "0.003",
+      "mode": "auto",
+      "expected": "<0.01 元"
+    },
+    {
+      "id": "M12",
+      "column": "金额_元",
+      "raw": "-0.003",
+      "mode": "auto",
+      "expected": "-0.01 元 < 值 < 0 元"
+    },
+    {
+      "id": "M13",
+      "column": "预算金额（万元）",
+      "raw": "12345",
+      "mode": "auto",
+      "expected": "1.23 亿元"
+    },
+    {
+      "id": "M14",
+      "column": "预算金额_亿元",
+      "raw": "0.0002",
+      "mode": "auto",
+      "expected": "2.00 万元"
+    },
+    {
+      "id": "M15",
+      "column": "预算金额_美元",
+      "raw": "12500.0000",
+      "mode": "auto",
+      "expected": "12500.0000"
+    },
+    {
+      "id": "R01",
+      "column": "到场率",
+      "raw": "0.084",
+      "mode": "auto",
+      "expected": "8.40%"
+    },
+    {
+      "id": "R02",
+      "column": "到场率",
+      "raw": "8.4%",
+      "mode": "auto",
+      "expected": "8.40%"
+    },
+    {
+      "id": "R03",
+      "column": "完成度_百分数",
+      "raw": "8.4",
+      "mode": "auto",
+      "expected": "8.40%"
+    },
+    {
+      "id": "R04",
+      "column": "达成率",
+      "raw": "1.25",
+      "mode": "auto",
+      "expected": "125.00%"
+    },
+    {
+      "id": "R05",
+      "column": "到场率",
+      "raw": "0.00001",
+      "mode": "auto",
+      "expected": "<0.01%"
+    },
+    {
+      "id": "R06",
+      "column": "增长率",
+      "raw": "-0.00001",
+      "mode": "auto",
+      "expected": "-0.01% < 值 < 0%"
+    },
+    {
+      "id": "R07",
+      "column": "到场率",
+      "raw": "0.0000",
+      "mode": "auto",
+      "expected": "0%"
+    },
+    {
+      "id": "R08",
+      "column": "到场率",
+      "raw": "0.0001",
+      "mode": "auto",
+      "expected": "0.01%"
+    },
+    {
+      "id": "R09",
+      "column": "同比差_百分点",
+      "raw": "-2.5",
+      "mode": "auto",
+      "expected": "-2.50 个百分点"
+    },
+    {
+      "id": "R10",
+      "column": "变化率（%）",
+      "raw": "-5.6",
+      "mode": "auto",
+      "expected": "-5.60%"
+    },
+    {
+      "id": "Q01",
+      "column": "展品数量",
+      "raw": "1234.5600",
+      "mode": "auto",
+      "expected": "1,234.56"
+    },
+    {
+      "id": "Q02",
+      "column": "参观人次",
+      "raw": "9007199254740993",
+      "mode": "auto",
+      "expected": "9,007,199,254,740,993"
+    },
+    {
+      "id": "Q03",
+      "column": "耗时_秒",
+      "raw": "72.655",
+      "mode": "auto",
+      "expected": "72.66 秒"
+    },
+    {
+      "id": "Q04",
+      "column": "开放时长_小时",
+      "raw": "1.5",
+      "mode": "auto",
+      "expected": "1.50 小时"
+    },
+    {
+      "id": "N01",
+      "column": "金额_元",
+      "raw": "",
+      "mode": "auto",
+      "expected": "—"
+    },
+    {
+      "id": "N02",
+      "column": "到场率",
+      "raw": "   ",
+      "mode": "auto",
+      "expected": "—"
+    },
+    {
+      "id": "N03",
+      "column": "参观人次",
+      "raw": "NULL",
+      "mode": "auto",
+      "expected": "—"
+    },
+    {
+      "id": "N04",
+      "column": "备注",
+      "raw": "NULL",
+      "mode": "auto",
+      "expected": "NULL"
+    },
+    {
+      "id": "T01",
+      "column": "展馆编码",
+      "raw": "000000000000000000073",
+      "mode": "auto",
+      "expected": "000000000000000000073"
+    },
+    {
+      "id": "T02",
+      "column": "日期",
+      "raw": "20340501",
+      "mode": "auto",
+      "expected": "20340501"
+    },
+    {
+      "id": "T03",
+      "column": "频率",
+      "raw": "12.00",
+      "mode": "auto",
+      "expected": "12.00"
+    },
+    {
+      "id": "T04",
+      "column": "汇率",
+      "raw": "0.8800",
+      "mode": "auto",
+      "expected": "0.8800"
+    },
+    {
+      "id": "T05",
+      "column": "时长",
+      "raw": "3.50",
+      "mode": "auto",
+      "expected": "3.50"
+    },
+    {
+      "id": "T06",
+      "column": "变化",
+      "raw": "0.0600",
+      "mode": "auto",
+      "expected": "0.0600"
+    },
+    {
+      "id": "T07",
+      "column": "收入",
+      "raw": "23400.00",
+      "mode": "auto",
+      "expected": "23400.00"
+    },
+    {
+      "id": "T08",
+      "column": "预算金额_元",
+      "raw": "12元起",
+      "mode": "auto",
+      "expected": "12元起"
+    },
+    {
+      "id": "T09",
+      "column": "金额_元",
+      "raw": "1e-3",
+      "mode": "auto",
+      "expected": "1e-3"
+    },
+    {
+      "id": "T10",
+      "column": "展馆ID",
+      "raw": "000073",
+      "mode": "auto",
+      "expected": "000073"
+    },
+    {
+      "id": "T11",
+      "column": "备注",
+      "raw": "<展品>",
+      "mode": "auto",
+      "expected": "<展品>"
+    },
+    {
+      "id": "T12",
+      "column": "版本号",
+      "raw": "001.20",
+      "mode": "auto",
+      "expected": "001.20"
+    },
+    {
+      "id": "U01",
+      "column": "预算金额_元",
+      "raw": "258700000.000000",
+      "mode": "yuanToWan",
+      "expected": "25,870.00 万元"
+    },
+    {
+      "id": "U02",
+      "column": "测量值",
+      "raw": "0.3750",
+      "mode": "ratio",
+      "expected": "37.50%"
+    },
+    {
+      "id": "U03",
+      "column": "测量值",
+      "raw": "8.4",
+      "mode": "percent",
+      "expected": "8.40%"
+    },
+    {
+      "id": "U04",
+      "column": "到场率",
+      "raw": "0.326700",
+      "mode": "text",
+      "expected": "0.326700"
+    },
+    {
+      "id": "U05",
+      "column": "预算金额_元",
+      "raw": "258700000.000000",
+      "mode": "raw",
+      "expected": "258700000.000000"
+    },
+    {
+      "id": "U06",
+      "column": "到场率",
+      "raw": "  0.08400 ",
+      "mode": "raw",
+      "expected": "  0.08400 "
+    },
+    {
+      "id": "U07",
+      "column": "金额_元",
+      "raw": "99999999.99",
+      "mode": "yuanToWan",
+      "expected": "10,000.00 万元"
+    },
+    {
+      "id": "U08",
+      "column": "金额_元",
+      "raw": "5.00",
+      "mode": "yuanToWan",
+      "expected": "<0.01 万元"
+    }
+  ]
+}

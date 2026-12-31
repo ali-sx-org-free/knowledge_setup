@@ -16,7 +16,7 @@ import { usecaseArticleHtml, usecasePrintHtml, mountUsecaseView, usecaseTrailHtm
 import { classicArticleHtml, mountClassicView } from './usecase-classic.js';
 import { defaultStyle, styleOf } from './usecase-style.js';
 import { isUsecaseTpl, trustPanel, pathSubjectsPanel, hierarchyPanel, usecaseNotes, bindUsecaseActions, traceCardDialog, settleHtml, settleKeys, loadSettle, nestingPublishHtml, withUsecasesPicked, usecaseListBrief, USECASE_TOOLS, usecaseTool, parsePanelHtml, previewUsecase } from './usecases.js';
-import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, filePreviewHtml, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
+import { initFiles, registerFilePages, fileRefResolve, bindFileCards, uploadCsv, isCsvFile, docFilesPanel, fileUpdatesHtml, attachmentPlanHtml, editorFilesHtml, versionPicker, fileListRow, renderFilePreview, registerCsvDialog, fileLinkRow, fileBadge, uploadToast } from './files.js';
 
 let ctx = null;
 const me = () => ctx?.me() || null;
@@ -853,7 +853,7 @@ async function pageLibrary() {
     const id = st.sel;
     if (id && files.some(f => f.id === id)) {
       box.innerHTML = `<div class="panel-body muted">${t('載入中…')}</div>`;
-      try { const html = await filePreviewHtml(id); if (st.sel === id) { box.innerHTML = html; } } catch (err) { box.innerHTML = `<div class="panel-body"><p class="notice warn">${esc(err.message)}</p></div>`; }
+      try { await renderFilePreview(box, id, () => st.sel === id); } catch (err) { box.innerHTML = `<div class="panel-body"><p class="notice warn">${esc(err.message)}</p></div>`; }
       return;
     }
     if (!id || !items.some(d => d.id === id)) { box.innerHTML = `<div class="panel-body docs-preview-empty"><span class="nav-icon">${icon('doc')}</span><p class="muted">${t('點選一篇文檔或一個附件，在這裡看摘要、欄位、依據它的知識和目錄；附件看前幾行和引用它的文檔。')}</p></div>`; return; }
@@ -885,6 +885,7 @@ async function pageLibrary() {
         <div class="actions"><a class="button${reviewable(d) ? '' : ' primary'}" href="#doc/${esc(d.id)}" data-open-doc>${t('打開')}</a>${d.revision ? `<a class="button" href="#doc/${esc(d.id)}?diff=draft" data-open-doc>${t('查看修訂差異')}</a>` : ''}</div>
       </div>`;
       $('.preview-text', box)?.addEventListener('toggle', e => local.set('docs.previewBody', e.target.open));
+      bindFileCards($('.preview-prose', box), () => d.refs);
       mountCharts($('.preview-prose', box), { docId: d.id, refs: d.refs, files: d.files, draft: !d.version });
       if (d.usecase) mountUsecaseView($('[data-ucv]', box), { view: d.usecase, fields: d.fields, id: d.id, title: d.title, compact: true });
     } catch (err) { box.innerHTML = `<div class="panel-body"><p class="notice warn">${esc(err.message)}</p></div>`; }
@@ -1671,7 +1672,7 @@ async function pageDoc({ param }) {
 
   if (extractable) bindSelectionExtract(d);
   if (canWrite()) qaMembershipHtml(d.id).then(html => { const el = $('#qa-membership'); if (el) el.innerHTML = html; });
-  bindFileCards($('#doc-prose'));
+  bindFileCards($('#doc-prose'), () => d.refs);
   // 交互圖表（docs/design/interactive-charts.md）：已發布的版本固定讀發布時記下的附件版本，草稿讀發布時會用的版本
   const chartOpts = { docId: d.id, refs: d.refs, files: d.files, draft: !historical && (draftMode || !d.version), historical, cache: chartCache() };
   mountCharts($('#doc-prose'), chartOpts);
@@ -1927,7 +1928,7 @@ async function pageEdit({ param }) {
   };
   const renderForm = d => {
     $('#ed-main').innerHTML = form(d);
-    bindFileCards($('#md-preview'));
+    bindFileCards($('#md-preview'), () => state.refs);
     renderPreview();
     loadAssets();
   };

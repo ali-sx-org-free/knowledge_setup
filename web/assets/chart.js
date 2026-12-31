@@ -4,7 +4,11 @@
 // 介面文字經 t()；標題、分類名稱、原碼來自配置和 CSV，一律轉義後按文字顯示。
 import { esc, pill } from './core.js';
 import { t, locale } from './i18n.js';
-import { parseCsv } from './csv.js';
+import { parseCsv, columnName } from './csv.js';
+import { measureFormat, formatMeasure, sayCell, unitText } from './number-format.js';
+import { formatScope, columnFormats } from './format-prefs.js';
+import { viewSwitch, ruleText, tipRows } from './csv-table.js';
+import { bindTips, bindRoving, tableMove } from './value-tip.js';
 import {
   parseChartConfig, findChartBlocks, chartSource, buildChart, chartView, defaultSelection, pickFirst, percent, problemText, isSoft,
   dayRanges, fmtMonth, fmtDay, fmtDate, CHART_LANG, CHART_LIMITS, COLOR_SLOTS
@@ -12,6 +16,7 @@ import {
 
 const enc = encodeURIComponent;
 const num = n => Number(n).toLocaleString('en-US');
+const FIG = '[data-fig]';
 export const sayProblem = p => { const { key, params } = problemText(p); return t(key, params); };
 export const chartName = x => (x.empty ? t('未填寫（空值）') : x.label);
 let seq = 0;
@@ -22,13 +27,14 @@ function decode(buf) {
 }
 
 /**
- * 一頁（或一次編輯會話）共用的快取：附件的某一版 → 解析好的 CSV；配置 + 附件版本 → 索引；每個圖表目前的選擇。
+ * 一頁（或一次編輯會話）共用的快取：附件的某一版 → 解析好的 CSV；配置 + 附件版本 → 索引；每個圖表目前的選擇，以及是不是在看原值。
  */
 export function chartCache() {
   const files = new Map();
   const built = new Map();
   return {
     state: new Map(),
+    raw: new Map(),
     file(url) {
       if (!files.has(url)) {
         const p = fetch(url, { credentials: 'same-origin', headers: { 'accept-language': locale() } }).then(async r => {
@@ -110,12 +116,22 @@ export class Chart {
     if (!this.source) return fail(root, t('圖表「{title}」的數據不能顯示：附件不存在，或你沒有權限。', { title: config.title || t('未命名') }), null, this.edit);
     root.innerHTML = `<div class="kbc-head"><h3>${esc(this.title)}</h3></div><p class="muted small kbc-loading">${esc(t('載入中…'))}</p>`;
     try {
-      const { problems, problemCount, index } = await this.cache.build(chartUrl(config.attachment, this.source, this.ref), this.text, config);
+      const url = chartUrl(config.attachment, this.source, this.ref);
+      const { problems, problemCount, index } = await this.cache.build(url, this.text, config);
+      this.format = this.measureFormat((await this.cache.file(url)).records[0]?.cells || []);
       return this.show({ problems, problemCount, index });
     } catch (err) {
       const denied = err?.status === 403 || err?.status === 404;
       return fail(root, denied ? t('圖表「{title}」的數據不能顯示：附件不存在，或你沒有權限。', { title: this.title }) : t('圖表「{title}」的數據載入失敗。', { title: this.title }), null, this.edit, denied ? null : () => this.start());
     }
+  }
+
+  /** 度量怎麼顯示：讀者在附件頁對這一列、這一版設過的格式也算。表頭和附件頁的一樣，空的列名用 A、B、C。 */
+  measureFormat(header) {
+    const { source, ref, config } = this;
+    const names = header.map((c, i) => c || columnName(i));
+    const sets = columnFormats(formatScope({ fileId: config.attachment, version: source.version, pending: source.pending, etag: ref?.pendingEtag, header: names }));
+    return measureFormat(config.measure, sets[names.indexOf(config.measure.column)]);
   }
 
   show({ problems, problemCount, index }) {
@@ -131,6 +147,7 @@ export class Chart {
     // 編輯預覽重畫、打印時沿用讀者目前的選擇（數據或配置變了、選擇已經不存在時回到預設值）
     const kept = this.stateKey === null ? null : this.cache.state.get(this.stateKey);
     if (kept && (kept.path[0] === undefined || index.root.children.get(kept.path[0])?.children.has(kept.path[1]))) this.sel = kept;
+    this.raw = this.cache.raw.get(this.stateKey) || false;
     this.root.classList.remove('kbc-failed');
     // 播報用的區域一直留著（跟著重畫的話讀屏不會念）
     this.root.innerHTML = '<div class="kbc-body"></div><p class="sr-only" role="status"></p>';
@@ -144,6 +161,9 @@ export class Chart {
     if (!this.bound) {
       this.root.addEventListener('focusin', () => { this.closed = false; this.showTip(this.focusDay()); });
       this.root.addEventListener('focusout', () => this.showTip(null));
+      bindTips(this.root, FIG, el => this.figTip(el));
+      bindRoving(this.root, `.kbc-items ${FIG}`, (el, key) => ({ ArrowLeft: el.previousElementSibling, ArrowUp: el.previousElementSibling, ArrowRight: el.nextElementSibling, ArrowDown: el.nextElementSibling, Home: el.parentElement.firstElementChild, End: el.parentElement.lastElementChild }[key]));
+      bindRoving(this.root, `td${FIG}`, tableMove(FIG));
       this.bound = true;
     }
     this.render();
@@ -176,6 +196,13 @@ export class Chart {
   }
 
   onClick(e) {
+    const way = e.target.closest('[data-num-view]');
+    if (way) {
+      this.raw = way.dataset.numView === 'raw';
+      if (this.stateKey !== null) this.cache.raw.set(this.stateKey, this.raw);
+      this.render();
+      return;
+    }
     const b = e.target.closest('[data-k]');
     if (!b) return;
     const k = b.dataset.k;
@@ -204,15 +231,45 @@ export class Chart {
   /** 分母的說法：甲館 › 一區。 */
   pathText(v = this.view) { return [v.l1, v.l2].filter(Boolean).map(chartName).join(' › '); }
   dayText(day) { return fmtDate(day, locale()); }
-  count(n) { return this.config.measure.unit ? `${num(n)} ${this.config.measure.unit}` : num(n); }
+  /** 合計的原樣：沒有縮放、沒有千分位，帶基礎單位。 */
+  plain(n) { return `${n}${unitText(this.format.base, t)}`; }
+  count(n) { return this.raw ? this.plain(n) : sayCell(formatMeasure(n, this.format), t); }
+  /** 提示裡用的：縮放過單位的後面補上完整的數字，例如 1.23 萬元（12345 元）。 */
+  exact(n) { const { rule, base } = this.format; return !this.raw && n && rule.kind === 'money' && formatMeasure(n, this.format).unit !== base ? t('{a}（{b}）', { a: this.count(n), b: this.plain(n) }) : this.count(n); }
+  /** 表格的儲存格：數量不重複寫單位。 */
+  cell(n) { return this.raw ? String(n) : ['count', 'text'].includes(this.format.rule.kind) ? sayCell({ ...formatMeasure(n, this.format), unit: null }, t) : this.count(n); }
+
+  /** 看原值：圖上的數字都是 CSV 很多行的合計，寫明是哪一列、合計多少、比例的分子和分母；不冒充某一格的原值。 */
+  figTip(el) {
+    const v = this.view;
+    const [kind, a, b] = el.dataset.fig.split(':');
+    const month = v.day ? t('佔當日') : t('佔全月');
+    const share = (label, n, d) => [label, d ? `${n} ÷ ${d} = ${percent(n, d)}` : t('分母是 0，不能計算')];
+    let n;
+    let shares = [];
+    if (kind === 'day') { n = v.whole; shares = [share(t('佔全月'), n, v.monthTotal)]; }
+    if (kind === 'l1') { n = v.l1.n; shares = [share(month, n, v.l1.base)]; }
+    if (kind === 'l2') { n = v.l2.n; shares = [share(t('佔{name}', { name: chartName(v.l1) }), n, v.l2.base), share(month, n, v.l2.whole)]; }
+    if (kind === 'item') { const x = v.items[a]; n = x.n; shares = [share(t('佔{name}', { name: chartName(v.l2) }), n, x.base), share(month, n, x.whole)]; }
+    if (kind === 'cell') {
+      const row = v.bars[a];
+      n = b === 'path' ? row.total : b === 'all' ? row.dayTotal : row.parts[b];
+      if (b !== 'path' && b !== 'all') shares = [share(t('佔{name}', { name: chartName(v.l2) }), n, row.total)];
+    }
+    const { rule } = this.format;
+    return { raw: String(n), html: tipRows([[t('列'), this.config.measure.column], [t('原始合計'), this.plain(n), 'value-tip-raw'], this.raw ? null : [t('顯示'), this.count(n)], [t('格式'), `${ruleText(rule)}${rule.manual ? t('（手動設置）') : ''}`], ...shares, [t('說明'), t('CSV 中符合條件的行加總，不是單一儲存格')]]) };
+  }
 
   render() {
     const v = (this.view = chartView(this.index, this.sel));
-    const focus = this.root.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+    const at = this.root.contains(document.activeElement) ? document.activeElement.dataset : {};
+    const focus = ['k', 'numView', 'fig'].filter(k => at[k]).map(k => `[data-${{ k: 'k', numView: 'num-view', fig: 'fig' }[k]}="${CSS.escape(at[k])}"]`)[0];
+    const { scrollLeft = 0, scrollTop = 0 } = this.root.querySelector('.kbc-scroll') || {};
     this.tableOpen = this.root.querySelector('.kbc-table')?.open ?? this.tableOpen;
     this.body.innerHTML = v.l1 ? this.headHtml(v) + this.controlsHtml(v) + this.itemsHtml(v) + this.plotHtml(v) + this.tableHtml(v) + this.footHtml(v) : `${this.headHtml(v)}<p class="kbc-empty">${esc(t('{month} 沒有記錄。', { month: fmtMonth(this.config.month, locale()) }))}</p>${this.footHtml(v)}`;
     // 整塊重畫後焦點留在原來的控件上
-    if (focus) this.root.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+    if (focus) this.root.querySelector(focus)?.focus({ preventScroll: true });
+    this.root.querySelector('.kbc-scroll')?.scrollTo(scrollLeft, scrollTop);
   }
 
   headHtml(v) {
@@ -226,7 +283,7 @@ export class Chart {
     if (this.config.coverage) notes.push(t('作者寫明數據涵蓋 {from}–{to}：這段時間裡沒有記錄的日期按 0 計。', { from: fmtDay(this.config.coverage.from, locale()), to: fmtDay(this.config.coverage.to, locale()) }));
     const lost = this.problems.find(p => p.code === 'default_missing');
     if (lost) notes.push(sayProblem(lost));
-    return `<div class="kbc-head"><div><h3>${esc(this.title)}</h3>${v.l1 ? `<p class="kbc-sub">${esc(t('{n} 個{name}', { n: v.groups, name: d1.label }))} · ${esc(t('{n} 個{a}與{b}組合', { n: v.pairs, a: d1.label, b: d2.label }))}</p>` : ''}</div><div class="kbc-side"><strong>${esc(fmtMonth(this.config.month, locale()))}</strong>${v.l1 && !this.isDefault ? `<button type="button" class="text-btn" data-k="reset">${esc(t('恢復預設'))}</button>` : ''}${this.edit ? `<button type="button" class="text-btn" data-k="edit">${esc(t('修改設定'))}</button>` : ''}</div></div>${notes.map(n => `<p class="kbc-note">${esc(n)}</p>`).join('')}`;
+    return `<div class="kbc-head"><div><h3>${esc(this.title)}</h3>${v.l1 ? `<p class="kbc-sub">${esc(t('{n} 個{name}', { n: v.groups, name: d1.label }))} · ${esc(t('{n} 個{a}與{b}組合', { n: v.pairs, a: d1.label, b: d2.label }))}</p>` : ''}</div><div class="kbc-side"><strong>${esc(fmtMonth(this.config.month, locale()))}</strong>${v.l1 ? viewSwitch(this.raw) : ''}${v.l1 && !this.isDefault ? `<button type="button" class="text-btn" data-k="reset">${esc(t('恢復預設'))}</button>` : ''}${this.edit ? `<button type="button" class="text-btn" data-k="edit">${esc(t('修改設定'))}</button>` : ''}</div></div>${notes.map(n => `<p class="kbc-note">${esc(n)}</p>`).join('')}`;
   }
 
   controlsHtml(v) {
@@ -237,7 +294,7 @@ export class Chart {
     const value = n => `<b class="kbc-n">${esc(none ? t('無數據') : this.count(n))}</b>`;
     const suffix = b => (b.state === 'missing' ? ` · ${t('無數據')}` : b.state === 'zero' ? ` · ${t('當日總量為 0')}` : '');
     const opt = (list, cur) => list.map((x, i) => `<option value="${i}"${x.code === cur ? ' selected' : ''}>${esc(chartName(x))}${x.unknown ? esc(t('（待確認）')) : ''} · ${none ? esc(t('無數據')) : percent(x.n, x.base)}</option>`).join('');
-    const row = (k, label, options, cur, rest) => `<div class="kbc-row"><label for="${this.uid}-${k}">${esc(label)}</label><select id="${this.uid}-${k}" data-k="${k}">${options}</select><span class="kbc-print">${esc(cur)}</span><div class="kbc-figs">${rest}</div></div>`;
+    const row = (k, label, options, cur, rest) => `<div class="kbc-row"><label for="${this.uid}-${k}">${esc(label)}</label><select id="${this.uid}-${k}" data-k="${k}">${options}</select><span class="kbc-print">${esc(cur)}</span><div class="kbc-figs"${none ? '' : ` data-fig="${k}" tabindex="0" role="group" aria-label="${esc(label)}"`}>${rest}</div></div>`;
     const days = `<option value=""${v.day ? '' : ' selected'}>${esc(t('全月'))}</option>${v.bars.map(b => `<option value="${b.day}"${b.day === v.day ? ' selected' : ''}>${esc(this.dayText(b.day) + suffix(b))}</option>`).join('')}`;
     const unk = x => (x.unknown ? ` ${pill(t('待確認'), 'amber')}` : '');
     return `<div class="kbc-controls">
@@ -257,7 +314,7 @@ export class Chart {
   itemsHtml(v) {
     const none = v.dayState === 'missing';
     const [, d2, d3] = this.config.dimensions;
-    const items = v.items.map(x => `<li><div class="kbc-item-name">${this.swatch(x.slot)}<span>${esc(chartName(x))}</span>${x.unknown ? pill(t('待確認'), 'amber') : ''}</div><b class="kbc-pct">${none ? '—' : percent(x.n, x.base)}</b><span>${esc(none ? t('無數據') : this.count(x.n))}</span><small>${esc(v.day ? t('佔當日') : t('佔全月'))} ${none ? '—' : percent(x.n, x.whole)}</small></li>`).join('');
+    const items = v.items.map((x, i) => `<li${none ? '' : ` data-fig="item:${i}" tabindex="${i ? -1 : 0}"`}><div class="kbc-item-name">${this.swatch(x.slot)}<span>${esc(chartName(x))}</span>${x.unknown ? pill(t('待確認'), 'amber') : ''}</div><b class="kbc-pct">${none ? '—' : percent(x.n, x.base)}</b><span>${esc(none ? t('無數據') : this.count(x.n))}</span><small>${esc(v.day ? t('佔當日') : t('佔全月'))} ${none ? '—' : percent(x.n, x.whole)}</small></li>`).join('');
     return `<div class="kbc-bar"><h4>${esc(t('{a}佔所選{b}的比例', { a: d3.label, b: d2.label }))}</h4><span>${esc(v.day ? fmtDay(v.day, locale()) : t('全月'))}</span></div><ul class="kbc-items">${items}</ul>`;
   }
 
@@ -265,8 +322,8 @@ export class Chart {
   dayDetail(b) {
     if (b.state === 'missing') return { lines: [], note: t('無數據：這一天不在數據裡') };
     if (b.state === 'zero') return { lines: [], note: t('當日總量為 0') };
-    const base = t('分母：{path} 當日 {n}', { path: this.pathText(), n: this.count(b.total) });
-    return { lines: this.view.items.map((x, i) => ({ x, n: b.parts[i], pct: percent(b.parts[i], b.total) })), note: b.state === 'path_zero' ? `${t('{path} 當日 0，全部分類當日 {n}', { path: this.pathText(), n: this.count(b.dayTotal) })}` : `${base}${t('；')}${t('佔當日全部 {pct}', { pct: percent(b.total, b.dayTotal) })}` };
+    const base = t('分母：{path} 當日 {n}', { path: this.pathText(), n: this.exact(b.total) });
+    return { lines: this.view.items.map((x, i) => ({ x, n: b.parts[i], pct: percent(b.parts[i], b.total) })), note: b.state === 'path_zero' ? `${t('{path} 當日 0，全部分類當日 {n}', { path: this.pathText(), n: this.exact(b.dayTotal) })}` : `${base}${t('；')}${t('佔當日全部 {pct}', { pct: percent(b.total, b.dayTotal) })}` };
   }
 
   plotHtml(v) {
@@ -304,7 +361,7 @@ export class Chart {
     const col = day && this.root.querySelector(`.kbc-day[data-day="${day}"]`);
     if (!col) { box.hidden = true; return; }
     const d = this.dayDetail(this.view.bars[this.index.days.indexOf(day)]);
-    box.innerHTML = `<strong>${esc(this.dayText(day))}</strong>${d.lines.length ? `<div class="kbc-tip-rows">${d.lines.map(l => `${this.swatch(l.x.slot)}<b>${esc(l.pct)}</b><span>${esc(this.count(l.n))}</span><span>${esc(chartName(l.x))}</span>`).join('')}</div>` : ''}<p>${esc(d.note)}</p>`;
+    box.innerHTML = `<strong>${esc(this.dayText(day))}</strong>${d.lines.length ? `<div class="kbc-tip-rows">${d.lines.map(l => `${this.swatch(l.x.slot)}<b>${esc(l.pct)}</b><span>${esc(this.exact(l.n))}</span><span>${esc(chartName(l.x))}</span>`).join('')}</div>` : ''}<p>${esc(d.note)}</p>`;
     box.hidden = false;
     // 放在柱子旁邊空的一側，不擋住這根柱子；兩側都放不下（窄屏）時放到圖的上方
     const plot = box.parentElement.getBoundingClientRect();
@@ -319,11 +376,13 @@ export class Chart {
 
   tableHtml(v) {
     const [, d2, d3] = this.config.dimensions;
-    const rows = v.bars.map(b => {
+    let first = true;
+    const td = (i, k, n, more = '') => { const tab = first ? 0 : -1; first = false; return `<td data-fig="cell:${i}:${k}" tabindex="${tab}">${esc(this.cell(n))}${more}</td>`; };
+    const rows = v.bars.map((b, i) => {
       const text = b.state === 'missing' ? t('無數據') : b.state === 'zero' ? t('當日總量為 0') : null;
-      return `<tr${b.day === v.day ? ' class="is-on"' : ''}><th scope="row">${esc(this.dayText(b.day))}</th>${text ? `<td colspan="${v.items.length + 2}" class="muted">${esc(text)}</td>` : `${b.parts.map(p => `<td>${num(p)}<small>${percent(p, b.total)}</small></td>`).join('')}<td>${num(b.total)}</td><td>${num(b.dayTotal)}</td>`}</tr>`;
+      return `<tr${b.day === v.day ? ' class="is-on"' : ''}><th scope="row">${esc(this.dayText(b.day))}</th>${text ? `<td colspan="${v.items.length + 2}" class="muted">${esc(text)}</td>` : `${b.parts.map((p, k) => td(i, k, p, `<small>${percent(p, b.total)}</small>`)).join('')}${td(i, 'path', b.total)}${td(i, 'all', b.dayTotal)}`}</tr>`;
     }).join('');
-    return `<details class="kbc-table"${this.tableOpen ? ' open' : ''}><summary>${esc(t('用表格看每日數值'))}</summary><div class="kbc-scroll"><table><thead><tr><th>${esc(t('日期'))}</th>${v.items.map(x => `<th>${esc(chartName(x))}</th>`).join('')}<th>${esc(t('所選{name}合計', { name: d2.label }))}</th><th>${esc(t('當日合計'))}</th></tr></thead><tbody>${rows}</tbody></table></div><p class="kbc-hint">${esc(t('百分比的分母是所選{b}當日的合計；{a}各項相加為 100%。', { a: d3.label, b: d2.label }))}</p></details>`;
+    return `<details class="kbc-table"${this.tableOpen ? ' open' : ''}><summary>${esc(t('用表格看每日數值'))}</summary><div class="kbc-scroll"><table><thead><tr><th>${esc(t('日期'))}</th>${v.items.map(x => `<th>${esc(chartName(x))}</th>`).join('')}<th>${esc(t('所選{name}合計', { name: d2.label }))}</th><th>${esc(t('當日合計'))}</th></tr></thead><tbody>${rows}</tbody></table></div><p class="kbc-hint">${esc(t('百分比的分母是所選{b}當日的合計；{a}各項相加為 100%。', { a: d3.label, b: d2.label }))}${this.raw && this.format.base ? esc(t('數值的單位：{unit}。', { unit: unitText(this.format.base, t).trim() })) : ''}</p></details>`;
   }
 
   footHtml() {
@@ -350,7 +409,7 @@ export async function printableCharts(html, o) {
 }
 
 /** 打印視窗的樣式：控件換成文字，保留標題、選中條件、數值和來源。 */
-export const CHART_PRINT_CSS = '.kbc{--kbc-1:#257de0;--kbc-2:#f47230;--kbc-3:#00b894;--kbc-4:#f2a600;--kbc-5:#ee7fac;--kbc-6:#008a17;--kbc-7:#6a4ce2;--kbc-8:#ec4647;--kbc-rest:#8a94a3;border:1px solid #d7dee8;border-radius:6px;padding:10px 14px;margin:12px 0;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}.kbc h3,.kbc h4,.kbc p{margin:0 0 4px}.kbc h4{font-size:13px}.kbc button.text-btn,.kbc select,.kbc-hint,.kbc-table,.kbc-tip,.kbc-dl,.kbc .sr-only{display:none}.kbc-head,.kbc-bar{display:flex;justify-content:space-between;gap:12px;margin-top:8px}.kbc-row{display:flex;gap:12px}.kbc-row label{min-width:72px;color:#64758b}.kbc-print{min-width:110px;font-weight:600}.kbc-figs{display:flex;gap:14px}.kbc-items{display:flex;flex-wrap:wrap;gap:6px 24px;list-style:none;padding:0;margin:6px 0}.kbc-items li{display:grid}.kbc-item-name{display:flex;gap:6px;align-items:center}.kbc-sw{display:inline-block;width:10px;height:10px;border-radius:2px}.kbc-plot{position:relative;padding-left:40px}.kbc-y{position:absolute;left:0;top:0;height:140px;display:flex;flex-direction:column;justify-content:space-between;font-size:10px;color:#64758b}.kbc-cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px}.kbc-day{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;border:0;background:none;padding:0;height:160px;font:inherit}.kbc-stack{flex:1;display:flex;flex-direction:column-reverse;gap:1px;width:100%;max-width:18px}.kbc-stack i{min-height:1px}.kbc-zero{font-size:9px;color:#64758b}.kbc-none,.kbc-key-none{display:inline-block;width:80%;max-width:14px;height:8px;background:repeating-linear-gradient(45deg,#b7c2d0 0 1px,#fff 1px 4px)}.kbc-key-none{width:14px;margin-right:4px}.kbc-x{height:20px;line-height:20px;font-size:9px}.kbc-day.is-on .kbc-x{font-weight:700;text-decoration:underline}.kbc-key{display:flex;gap:16px;font-size:11px;color:#64758b}.kbc-key b,.kbc-key u{margin-right:4px}.kbc-foot{font-size:11px;color:#64758b;margin-top:6px}.kbc-foot a{color:inherit}';
+export const CHART_PRINT_CSS = '.kbc{--kbc-1:#257de0;--kbc-2:#f47230;--kbc-3:#00b894;--kbc-4:#f2a600;--kbc-5:#ee7fac;--kbc-6:#008a17;--kbc-7:#6a4ce2;--kbc-8:#ec4647;--kbc-rest:#8a94a3;border:1px solid #d7dee8;border-radius:6px;padding:10px 14px;margin:12px 0;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}.kbc h3,.kbc h4,.kbc p{margin:0 0 4px}.kbc h4{font-size:13px}.kbc button.text-btn,.kbc .num-view,.kbc select,.kbc-hint,.kbc-table,.kbc-tip,.kbc-dl,.kbc .sr-only{display:none}.kbc-head,.kbc-bar{display:flex;justify-content:space-between;gap:12px;margin-top:8px}.kbc-row{display:flex;gap:12px}.kbc-row label{min-width:72px;color:#64758b}.kbc-print{min-width:110px;font-weight:600}.kbc-figs{display:flex;gap:14px}.kbc-items{display:flex;flex-wrap:wrap;gap:6px 24px;list-style:none;padding:0;margin:6px 0}.kbc-items li{display:grid}.kbc-item-name{display:flex;gap:6px;align-items:center}.kbc-sw{display:inline-block;width:10px;height:10px;border-radius:2px}.kbc-plot{position:relative;padding-left:40px}.kbc-y{position:absolute;left:0;top:0;height:140px;display:flex;flex-direction:column;justify-content:space-between;font-size:10px;color:#64758b}.kbc-cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px}.kbc-day{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;border:0;background:none;padding:0;height:160px;font:inherit}.kbc-stack{flex:1;display:flex;flex-direction:column-reverse;gap:1px;width:100%;max-width:18px}.kbc-stack i{min-height:1px}.kbc-zero{font-size:9px;color:#64758b}.kbc-none,.kbc-key-none{display:inline-block;width:80%;max-width:14px;height:8px;background:repeating-linear-gradient(45deg,#b7c2d0 0 1px,#fff 1px 4px)}.kbc-key-none{width:14px;margin-right:4px}.kbc-x{height:20px;line-height:20px;font-size:9px}.kbc-day.is-on .kbc-x{font-weight:700;text-decoration:underline}.kbc-key{display:flex;gap:16px;font-size:11px;color:#64758b}.kbc-key b,.kbc-key u{margin-right:4px}.kbc-foot{font-size:11px;color:#64758b;margin-top:6px}.kbc-foot a{color:inherit}';
 
 /** 正文裡對應的圖表圍欄（mountCharts 交給 onEdit 的 text、nth）。 */
 export const chartBlockOf = (md, { text, nth }) => findChartBlocks(md).filter(b => !b.nested && b.text.trim() === text.trim())[nth] || null;

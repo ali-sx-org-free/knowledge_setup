@@ -32,19 +32,19 @@ ui('數值和聯動：下拉與點柱子同步，換日保留路徑，換一級�
   // 點柱子 → 下拉跟著變，路徑保留
   await col(a, 2).click();
   assert.deepEqual(await rows(a), [['4 月 2 日（週五）', '24 行', '30.00%'], ['甲馆', '16 行', '66.67%'], ['一区', '8 行', '50.00%', '33.33%']]);
-  assert.deepEqual((await items(a)).map(x => x[1]), ['0.00%', '50.00%', '50.00%']);
+  assert.deepEqual((await items(a)).map(x => x[1]), ['0%', '50.00%', '50.00%']);
   assert.equal(await col(a, 2).getAttribute('aria-pressed'), 'true');
   assert.equal(await col(a, 1).getAttribute('aria-pressed'), 'false');
   // 下拉選日期 → 選中的柱子跟著變
   await a.locator('select[data-k=day]').selectOption('2032-04-03');
   assert.equal(await col(a, 3).getAttribute('aria-pressed'), 'true');
-  assert.deepEqual((await rows(a)).slice(1), [['甲馆', '0 行', '0.00%'], ['一区', '0 行', '—', '0.00%']]);
+  assert.deepEqual((await rows(a)).slice(1), [['甲馆', '0 行', '0%'], ['一区', '0 行', '—', '0%']]);
   assert.deepEqual((await items(a)).map(x => x[1]), ['—', '—', '—']);
   // 換一級 → 重選二級；末級跟著變
   await a.locator('select[data-k=day]').selectOption('2032-04-01');
   await a.locator('select[data-k=l1]').selectOption({ index: (await a.locator('select[data-k=l1] option').allTextContents()).findIndex(x => x.startsWith('乙馆')) });
   assert.deepEqual((await rows(a)).slice(1), [['乙馆', '20 行', '50.00%'], ['一区', '20 行', '100.00%', '50.00%']]);
-  assert.deepEqual((await items(a)).map(x => x[1]), ['0.00%', '0.00%', '100.00%']);
+  assert.deepEqual((await items(a)).map(x => x[1]), ['0%', '0%', '100.00%']);
   // 全月、恢復預設
   await a.locator('[data-k=month]').click();
   assert.deepEqual((await rows(a))[0], ['全月', '80 行', '100.00%']);
@@ -67,7 +67,7 @@ ui('零、無數據、當日總量為 0：柱子、下拉、提示和圖例都�
   assert.match(await text(c), /已提供 4 天的數據，缺 26 天（4 月 5 日–4 月 30 日）/);
   await col(c, 4).click();
   assert.match(await text(c), /4 月 4 日 當日總量為 0/);
-  assert.deepEqual((await rows(c)).slice(0, 2), [['4 月 4 日（週日）', '0 行', '0.00%'], ['甲馆', '0 行', '—']]);
+  assert.deepEqual((await rows(c)).slice(0, 2), [['4 月 4 日（週日）', '0 行', '0%'], ['甲馆', '0 行', '—']]);
   await col(c, 5).click();
   assert.match(await text(c), /4 月 5 日 無數據：這一天不在數據裡/);
   assert.deepEqual((await rows(c))[1], ['甲馆', '無數據', '—']);
@@ -91,13 +91,13 @@ ui('提示：滑鼠移上去、鍵盤聚焦都看得到各項數量、佔比和�
   const tip = c.locator('.kbc-tip');
   assert.ok(await tip.isHidden());
   await col(c, 2).hover();
-  assert.match(await text(tip), /4 月 2 日（週五）.*0\.00% 0 行 觸屏 50\.00% 4 行 按鍵 50\.00% 4 行 掃碼 分母：甲馆 › 一区 當日 8 行；佔當日全部 33\.33%/);
+  assert.match(await text(tip), /4 月 2 日（週五）.*0% 0 行 觸屏 50\.00% 4 行 按鍵 50\.00% 4 行 掃碼 分母：甲馆 › 一区 當日 8 行；佔當日全部 33\.33%/);
   await c.locator('.kbc-head h3').hover();
   assert.ok(await tip.isHidden());
   // 鍵盤：整張圖只有一個 Tab 停靠點
   assert.equal(await c.locator('.kbc-day[tabindex="0"]').count(), 1);
   await c.locator('select[data-k=l2]').focus();
-  await page.keyboard.press('Tab');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Tab'); // 二級的數字、末級清單（一個停靠點）、柱子
   assert.equal(await page.evaluate(() => document.activeElement.dataset.day), '2032-04-01');
   assert.match(await text(tip), /66\.67% 8 行 觸屏/);
   await page.keyboard.press('ArrowRight');

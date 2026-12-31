@@ -22,6 +22,7 @@ import { openFetchGrants, grantPicker, grantCountHtml, canHoldGrants, callersHtm
 import { answerHtml, valueCell, realtimeCard, realtimeCards, planHtml, needInputsHtml, needInputsPayload, fetchingHtml, invokeDialog, realtimeSectionHtml } from './fetch.js';
 import { inputText, readable } from './structured.js';
 import { openPalette, setupPalette } from './palette.js';
+import { setFormatUser } from './format-prefs.js';
 import { registerPublicQaPages, canSeePublicQa, qaMembershipHtml, publicQaDashboardPanel } from './public-qa.js';
 
 await initI18n();
@@ -1270,6 +1271,7 @@ async function render() {
 async function logout() {
   await post('/admin/api/logout').catch(() => {});
   me = null;
+  setFormatUser(null);
   showLogin();
 }
 
@@ -1282,6 +1284,7 @@ function showLogin() {
 async function boot() {
   try {
     me = await get('/admin/api/me');
+    setFormatUser(me?.id);
   } catch {
     me = null;
   }

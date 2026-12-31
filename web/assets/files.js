@@ -3,6 +3,7 @@
 // 介面文字經 t()；附件名稱、說明、CSV 內容按原文顯示。
 import { $, $$, esc, setHeading, toast, modal, showError, copy, get, post, patch, del, pill, fmtTime, ago, panel, field, input, select, textarea, formData, ApiError } from './core.js';
 import { t, tv, td, locale } from './i18n.js';
+import { CsvTable, mountMiniTable, viewSwitch, bindSwitch } from './csv-table.js';
 
 let ctx = null;
 const me = () => ctx?.me() || null;
@@ -58,13 +59,8 @@ export function fileRefResolve(id, r) {
   };
 }
 
-const miniTable = (data, { limit = 5 } = {}) => {
-  const rows = data.rows.slice(0, limit);
-  return `<div class="mini-table table-scroll"><table class="sheet-table"><thead><tr><th class="rn">#</th>${data.columns.map(c => `<th title="${esc(c)}">${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r, i) => `<tr><td class="rn">${data.offset + i + 1}</td>${data.columns.map((_, j) => `<td title="${esc(r[j] ?? '')}">${esc(r[j] ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${data.columns.length + 1}" class="empty-cell">${t('只有表頭，沒有數據行')}</td></tr>`}</tbody></table><div class="mini-foot">${esc(t('共 {n} 行，顯示前 {m} 行', { n: num(data.total), m: rows.length }))} · <a href="#file/${esc(data.id)}">${t('打開附件頁看全部')}</a></div></div>`;
-};
-
-/** 附件卡片的「展開預覽」：讀前 5 行（從未發布的附件讀待發布版本）。 */
-export function bindFileCards(root) {
+/** 附件卡片的「展開預覽」：讀前 5 行（從未發布的附件讀待發布版本）。refs() 是這一頁的引用資訊，用來認出待發布的是哪一份內容。 */
+export function bindFileCards(root, refs = () => null) {
   if (!root || root.dataset.fileCards) return;
   root.dataset.fileCards = '1';
   root.addEventListener('click', async e => {
@@ -81,7 +77,7 @@ export function bindFileCards(root) {
     box.innerHTML = `<p class="muted small">${t('載入中…')}</p>`;
     try {
       const data = await get(`/api/v1/files/${enc(b.dataset.fileExpand)}/rows?${qs({ limit: 5, pending: b.dataset.pending ? '1' : '' })}`);
-      box.innerHTML = miniTable(data);
+      mountMiniTable(box, data, { etag: data.pending ? refs()?.[data.id]?.pendingEtag : null });
       box.dataset.loaded = '1';
     } catch (err) { box.innerHTML = `<p class="notice warn">${esc(err.message)}</p>`; }
   });
@@ -207,17 +203,20 @@ export function fileListRow(f, { sel = '', folder = '', tags = true, compact = f
   return `<tr data-file-id="${esc(f.id)}" class="file-row${sel === f.id ? ' selected' : ''}" draggable="${canWrite() && isHuman()}">${canWrite() ? '<td class="check-cell"></td>' : ''}<td class="doc-cell">${compact ? `<div class="doc-line">${title}<span class="cell-sub doc-id-inline">${esc(f.id)}</span></div>` : `${title}<span class="cell-sub doc-sub" title="${esc(sub.replace(/<[^>]+>/g, ''))}">${sub}</span>${f.match?.field === 'content' ? `<span class="doc-match">${esc(t('第 {line} 行：{text}', { line: f.match.line, text: f.match.text }))}</span>` : ''}`}</td><td class="doc-status">${fileStatusBadges(f)}</td><td class="doc-subjects">${f.subjects?.length ? esc(f.subjects.join(t('、'))) : '<span class="muted">—</span>'}</td>${tags ? `<td class="doc-tags">${(f.tags || []).map(x => `<span class="tag">${esc(x)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>` : ''}<td class="doc-updated" title="${esc(fmtTime(f.updatedAt))}">${ago(f.updatedAt)}${compact ? '' : `<span class="cell-sub">${esc(who(f.updatedBy || f.createdBy))}</span>`}</td></tr>`;
 }
 
-export async function filePreviewHtml(id) {
+/** 文檔庫側欄的附件預覽。alive() 為 false 時（已經選了別的）不畫。 */
+export async function renderFilePreview(box, id, alive = () => true) {
   const [f, rows] = await Promise.all([get(`/api/v1/files/${enc(id)}`), get(`/api/v1/files/${enc(id)}/rows?limit=5`).catch(() => null)]);
-  return `<div class="panel-body docs-preview-body">
+  if (!alive()) return;
+  box.innerHTML = `<div class="panel-body docs-preview-body">
     <div class="chip-row"><span class="tag">${esc(f.id)}</span> ${fileStatusBadges(f)}</div>
     <h2 class="preview-title">${fileBadge()} ${esc(f.name)}</h2>
     ${f.summary ? `<p class="muted preview-summary">${esc(f.summary)}</p>` : ''}
     <dl class="kv"><dt>${t('大小')}</dt><dd>${esc(shapeText(f) || '—')}</dd><dt>${t('文件夾')}</dt><dd>${esc(f.folder)}</dd>${f.publishedAt ? `<dt>${t('發布')}</dt><dd>${esc(day(f.publishedAt))}</dd>` : ''}</dl>
     <h3>${t('被引用（{n}）', { n: f.linkedBy.length })}</h3>${f.linkedBy.length ? `<div class="chip-col">${f.linkedBy.map(x => `<a class="ref" href="#doc/${esc(x.id)}"><span class="ref-id">${esc(x.id)}</span>《${esc(x.title)}》${x.side === 'draft' ? ` <small class="muted">${t('草稿')}</small>` : ''}</a>`).join('')}</div>` : `<p class="muted">${t('還沒有文檔引用它')}</p>`}
-    ${rows ? `<h3>${t('前 5 行')}</h3>${miniTable(rows)}` : ''}
+    ${rows ? `<h3>${t('前 5 行')}</h3><div class="file-rows"></div>` : ''}
     <div class="actions"><a class="button primary" href="#file/${esc(f.id)}">${t('打開')}</a><a class="button" href="${esc(f.version ? f.download : `${f.download}?pending=1`)}" download>${t('下載')}</a></div>
   </div>`;
+  if (rows) mountMiniTable(box.querySelector('.file-rows'), rows, { etag: rows.pending ? f.pending?.etag : null });
 }
 
 /** 文檔庫的「待登記」：在 Git 裡直接放進 docs/ 的 CSV。 */
@@ -232,16 +231,6 @@ export function registerCsvDialog(u, { folderOptions = '' } = {}) {
 }
 
 // ------------------------------------------------------------------ 附件頁
-function sheetTable(data, { filter = '', sort = null, dir = 1 } = {}) {
-  let rows = data.rows.map((r, i) => ({ r, n: data.offset + i + 1 }));
-  const q = filter.trim().toLowerCase();
-  if (q) rows = rows.filter(x => x.r.some(c => String(c).toLowerCase().includes(q)));
-  if (sort !== null) rows.sort((a, b) => String(a.r[sort] ?? '').localeCompare(String(b.r[sort] ?? ''), undefined, { numeric: true }) * dir);
-  const isNum = j => data.rows.length && data.rows.slice(0, 50).every(r => r[j] === undefined || r[j] === '' || /^-?\d+(\.\d+)?$/.test(r[j]));
-  const numCols = data.columns.map((_, j) => isNum(j));
-  return `<div class="table-scroll sheet-scroll"><table class="sheet-table"><thead><tr><th class="rn">#</th>${data.columns.map((c, j) => `<th title="${esc(c)}"><button type="button" class="sort-btn" data-sheet-sort="${j}">${esc(c)}${sort === j ? (dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('')}</tr></thead><tbody>${rows.map(x => `<tr><td class="rn">${x.n}</td>${data.columns.map((_, j) => `<td${numCols[j] ? ' class="num"' : ''} title="${esc(x.r[j] ?? '')}">${esc(x.r[j] ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${data.columns.length + 1}" class="empty-cell">${esc(q ? t('沒有相符的行') : t('只有表頭，沒有數據行'))}</td></tr>`}</tbody></table></div>`;
-}
-
 function diffTableHtml(x) {
   const tb = x.table;
   const cols = tb.columns;
@@ -346,7 +335,7 @@ async function pageFile({ param }) {
   const id = String(param || '').split('?')[0].split('/')[0];
   const p = new URLSearchParams(location.hash.split('?')[1] || '');
   const [f, history] = await Promise.all([get(`/api/v1/files/${enc(id)}`), get(`/api/v1/files/${enc(id)}/history`).catch(() => null)]);
-  const st = { side: p.get('pending') === '1' && f.pending ? 'pending' : f.version ? 'current' : 'pending', filter: '', sort: null, dir: 1, data: null };
+  const st = { side: p.get('pending') === '1' && f.pending ? 'pending' : f.version ? 'current' : 'pending', data: null };
   const obsolete = f.status === '已廢止';
   const cur = f.versions[0] || null;
   const metaLine = [f.id, 'CSV', f.version ? `v${f.version}` : t('未發布'), tv(f.status), cur ? t('{who} 於 {date} 發布', { who: who(cur.publishedBy), date: day(cur.publishedAt) }) : null].filter(Boolean).join(' · ');
@@ -388,27 +377,46 @@ async function pageFile({ param }) {
   const pendingLi = f.pending ? `<li class="tl-draft"><strong>${esc(t('v{v} 待發布', { v: f.pending.version }))}</strong>${f.pending.note ? ` ${esc(f.pending.note)}` : ''}<span class="cell-sub">${esc(t('{who} 上傳', { who: who(f.pending.uploadedBy) }))} · ${esc(fmtTime(f.pending.uploadedAt))}</span></li>` : '';
 
   content().innerHTML = `<div id="file-root"><div class="doc-notes">${notes.join('')}</div><div class="doc-page">
-    <section class="panel doc-article"><div class="panel-header"><h2>${t('預覽')}</h2><div class="actions">${f.pending && f.version ? `<div class="segmented" role="group">${[['current', t('當前 v{v}', { v: f.version })], ['pending', t('v{v} 待發布', { v: f.pending.version })]].map(([k, l]) => `<button type="button" data-side="${k}" class="${st.side === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>` : ''}<input type="search" id="sheet-q" placeholder="${esc(t('篩選行'))}" aria-label="${esc(t('篩選行'))}"></div></div><div id="sheet-out"><p class="panel-body muted">${t('載入中…')}</p></div><div class="preview-foot" id="sheet-foot"></div></section>
+    <section class="panel doc-article"><div class="panel-header"><h2>${t('預覽')}</h2><div class="actions">${f.pending && f.version ? `<div class="segmented" role="group">${[['current', t('當前 v{v}', { v: f.version })], ['pending', t('v{v} 待發布', { v: f.pending.version })]].map(([k, l]) => `<button type="button" data-side="${k}" class="${st.side === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>` : ''}<button type="button" class="text-btn" id="sheet-reset" hidden>${t('全部恢復自動')}</button>${viewSwitch(false)}<input type="search" id="sheet-q" placeholder="${esc(t('篩選行'))}" aria-label="${esc(t('篩選行'))}"></div></div><div id="sheet-out"><p class="panel-body muted">${t('載入中…')}</p></div><div class="preview-foot" id="sheet-foot"></div></section>
     <aside class="stack doc-side">
       ${panel(t('資訊'), `<div class="panel-body"><dl class="kv">${info.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>${csv?.header?.length ? `<h3>${t('列（{n}）', { n: csv.columns })}</h3><div class="chip-row">${csv.header.map(h => `<span class="tag">${esc(h)}</span>`).join(' ')}</div>` : ''}</div>`, canWrite() && !obsolete ? `<button type="button" class="text-btn" data-fact="organize">${t('編輯')}</button>` : '')}
       ${panel(t('被引用（{n}）', { n: f.linkedBy.length }), `<div class="panel-body">${linked || `<p class="muted">${t('還沒有文檔引用它。在文檔正文寫 [[{id}]] 即可引用。', { id: f.id })}</p>`}</div>`, `<button type="button" class="text-btn" data-copy-ref="${esc(f.id)}">${t('複製引用寫法')}</button>`)}
       ${panel(t('版本'), `<div class="panel-body"><ul class="timeline doc-timeline">${pendingLi}${versions || `<li>${t('還沒有發布過')}</li>`}</ul>${history?.events?.length ? `<details class="file-events"><summary>${t('提交記錄（{n}）', { n: history.events.length })}</summary><ul class="timeline">${history.events.slice(0, 30).map(ev => `<li><span class="mono-hash">${esc(ev.hash.slice(0, 7))}</span> ${esc(ev.subject)}<span class="cell-sub">${esc(td(ev.author))} · ${esc(fmtTime(ev.date))}</span></li>`).join('')}</ul></details>` : ''}</div>`)}
     </aside></div></div>`;
 
+  let table = null;
+  let loading = 0;
+  let shown = false; // 讀取失敗時畫面上是錯誤說明，切換和篩選不要把另一版的數據畫回來
+  const live = () => (shown ? table : null);
   const loadRows = async ({ more = false } = {}) => {
     const out = $('#sheet-out');
     if (!out) return;
+    const mine = ++loading;
+    const pending = st.side === 'pending';
     try {
       const offset = more && st.data ? st.data.rows.length : 0;
-      const data = await get(`/api/v1/files/${enc(f.id)}/rows?${qs({ offset, limit: PREVIEW_ROWS, pending: st.side === 'pending' && f.version ? '1' : !f.version ? '1' : '' })}`);
+      const data = await get(`/api/v1/files/${enc(f.id)}/rows?${qs({ offset, limit: PREVIEW_ROWS, pending: pending ? '1' : '' })}`);
+      if (mine !== loading || !out.isConnected) return; // 等的時候又切了版本：只畫最後選的
       if (more && st.data) { st.data.rows.push(...data.rows); st.data.next = data.next; } else st.data = { ...data, offset: 0 };
-      renderSheet();
-    } catch (err) { out.innerHTML = `<p class="panel-body notice warn">${esc(err.message)}</p>`; }
+      const etag = pending ? f.pending?.etag : null;
+      if (table) table.setData(st.data, etag); else {
+        table = new CsvTable(out, { data: st.data, etag, full: true, onChange: sheetFoot });
+        table.setRaw(!!$('[data-num-view=raw].active', root), false); // 數據到之前就選好的
+        table.filter = $('#sheet-q').value;
+      }
+      shown = true;
+      table.render();
+    } catch (err) {
+      if (mine !== loading) return;
+      if (more) { showError(err); return; }
+      shown = false;
+      out.innerHTML = `<p class="panel-body notice warn">${esc(err.message)}</p>`;
+    }
   };
-  const renderSheet = () => {
+  const sheetFoot = tb => {
     const d = st.data;
-    $('#sheet-out').innerHTML = sheetTable(d, st);
-    $('#sheet-foot').innerHTML = `<span>${esc(t('共 {n} 行 · 已載入 {m} 行', { n: num(d.total), m: num(d.rows.length) }))}${st.filter ? ` · ${esc(t('只在已載入的行中篩選'))}` : ''}</span>${d.next ? `<button type="button" class="text-btn" data-fact="more">${t('再載入 {n} 行', { n: Math.min(PREVIEW_ROWS, d.total - d.rows.length) })}</button>` : ''}`;
+    $('#sheet-reset').hidden = !tb.customized;
+    $('#sheet-foot').innerHTML = `<span>${esc(t('共 {n} 行 · 已載入 {m} 行', { n: num(d.total), m: num(d.rows.length) }))}${tb.filter ? ` · ${esc(t('只在已載入的行中篩選，按原值比對'))}` : ''}</span>${d.next ? `<button type="button" class="text-btn" data-fact="more">${t('再載入 {n} 行', { n: Math.min(PREVIEW_ROWS, d.total - d.rows.length) })}</button>` : ''}`;
   };
   loadRows();
 
@@ -436,8 +444,6 @@ async function pageFile({ param }) {
   root.addEventListener('click', e => {
     const b = e.target.closest('[data-fact]');
     if (b) return act(b.dataset.fact).catch(showError);
-    const s = e.target.closest('[data-sheet-sort]');
-    if (s) { const j = Number(s.dataset.sheetSort); st.dir = st.sort === j ? -st.dir : 1; st.sort = j; return renderSheet(); }
     const side = e.target.closest('[data-side]');
     if (side) { st.side = side.dataset.side; $$('[data-side]', root).forEach(x => x.classList.toggle('active', x === side)); return loadRows(); }
     const dt = e.target.closest('[data-diff-to]');
@@ -453,7 +459,9 @@ async function pageFile({ param }) {
     act(b.dataset.fact).catch(showError);
   });
   let timer;
-  $('#sheet-q').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { st.filter = $('#sheet-q').value; if (st.data) renderSheet(); }, 200); };
+  $('#sheet-q').oninput = e => { clearTimeout(timer); timer = setTimeout(() => { if (table) table.filter = e.target.value; live()?.render(); }, 200); };
+  $('#sheet-reset').onclick = () => live()?.resetAll();
+  bindSwitch(root, () => table, live);
   $('#file-version-pick').onchange = async e => {
     const file = e.target.files[0];
     e.target.value = '';

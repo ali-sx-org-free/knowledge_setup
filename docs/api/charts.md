@@ -1,6 +1,6 @@
 # 經 API 寫入交互圖表
 
-狀態：已實作（v0.26.0）。設計見 [知識庫文檔的交互圖表](../design/interactive-charts.md)。本文中的金鑰、編號和內容都是虛構示例，CSV 用 [docs/samples/chart-visits.csv](../samples/chart-visits.csv)。
+狀態：已實作（v0.26.0；數值的顯示方式在 v0.27.0 改過）。設計見 [知識庫文檔的交互圖表](../design/interactive-charts.md)。本文中的金鑰、編號和內容都是虛構示例，CSV 用 [docs/samples/chart-visits.csv](../samples/chart-visits.csv)。
 
 ## 1. 結論
 
@@ -32,6 +32,7 @@
 - `column` 照抄 CSV 的列名；`code`、`defaultSelection.path` 照抄儲存格的原文，都是字串（`"01"`，不是 `1`）。
 - 日期列寫 `2032-04-01` 或 `2032/4/1`；數量是非負整數，不帶千分位。
 - CSV 裡沒有的日期顯示「無數據」。不要為了好看補 0 行；確定某段時間沒有記錄就是 0 時，寫 `"coverage": { "from": "2032-04-01", "to": "2032-04-10" }`。
+- 數量是金額時，列名寫明單位（例如 `金額_元`），或寫 `"unit": "元"`：頁面上的合計自動換成元、萬元、億元。兩邊寫了不同的單位時，照 `unit` 顯示，不換算。
 - 圍欄頂格寫。不認識的欄位會被拒絕。
 
 ## 3. 完整示例
