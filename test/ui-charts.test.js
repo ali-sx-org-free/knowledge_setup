@@ -254,6 +254,15 @@ ui('編輯器：插入交互圖表按 CSV 猜好各列，邊改邊預覽，插�
   await dlg.locator('.kbe-preview .kbc-plot').waitFor();
   assert.equal(await dlg.locator('input[name=title]').inputValue(), '每日互動');
   await dlg.locator('input[name=title]').fill('每日互動（改）');
+  await page.waitForFunction(() => document.querySelector('.kbe-preview .kbc h3')?.textContent === '每日互動（改）');
+  // 預覽裡數字的提示框蓋得到對話框的按鈕，但不能擋住它
+  await dlg.locator('.kbe-preview .kbc-items li').first().hover();
+  await page.locator('#value-tip').waitFor();
+  assert.equal(await page.evaluate(() => {
+    const r = document.querySelector('#dialog-action').getBoundingClientRect();
+    Object.assign(document.querySelector('#value-tip').style, { left: `${r.left - 60}px`, top: `${r.top - 40}px` });
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).id;
+  }), 'dialog-action');
   await dlg.getByRole('button', { name: '更新', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#md-preview .kbc h3')?.textContent === '每日互動（改）');
   assert.equal(await src.inputValue(), value.replace('"每日互動"', '"每日互動（改）"'));

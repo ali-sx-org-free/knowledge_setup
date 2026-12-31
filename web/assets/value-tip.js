@@ -1,13 +1,16 @@
 // 「看原值」的提示框：滑鼠停留、鍵盤聚焦、手指輕觸都看得到。CSV 表格和交互圖表共用。
-// 滑鼠可以移進提示框裡捲動長內容、選取和複製；Esc 收起。整頁只有一個提示框，放在頁面最上層（在對話框裡就放進對話框）。
+// 停留、聚焦時只供看：不接滑鼠，蓋住的按鈕、儲存格和柱子照樣點得到，離開就收起。
+// 點一下（或輕觸）CSV 的儲存格會固定住，這時才能在提示框裡捲動長內容、選取和複製；點別處、Esc、Tab 收起。圖表上的數字不固定。
+// 整頁只有一個提示框，放在頁面最上層（在對話框裡就放進對話框）。
 import { copy } from './core.js';
 import { t } from './i18n.js';
 
 const OPEN_DELAY = 180; // 滑鼠掃過表格時不要一路閃
-const CLOSE_DELAY = 220; // 夠時間把滑鼠移進提示框
+const CLOSE_DELAY = 80; // 移到隔壁一格時直接換內容，不先消失
 let box = null;
 let target = null;
 let raw = null;
+let pinned = false;
 let timer = null;
 
 function ensureBox() {
@@ -17,11 +20,9 @@ function ensureBox() {
   box.id = 'value-tip';
   box.setAttribute('role', 'tooltip');
   box.hidden = true;
-  box.addEventListener('pointerenter', () => clearTimeout(timer));
-  box.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') later(null, CLOSE_DELAY); });
   box.addEventListener('click', e => { if (e.target.closest('[data-tip-copy]') && raw !== null) copy(raw); });
   document.addEventListener('pointerdown', e => { if (target && !box.contains(e.target) && !target.contains(e.target)) hideTip(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && target) hideTip(); });
+  document.addEventListener('keydown', e => { if ((e.key === 'Escape' || e.key === 'Tab') && target) hideTip(); });
   // 捲動時跟著走；目標捲出畫面（或被重畫換掉）就收起
   document.addEventListener('scroll', e => { if (target && !box.contains(e.target)) place(); }, true);
   window.addEventListener('resize', () => { if (target) place(); });
@@ -34,6 +35,7 @@ export function hideTip() {
   if (!target) return;
   target.removeAttribute('aria-describedby');
   target = null;
+  pinned = false;
   box.hidden = true;
 }
 
@@ -48,7 +50,8 @@ function place() {
   box.style.top = `${below ? r.bottom + 4 : r.top - 4 - box.offsetHeight}px`;
 }
 
-function show(el, content) {
+/** how：hover 滑鼠停留、focus 鍵盤聚焦或在圖表上輕觸、pin 固定住。 */
+function show(el, content, how) {
   clearTimeout(timer);
   const tip = content(el);
   if (!tip) { hideTip(); return; }
@@ -58,9 +61,12 @@ function show(el, content) {
   if (box.parentElement !== home) home.append(box);
   target = el;
   raw = tip.raw ?? null;
-  box.innerHTML = tip.html + (raw === null ? '' : `<button type="button" class="text-btn" data-tip-copy tabindex="-1">${t('複製原值')}</button>`);
-  box.scrollTop = 0;
+  pinned = how === 'pin';
+  box.classList.toggle('pinned', pinned);
+  const more = raw === null || how === 'focus' ? '' : pinned ? `<button type="button" class="text-btn" data-tip-copy tabindex="-1">${t('複製原值')}</button>` : `<p class="value-tip-more">${t('點一下這格，可以捲動和複製')}</p>`;
+  box.innerHTML = `<div class="value-tip-body">${tip.html}</div>${more}`;
   box.hidden = false;
+  box.firstElementChild.scrollTop = 0;
   el.setAttribute('aria-describedby', box.id);
   place();
 }
@@ -71,24 +77,26 @@ function later(fn, ms) {
 
 /**
  * root 裡符合 selector 的元素都能看原值（事件掛在 root 上，裡面重畫不用重掛）。
- * content(el) 返回 { html, raw }：raw 是「複製原值」的內容，沒有就不給按鈕；返回 null 不顯示。
+ * content(el) 返回 { html, raw }：有 raw 的點一下會固定住，「複製原值」複製的就是它；沒有的只供看。返回 null 不顯示。
  */
 export function bindTips(root, selector, content) {
   const hit = e => { const el = e.target.closest?.(selector); return el && root.contains(el) ? el : null; };
   root.addEventListener('pointerover', e => {
-    if (e.pointerType === 'touch') return;
+    if (e.pointerType === 'touch' || pinned) return;
     const el = hit(e);
     if (el === target) { clearTimeout(timer); return; }
-    if (el) later(() => { if (el.isConnected) show(el, content); }, target ? 60 : OPEN_DELAY);
+    if (el) later(() => { if (el.isConnected && !pinned) show(el, content, 'hover'); }, target ? 60 : OPEN_DELAY);
     else if (target) later(null, CLOSE_DELAY);
   });
-  root.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') later(null, CLOSE_DELAY); });
-  root.addEventListener('focusin', e => { const el = hit(e); if (el && el === e.target && el.matches(':focus-visible')) show(el, content); });
-  root.addEventListener('focusout', () => { if (target && root.contains(target)) hideTip(); });
+  root.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch' && !pinned) later(null, CLOSE_DELAY); });
+  root.addEventListener('focusin', e => { const el = hit(e); if (el && el === e.target && el.matches(':focus-visible')) show(el, content, 'focus'); });
+  // 固定住的時候，在提示框裡選文字會讓儲存格失去焦點，不收起
+  root.addEventListener('focusout', () => { if (target && !pinned && root.contains(target)) hideTip(); });
   root.addEventListener('click', e => {
-    if (e.pointerType !== 'touch') return;
     const el = hit(e);
-    if (el && !e.target.closest('button, a, select, summary')) show(el, content);
+    if (!el || e.target.closest('button, a, select, summary') || !getSelection().isCollapsed) return;
+    if (pinned && target === el) { hideTip(); return; }
+    if (content(el)?.raw != null) show(el, content, 'pin'); else if (e.pointerType === 'touch') show(el, content, 'focus');
   });
 }
 

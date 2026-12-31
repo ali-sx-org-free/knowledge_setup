@@ -3635,5 +3635,6 @@ export default {
   "unit|小時": "h",
   "unit|天": "days",
   "unit|值": "value",
-  "複製原值": "Copy raw value"
+  "複製原值": "Copy raw value",
+  "點一下這格，可以捲動和複製": "Click the cell to scroll and copy"
 };

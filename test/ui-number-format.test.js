@@ -123,21 +123,43 @@ ui('看原值：滑鼠、鍵盤、觸屏都有列名、原值和格式；複製�
   const tip = page.locator('#value-tip');
   await cell(sheet, 0, 1).hover();
   await tip.waitFor();
-  assert.match(await tipText(page), /列 预算金额_元 原值 258700000\.000000 顯示 2\.59 億元 格式 金額 · 原始單位：元 · 按大小選單位 複製原值/);
+  assert.match(await tipText(page), /列 预算金额_元 原值 258700000\.000000 顯示 2\.59 億元 格式 金額 · 原始單位：元 · 按大小選單位 點一下這格，可以捲動和複製/);
   assert.equal(await cell(sheet, 0, 1).getAttribute('aria-describedby'), 'value-tip');
-  // 滑鼠移進提示框不收起，移開才收起
-  await tip.hover();
-  await page.waitForTimeout(350);
-  assert.ok(await tip.isVisible());
+  // 停留時不擋滑鼠：蓋住的下一格直接指得到，離開就收起
+  const through = () => tip.evaluate(x => { const r = x.getBoundingClientRect(); return !x.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
+  assert.ok(await through());
+  await cell(sheet, 1, 1).hover();
+  await page.waitForFunction(() => document.querySelector('#value-tip .value-tip-raw')?.textContent === '100000000');
   await page.locator('#title').hover();
   await tip.waitFor({ state: 'hidden' });
+  // 點一下固定：移開不收起，可以在裡面選文字、複製；再點一下、點別處、Esc 都收起
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await cell(sheet, 0, 1).click();
+  assert.ok(!(await through()));
+  await page.locator('#title').hover();
+  await cell(sheet, 5, 1).hover();
+  await page.waitForTimeout(300);
+  assert.equal(await tip.locator('.value-tip-raw').textContent(), '258700000.000000');
+  await tip.locator('.value-tip-raw').dblclick();
+  assert.ok(await tip.isVisible(), '在提示框裡選文字不收起');
+  await tip.locator('[data-tip-copy]').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '258700000.000000');
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await cell(sheet, 0, 1).click();
+  assert.ok(await tip.isHidden());
+  await cell(sheet, 0, 1).click();
+  await page.locator('#title').click();
+  assert.ok(await tip.isHidden());
+  await cell(sheet, 0, 1).click();
+  await page.keyboard.press('Escape');
+  assert.ok(await tip.isHidden());
   // 整張表只有一個 Tab 停靠點，方向鍵移動，Esc 收起
   assert.equal(await sheet.locator('td[tabindex="0"]').count(), 1);
   await sheet.locator('[data-col-fmt="13"]').focus();
   await page.keyboard.press('Tab');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
-  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight'); // 從剛才點過的那一格開始
   assert.match(await tipText(page), /列 到场率 原值 8\.4% 顯示 8\.40% 格式 比例 · 原始值是小數/);
   const copied = () => page.evaluate(() => { let s; const f = e => { s = e.clipboardData.getData('text/plain'); }; window.addEventListener('copy', f, { once: true }); document.execCommand('copy'); return s; });
   assert.equal(await copied(), '8.4%');
@@ -160,7 +182,10 @@ ui('看原值：滑鼠、鍵盤、觸屏都有列名、原值和格式；複製�
   await cell(sheet, 7, 13).hover();
   await page.waitForFunction(() => document.querySelector('#value-tip .value-tip-raw')?.textContent.startsWith('<img'));
   assert.equal(await tip.locator('.value-tip-raw').textContent(), long);
-  assert.ok(await tip.evaluate(x => x.scrollHeight > x.clientHeight), '放不下時在提示框裡捲動');
+  await cell(sheet, 7, 13).click();
+  await tip.locator('.value-tip-body').hover();
+  await page.mouse.wheel(0, 4000);
+  await page.waitForFunction(() => { const x = document.querySelector('.value-tip-body'); return x.scrollTop > 0 && x.scrollTop + x.clientHeight >= x.scrollHeight - 1; });
   assert.equal(await page.evaluate(() => window.__xss), undefined);
 
   // 觸屏：輕觸看，點別處收起；工具列換行、頁面不被撐寬
@@ -303,9 +328,7 @@ ui('交互圖表：金額自動換單位，佔比用合計相除；原值、提�
   await c.locator('.kbc-items li', { hasText: '全票' }).hover();
   await page.locator('#value-tip').waitFor();
   assert.match(await tipText(page), /列 金额_元 原始合計 55000 元 顯示 5\.50 萬元 格式 金額 · 原始單位：元 · 按大小選單位 佔东区 55000 ÷ 100000 = 55\.00% 佔全月 55000 ÷ 100000 = 55\.00% 說明 CSV 中符合條件的行加總，不是單一儲存格/);
-  // 數字的提示框會蓋住下面的柱子：先移開，等它收起
-  await page.locator('#title').hover();
-  await page.locator('#value-tip').waitFor({ state: 'hidden' });
+  // 數字的提示框會蓋住下面的柱子：直接移到柱子上也指得到
   await c.locator('.kbc-day[data-day="2034-05-01"]').hover();
   await c.locator('.kbc-tip').waitFor();
   assert.match(await text(c.locator('.kbc-tip')), /25\.00% 1\.00 萬元（10000 元） 全票.*分母：甲馆 › 东区 當日 4\.00 萬元（40000 元）/);
