@@ -17,6 +17,7 @@ import { lintDoc, hasErrors } from '../services/doc-lint.js';
 import { reviewLinksFor } from '../services/uc-review.js';
 import { DocSearch } from '../services/doc-search.js';
 import { parseSections, extractRefs } from '../../web/assets/markdown.js';
+import { chartsAsText } from '../../web/assets/chart-core.js';
 import { SORT_KEYS, parseSort, sortDocs } from '../../web/assets/docs-list-core.js';
 import { tr, currentLocale } from '../i18n/index.js';
 import { renderHandbook } from '../services/doc-generate.js';
@@ -2115,7 +2116,8 @@ export class DocLibrary {
     const e = side === 'draft' ? doc.draft : doc.pub;
     if (!e) throw fail(404, 'not_found', tr('找不到文檔 {id}', { id: doc.id }));
     const version = side === 'draft' ? null : e.meta.version ?? null;
-    return parseSections(e.body).map(s => ({
+    // 圖表的配置換成一行文字：章節是給檢索和智能體讀的，要配置原文讀 GET /docs/{id} 的 body
+    return parseSections(e.body).map(x => ({ ...x, text: chartsAsText(x.text) })).map(s => ({
       anchor: s.anchor, heading: s.heading, level: s.level, path: s.path, line: s.line, text: s.text, chars: [...s.text].length,
       refs: uniq(extractRefs(s.raw).map(r => r.id)),
       cite: `〔${doc.id}${s.anchor ? `§${s.heading}` : ''}${version ? `·v${version}` : ''}〕`

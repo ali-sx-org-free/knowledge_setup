@@ -237,6 +237,14 @@ RPA 支持 `expectedRevision` 時（[RPA PR #32](https://github.com/ali-sx-org-f
 - **在 Git 裡改**：直接修改 `docs/` 下附件的 CSV，拉取後附件頁提示它在 Git 中被直接修改過，點 **確認為新版本** 發布成新版本；放進 `docs/` 的沒有編號的 `.csv` 出現在「待登記」裡，登記後成為草稿附件。
 - **還不做**：Excel、Word、PDF 附件，在後台編輯表格內容，以及讓問答引用 CSV 的內容。
 
+交互圖表：設計見 [docs/design/interactive-charts.md](docs/design/interactive-charts.md)，API 見 [docs/api/charts.md](docs/api/charts.md)，驗收見 [驗收教程](docs/acceptance-guide.md) 的 AB 節。
+
+- **正文裡放一段 `kb-chart` 圍欄**（JSON 配置），頁面在那裡顯示按天統計的 CSV：選全月或某一天，再選一級、二級分類，看末級的數量和佔比；整月每天一根 100% 堆疊柱，點柱子和下拉同步。編輯器的 **插入交互圖表** 按 CSV 猜好各列，邊改邊預覽。
+- **口徑**：全月用合計相除；沒有記錄的日期顯示「無數據」，不當成 0；分母是 0 寫「—」。原碼按文字讀，保留前導零。
+- **固定附件版本**：圖表讀文檔發布時記下的附件版本，附件單獨發布新版本時不變，歷史版本可以重現；附件卡片和 `[[FILE-…]]` 仍跟隨最新版本。
+- **體檢 D15**：配置錯、列名對不上、日期或數量不合法時指出行號或列名，不能發布。搜索和章節 API 讀到一行文字，壓縮包換成數值表，對外問答不帶圖表。
+- **還不做**：熱力圖等其他圖表、求和以外的聚合、小數。
+
 ## 代碼知識：用例
 
 設計見 [docs/design/code-knowledge-usecases.md](docs/design/code-knowledge-usecases.md)，已實作第一期；API 見 [docs/api/usecases.md](docs/api/usecases.md)，驗收步驟見 [驗收教程](docs/acceptance-guide.md) 的 U 節。

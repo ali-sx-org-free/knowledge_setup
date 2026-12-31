@@ -293,9 +293,13 @@ function diffDialog(f, { from = '', to = '' } = {}) {
 async function publishFileDialog(f, { confirmGitEdit = false } = {}) {
   const dry = await post(`/api/v1/files/${enc(f.id)}/publish`, { dryRun: true, ...(confirmGitEdit ? { confirmGitEdit: true } : {}) });
   const x = dry.data;
-  const refs = x.referrers || [];
+  // 只有圖表用它的文檔不會跟著變：圖表固定讀文檔發布時的附件版本（docs/design/interactive-charts.md §4）
+  const all = x.referrers || [];
+  const refs = all.filter(r => !r.chartOnly);
+  const charts = all.filter(r => r.charts);
   modal(t('發布 {name} v{v}', { name: f.name, v: x.to }), `<div id="fpub-root">
-    ${refs.length ? `<p class="notice warn">${esc(t('發布後，引用它的 {n} 篇已發布文檔都會看到新版本：', { n: refs.length }))}</p><ul class="att-plan">${refs.map(r => `<li><a href="#doc/${esc(r.id)}">${esc(r.id)}</a>《${esc(r.title)}》</li>`).join('')}</ul>` : `<p class="notice">${x.first ? t('首次發布：讀者從此能看到並下載它。') : t('沒有已發布的文檔引用它。')}</p>`}
+    ${refs.length ? `<p class="notice warn">${esc(t('發布後，引用它的 {n} 篇已發布文檔都會看到新版本：', { n: refs.length }))}</p><ul class="att-plan">${refs.map(r => `<li><a href="#doc/${esc(r.id)}">${esc(r.id)}</a>《${esc(r.title)}》</li>`).join('')}</ul>` : `<p class="notice">${x.first ? t('首次發布：讀者從此能看到並下載它。') : all.length ? t('沒有已發布的文檔會跟著改變。') : t('沒有已發布的文檔引用它。')}</p>`}
+    ${charts.length ? `<p class="notice">${esc(t('{ids} 的圖表固定用文檔發布時的版本，不會跟著變；要更新圖表，請發布那篇文檔的新修訂。', { ids: charts.map(r => r.id).join(t('、')) }))}</p>` : ''}
     ${f.pending?.forDoc && !confirmGitEdit ? `<p class="muted small">${esc(t('這個版本是在 {id} 裡上傳的，通常隨那篇文檔一起發布。', { id: f.pending.forDoc }))}</p>` : ''}
     ${field(t('版本說明'), input('note', f.pending?.note || '', `maxlength="200" placeholder="${esc(t('這一版改了什麼'))}"`))}
     <p class="muted small">${t('一次 Git 提交。')}</p></div>`, {
