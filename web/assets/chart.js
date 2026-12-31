@@ -257,7 +257,7 @@ export class Chart {
       if (b !== 'path' && b !== 'all') shares = [share(t('佔{name}', { name: chartName(v.l2) }), n, row.total)];
     }
     const { rule } = this.format;
-    return { raw: String(n), html: tipRows([[t('列'), this.config.measure.column], [t('原始合計'), this.plain(n), 'value-tip-raw'], this.raw ? null : [t('顯示'), this.count(n)], [t('格式'), `${ruleText(rule)}${rule.manual ? t('（手動設置）') : ''}`], ...shares, [t('說明'), t('CSV 中符合條件的行加總，不是單一儲存格')]]) };
+    return { html: tipRows([[t('列'), this.config.measure.column], [t('原始合計'), this.plain(n), 'value-tip-raw'], this.raw ? null : [t('顯示'), this.count(n)], [t('格式'), `${ruleText(rule)}${rule.manual ? t('（手動設置）') : ''}`], ...shares, [t('說明'), t('CSV 中符合條件的行加總，不是單一儲存格')]]) };
   }
 
   render() {
