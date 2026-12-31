@@ -1,6 +1,6 @@
 # CSV 數值的易讀顯示：卡片、附件頁和交互圖表
 
-設計稿 v1 · 2026-12-31 · **狀態：已評審，已實作（v0.27.0）**
+設計稿 v1 · 2026-12-31 · **狀態：已評審，已實作（v0.27.1）**
 
 本稿由外部起草的《知识库 CSV 预览与交互图表的数值展示优化》（下文稱「原稿」）經對照代碼評審後改寫。§1 是評審結論：哪些照原稿、哪些改了、為什麼。原稿附的虛構樣例放在 [docs/samples/number-display.csv](../samples/number-display.csv) 和 [docs/samples/chart-amounts.csv](../samples/chart-amounts.csv)，逐格用例放在 [test/number-format-cases.json](../../test/number-format-cases.json)，驗收的數字都以它們為準。
 

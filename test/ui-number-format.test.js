@@ -352,6 +352,7 @@ ui('下載和版本差異仍是原始內容；讀不到的附件沒有預覽數�
   const [d] = await Promise.all([page.waitForEvent('download'), page.locator('#file-actions a[download]').click()]);
   assert.ok(readFileSync(await d.path()).includes(TABLE.subarray(3, 400)), '下載的內容沒有改');
   await page.locator('#file-actions [data-fact=diff]').click();
+  await page.waitForFunction(() => /258700000/.test(document.querySelector('#fdiff-out').innerText));
   assert.match(await text(page.locator('#fdiff-out')), /258700000\.000000 258700000\.000001/);
   await page.route('**/api/v1/files/*/rows**', r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":{"code":"not_found","message":"不存在"}}' }));
   await goto(`doc/${doc.id}`);
