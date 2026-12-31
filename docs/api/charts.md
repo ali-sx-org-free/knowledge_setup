@@ -1,6 +1,6 @@
 # 經 API 寫入交互圖表
 
-狀態：已實作。設計見 [知識庫文檔的交互圖表](../design/interactive-charts.md)。本文中的金鑰、編號和內容都是虛構示例，CSV 用 [docs/samples/chart-visits.csv](../samples/chart-visits.csv)。
+狀態：已實作（v0.26.0）。設計見 [知識庫文檔的交互圖表](../design/interactive-charts.md)。本文中的金鑰、編號和內容都是虛構示例，CSV 用 [docs/samples/chart-visits.csv](../samples/chart-visits.csv)。
 
 ## 1. 結論
 
