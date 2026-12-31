@@ -2,6 +2,7 @@
 // 中文按單字與雙字詞、英文按單詞匹配；查詢中的術語先經 resolveTerms 解析為規範主體，關聯了該主體的文檔加權；
 // 結果帶最匹配的章節（錨點與摘錄）。索引按文檔 etag 快取在記憶體中。
 import { parseSections, REF_RE } from '../../web/assets/markdown.js';
+import { chartsAsText } from '../../web/assets/chart-core.js';
 
 const CJK = /[㐀-鿿豈-﫿]/;
 const STOP = new Set([...'的了是在有和與与及或也都就還还會会能要把被從从到對对為为於于個个這这那哪些麼么樣样何請请問问嗎吗呢吧啊']);
@@ -57,10 +58,12 @@ export class DocSearch {
       const s = typeof v === 'string' ? st.subjects.get(v) || st.objects.get(v) : null;
       return s ? `${v} ${s.name}` : String(v);
     })].join(' ');
-    const sections = parseSections(e.body).map(s => ({ anchor: s.anchor, heading: s.heading, path: s.path, text: s.text, head: setOf(s.heading), body: setOf(s.text) }));
+    // 圖表的 JSON 配置換成一行文字：搜得到標題和分類名稱，摘錄裡不出現配置
+    const text = chartsAsText(e.body);
+    const sections = parseSections(text).map(s => ({ anchor: s.anchor, heading: s.heading, path: s.path, text: s.text, head: setOf(s.heading), body: setOf(s.text) }));
     const idx = {
       title: setOf(`${m.title} ${doc.id}`), summary: setOf(m.summary), tags: setOf(m.tags.join(' ')), fields: setOf(fieldText),
-      headings: setOf(sections.map(s => s.heading).join(' ')), body: setOf(e.body), sections,
+      headings: setOf(sections.map(s => s.heading).join(' ')), body: setOf(text), sections,
       subjects: new Set([...m.subjects, ...Object.values(m.fields || {}).flat().filter(v => typeof v === 'string' && v.startsWith('S-'))])
     };
     this.cache.set(key, { etag: e.etag, idx });

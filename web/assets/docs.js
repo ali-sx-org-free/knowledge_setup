@@ -4,11 +4,14 @@
 import { $, $$, esc, longText, icon, setHeading, toast, modal, closeModal, showError, download, copy, api, get, post, put, patch, del, level, pill, vpill, idLink, fmtTime, ago, panel, table, formData, field, input, select, textarea, LEVEL_TEXT, ApiError } from './core.js';
 import { t, tk, tv, td, locale } from './i18n.js';
 import { qaMembershipHtml } from './public-qa.js';
-import { renderMarkdown, parseSections } from './markdown.js';
+import { renderMarkdown, parseSections, extractRefs } from './markdown.js';
 import { savedViews, saveViews, prefsNow, savePrefs } from './workspace.js';
 import { setPageKeys, kbd } from './keys.js';
 import { parseSort, sortDocs, groupDocs, GROUP_KEYS, statusGroupOf, waitingDays, clip, queuePosition, uniqueIds } from './docs-list-core.js';
 import { mountUcReviews, reviewCache, reviewLinksHtml } from './uc-review.js';
+import { mountCharts, chartCache, chartBlockOf, printableCharts, CHART_PRINT_CSS } from './chart.js';
+import { chartDialog } from './chart-editor.js';
+import { findChartBlocks } from './chart-core.js';
 import { usecaseArticleHtml, usecasePrintHtml, mountUsecaseView, usecaseTrailHtml, usecaseResume } from './usecase-view.js';
 import { classicArticleHtml, mountClassicView } from './usecase-classic.js';
 import { defaultStyle, styleOf } from './usecase-style.js';
@@ -61,8 +64,8 @@ const LINT_LEVEL = { error: ['red', tk('錯誤')], warning: ['amber', tk('提醒
 const KIND_TEXT = { assertion: tk('斷言'), binding: tk('綁定'), relation: tk('關係') };
 const CHANGE_TEXT = { added: tk('新增'), modified: tk('修改'), removed: tk('刪除') };
 const META_TEXT = { title: tk('標題'), summary: tk('摘要'), tags: tk('標籤'), owner: tk('負責人'), subjects: tk('關聯主體'), objects: tk('涉及的客體'), related: tk('相關文檔') };
-const TOOLS = [['h2', 'H2', tk('二級標題')], ['h3', 'H3', tk('三級標題')], ['bold', 'B', tk('粗體')], ['italic', 'I', tk('斜體')], ['ul', '•', tk('列表')], ['ol', '1.', tk('編號列表')], ['table', '⊞', tk('表格')], ['code', '</>', tk('代碼')], ['quote', '❝', tk('引用段落')], ['link', '↗', tk('鏈接')], ['ref', '[[ ]]', tk('插入引用')], ['image', '▣', tk('插入圖片')], ['file', '▤', tk('插入附件（CSV）')]];
-const TIPS = [tk('用 ## 和 ### 分章節：檢索和智能體按章節切分、引用。'), tk('對照表、導入模板放成 CSV 附件：拖到正文裡即上傳並插入 [[FILE-…]]，單獨一行顯示成卡片。'), tk('講到已登記的主體、知識或文檔時寫 [[ID]]，例如 [[S-INV-0012]]、[[DOC-0001#計算公式]]。'), tk('動態值（庫存數量、當前狀態）不寫數字，寫明以哪個系統為準、怎麼取。'), tk('「最近」「目前」寫成具體日期，日後才讀得懂。'), tk('不要放金鑰、密碼、權杖：疑似機密會被拒絕保存。'), tk('Ctrl/⌘ + S 保存草稿；瀏覽器每 5 秒自動暫存一次。')];
+const TOOLS = [['h2', 'H2', tk('二級標題')], ['h3', 'H3', tk('三級標題')], ['bold', 'B', tk('粗體')], ['italic', 'I', tk('斜體')], ['ul', '•', tk('列表')], ['ol', '1.', tk('編號列表')], ['table', '⊞', tk('表格')], ['code', '</>', tk('代碼')], ['quote', '❝', tk('引用段落')], ['link', '↗', tk('鏈接')], ['ref', '[[ ]]', tk('插入引用')], ['image', '▣', tk('插入圖片')], ['file', '▤', tk('插入附件（CSV）')], ['chart', '▥', tk('插入交互圖表')]];
+const TIPS = [tk('用 ## 和 ### 分章節：檢索和智能體按章節切分、引用。'), tk('對照表、導入模板放成 CSV 附件：拖到正文裡即上傳並插入 [[FILE-…]]，單獨一行顯示成卡片。'), tk('按天統計的 CSV 可以用工具列的「插入交互圖表」畫成能逐級下鑽的每日佔比圖。'), tk('講到已登記的主體、知識或文檔時寫 [[ID]]，例如 [[S-INV-0012]]、[[DOC-0001#計算公式]]。'), tk('動態值（庫存數量、當前狀態）不寫數字，寫明以哪個系統為準、怎麼取。'), tk('「最近」「目前」寫成具體日期，日後才讀得懂。'), tk('不要放金鑰、密碼、權杖：疑似機密會被拒絕保存。'), tk('Ctrl/⌘ + S 保存草稿；瀏覽器每 5 秒自動暫存一次。')];
 
 // ------------------------------------------------------------------ 快取
 const cache = { templates: null, tags: null, subjects: null, objects: null, folders: null, docList: null };
@@ -882,6 +885,7 @@ async function pageLibrary() {
         <div class="actions"><a class="button${reviewable(d) ? '' : ' primary'}" href="#doc/${esc(d.id)}" data-open-doc>${t('打開')}</a>${d.revision ? `<a class="button" href="#doc/${esc(d.id)}?diff=draft" data-open-doc>${t('查看修訂差異')}</a>` : ''}</div>
       </div>`;
       $('.preview-text', box)?.addEventListener('toggle', e => local.set('docs.previewBody', e.target.open));
+      mountCharts($('.preview-prose', box), { docId: d.id, refs: d.refs, files: d.files, draft: !d.version });
       if (d.usecase) mountUsecaseView($('[data-ucv]', box), { view: d.usecase, fields: d.fields, id: d.id, title: d.title, compact: true });
     } catch (err) { box.innerHTML = `<div class="panel-body"><p class="notice warn">${esc(err.message)}</p></div>`; }
   }
@@ -1523,13 +1527,15 @@ async function organizeDialog(d) {
   });
 }
 
-function printDoc(d, html) {
+async function printDoc(d, source, charts) {
   const w = window.open('', '_blank');
   if (!w) return toast(t('瀏覽器攔截了新視窗，請允許彈出視窗後重試'));
+  const html = await printableCharts(source, charts); // 先開視窗再等數據：不在點擊當下開會被瀏覽器攔截
   const meta = [d.id, tplLabel(d.template), d.version ? `v${d.version}` : tv(d.status), d.change?.publishedAt ? day(d.change.publishedAt) : null, d.owner].filter(Boolean).join(' · ');
   const css = 'body{font:14px/1.75 system-ui,sans-serif;color:#24334a;max-width:760px;margin:32px auto;padding:0 16px;overflow-wrap:break-word}h1{font-size:22px;margin:0 0 4px}header p{margin:0;color:#64758b}.summary{margin-top:8px;color:#24334a;white-space:pre-line}h2{font-size:17px;margin:22px 0 8px}h3{font-size:15px}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d7dee8;padding:5px 8px;text-align:left}pre{background:#f6f8fb;padding:10px;white-space:pre-wrap}.ref{color:inherit;text-decoration:none;border-bottom:1px dotted #8aa}.ref-id{font:11px ui-monospace,monospace;color:#64758b;margin-right:3px}.ref-level{font-size:10px;margin-left:3px;color:#248569}.ref-e1{text-decoration:line-through}.file-dl,.file-card-actions,.file-card-preview{display:none}.file-ref-name,.file-card a{color:inherit;text-decoration:none}.file-badge{font:700 9px ui-monospace,monospace;border:1px solid #8aa;border-radius:3px;padding:0 3px;margin-right:4px}.file-ver{font-size:11px;color:#64758b;margin-left:4px}.file-card{border:1px solid #d7dee8;border-radius:6px;padding:8px 10px;margin:8px 0}.file-card-meta{font-size:12px;color:#64758b}img{max-width:100%}footer{margin-top:32px;font-size:11px;color:#8896a8;border-top:1px solid #e3e8ef;padding-top:8px}.anchor-link{display:none}'
     // 用例：時序圖和全部步驟的詳情
-    + '.uc-flow{border:1px solid #d7dee8;border-radius:6px;padding:8px 12px;margin:10px 0}.uc-flow i{display:none}.uc-flow small{color:#64758b;margin-right:8px}.uc-brief>div{margin:4px 0}figure{margin:12px 0;break-inside:auto}figure svg{max-width:100%;height:auto}.ucv ol{list-style:none;margin:0;padding:0}.ucv ol.in,.ucv .br{margin-left:22px;border-left:1px dashed #b9c5d4;padding-left:10px}.ucv .row{padding:4px 0;border-top:1px solid #eef1f5}.ucv .line{display:flex;gap:8px}.ucv .no{font-weight:700}.ucv .sy{font-weight:600;min-width:90px}.ucv .sy small{display:block;font:10px ui-monospace,monospace;color:#64758b}.ucv .chev,.ucv .rq>header{display:none}.ucv .then{margin-left:8px;color:#64758b}.ucv .det{margin-left:22px;font-size:12px}.uc-row{display:flex;gap:8px}.uc-k{color:#64758b;min-width:36px}.ucv-mark{border:1px dashed #8aa;border-radius:3px;padding:0 4px;font-size:11px;margin-left:4px}.uc-code-icon,.uc-code-find{display:none}.uc-code-repo:after{content:" · "}.uc-code-obj:before{content:" "}.uc-v>*+*{margin-left:6px}';
+    + '.uc-flow{border:1px solid #d7dee8;border-radius:6px;padding:8px 12px;margin:10px 0}.uc-flow i{display:none}.uc-flow small{color:#64758b;margin-right:8px}.uc-brief>div{margin:4px 0}figure{margin:12px 0;break-inside:auto}figure svg{max-width:100%;height:auto}.ucv ol{list-style:none;margin:0;padding:0}.ucv ol.in,.ucv .br{margin-left:22px;border-left:1px dashed #b9c5d4;padding-left:10px}.ucv .row{padding:4px 0;border-top:1px solid #eef1f5}.ucv .line{display:flex;gap:8px}.ucv .no{font-weight:700}.ucv .sy{font-weight:600;min-width:90px}.ucv .sy small{display:block;font:10px ui-monospace,monospace;color:#64758b}.ucv .chev,.ucv .rq>header{display:none}.ucv .then{margin-left:8px;color:#64758b}.ucv .det{margin-left:22px;font-size:12px}.uc-row{display:flex;gap:8px}.uc-k{color:#64758b;min-width:36px}.ucv-mark{border:1px dashed #8aa;border-radius:3px;padding:0 4px;font-size:11px;margin-left:4px}.uc-code-icon,.uc-code-find{display:none}.uc-code-repo:after{content:" · "}.uc-code-obj:before{content:" "}.uc-v>*+*{margin-left:6px}'
+    + CHART_PRINT_CSS;
   w.document.open();
   w.document.write(`<!doctype html><html lang="${esc(document.documentElement.lang || 'zh-Hant')}"><head><meta charset="utf-8"><title>${esc(d.title)}</title><style>${css}</style></head><body><header><h1>${esc(d.title)}</h1><p>${esc(meta)}</p>${d.summary && !d.usecase ? `<p class="summary">${esc(d.summary)}</p>` : ''}</header>${html}<footer>${esc(t('打印於 {time} · 以知識倉庫中的版本為準', { time: fmtTime(new Date().toISOString()) }))}</footer></body></html>`);
   w.document.close();
@@ -1666,6 +1672,9 @@ async function pageDoc({ param }) {
   if (extractable) bindSelectionExtract(d);
   if (canWrite()) qaMembershipHtml(d.id).then(html => { const el = $('#qa-membership'); if (el) el.innerHTML = html; });
   bindFileCards($('#doc-prose'));
+  // 交互圖表（docs/design/interactive-charts.md）：已發布的版本固定讀發布時記下的附件版本，草稿讀發布時會用的版本
+  const chartOpts = { docId: d.id, refs: d.refs, files: d.files, draft: !historical && (draftMode || !d.version), historical, cache: chartCache() };
+  mountCharts($('#doc-prose'), chartOpts);
   // 父子用例聯審（docs/design/usecase-review.md）：能看草稿的人打開草稿或從未發布的聯審文檔時預設草稿模式
   mountUcReviews($('#doc-prose'), { docId: d.id, canDrafts: canWrite(), draft: canWrite() && !historical && (draftMode || !d.version), scene: p.get('scene') });
   if (usecase) {
@@ -1701,7 +1710,7 @@ async function pageDoc({ param }) {
   const act = async name => {
     switch (name) {
       case 'md': return downloadMd(d, { version: historical ? d.version : undefined, draft: draftMode });
-      case 'print': return printDoc(d, usecase ? usecasePrintHtml(d, renderMd) : $('#doc-prose').innerHTML);
+      case 'print': return printDoc(d, usecase ? usecasePrintHtml(d, renderMd) : $('#doc-prose').innerHTML, chartOpts);
       case 'copy': return openNewDoc({ template: d.template, folder: d.folder, title: t('{title}（副本）', { title: d.title }).slice(0, 40), tags: d.tags, subjects: d.subjects, fields: d.fields, body: d.body, summary: d.summary });
       case 'discard': return modal(d.version ? t('丟棄修訂 {id}', { id: d.id }) : t('刪除草稿 {id}', { id: d.id }), `<p class="notice warn">${d.version ? t('丟棄後修訂草稿刪除，已發布版本不變。') : t('這份文檔從未發布，刪除後只在 Git 歷史中保留。')}</p>`, { label: t('確認'), run: async () => { const r = await del(`/api/v1/docs/${enc(d.id)}/draft`); local.del(`docs.autosave:${d.id}`); toast(t('已丟棄')); cache.docList = null; if (r.data.deleted) location.hash = 'docs'; else go(`doc/${d.id}`); } });
       case 'obsolete': return obsoleteDialog(d);
@@ -1924,9 +1933,9 @@ async function pageEdit({ param }) {
   };
   const setSaveState = text => { const el = $('#save-state'); if (el) el.textContent = text; };
   // 附件：正文引用的 [[FILE-…]] 沒有資訊時向服務端取（新插入的、從引用對話框選的）；右欄按資訊推算發布時會怎樣
-  const bodyFileIds = () => [...new Set([...($('#md-src')?.value || '').matchAll(/\[\[(FILE-[A-Za-z0-9]+)\]\]/g)].map(m => m[1]))];
+  const bodyFileIds = () => [...new Set(extractRefs($('#md-src')?.value || '').map(x => x.id).filter(x => x.startsWith('FILE-')))];
   const fetchingFiles = new Set();
-  const refOfFile = v => ({ id: v.id, kind: 'file', label: v.name, name: v.name, version: v.version ?? null, size: v.size ?? null, rows: v.rows ?? null, columns: v.columns ?? null, summary: v.summary || null, download: v.download || `/api/v1/files/${v.id}/download`, pendingVersion: v.pendingVersion ?? null, forDoc: v.forDoc || null, replacedBy: v.replacedBy || null, state: v.status === '已廢止' ? 'e1' : v.version ? 'ok' : 'draft' });
+  const refOfFile = v => ({ id: v.id, kind: 'file', label: v.name, name: v.name, version: v.version ?? null, size: v.size ?? null, rows: v.rows ?? null, columns: v.columns ?? null, summary: v.summary || null, download: v.download || `/api/v1/files/${v.id}/download`, pendingVersion: v.pendingVersion ?? null, forDoc: v.forDoc || null, pendingEtag: v.pendingEtag ?? v.pending?.etag ?? null, replacedBy: v.replacedBy || null, state: v.status === '已廢止' ? 'e1' : v.version ? 'ok' : 'draft' });
   const ensureFileRefs = () => {
     for (const fid of bodyFileIds()) {
       if (state.refs[fid] || fetchingFiles.has(fid)) continue;
@@ -1943,12 +1952,28 @@ async function pageEdit({ param }) {
     return { id: fid, name: r.name, action: 'link', version: r.version, pendingVersion: r.pendingVersion };
   });
   const renderFiles = () => { const box = $('#file-list'); if (box) box.innerHTML = editorFilesHtml(filePlan(), state.refs); };
+  // 圖表：預覽讀的附件版本和發布時會用的一樣；下載、匯總的結果和目前的選擇在編輯會話內共用
+  const chartPreview = el => mountCharts(el, { docId: id, refs: state.refs, draft: true, cache: (state.chartCache ||= chartCache()), onEdit: at => openChart(chartBlockOf($('#md-src').value, at)) });
+  const openChart = block => {
+    const ta = $('#md-src');
+    const { selectionStart: s, selectionEnd: e } = ta;
+    return chartDialog({ docId: id, block, refs: state.refs, bodyFiles: bodyFileIds(), cache: (state.chartCache ||= chartCache()), refOf: refOfFile, onDone: (text, ref) => {
+      if (ref) state.refs[ref.id] = ref;
+      if (!block) { ta.setSelectionRange(s, e); return blockInsert(ta, text); }
+      // 對話框開著時正文沒有變：按行換掉原來的圍欄
+      const lines = ta.value.split('\n');
+      const from = lines.slice(0, block.line - 1).join('\n').length + (block.line > 1 ? 1 : 0);
+      const to = lines.slice(0, block.end).join('\n').length;
+      return insertText(ta, text, { s: from, e: to });
+    } });
+  };
   const renderPreview = () => {
     const el = $('#md-preview');
     ensureFileRefs();
     // 用例：預覽和發布後的頁面同一個樣子，等服務端解析完再換（renderParse），不先閃一下原文
     if (isUsecaseTpl(state.tpl)) { renderFiles(); return renderParse(); }
     if (el) el.innerHTML = renderMarkdown($('#md-src').value, { resolveRef: refResolver(state.refs), assetUrl: assetUrlOf(id) }).html || `<p class="muted">${t('預覽會顯示在這裡')}</p>`;
+    if (el) chartPreview(el);
     // 聯審組件：預覽按草稿模式讀；請求在編輯會話內共用（最長 30 秒），重畫時保留選中的場景
     if (el) mountUcReviews(el, { docId: id, canDrafts: true, draft: true, cache: (state.ucrCache ||= reviewCache({ ttl: 30000 })), preview: true });
     renderFiles();
@@ -1983,6 +2008,7 @@ async function pageEdit({ param }) {
     state.ucvView = classic
       ? mountClassicView($('[data-ucc]', el), { view: r, fields, id, state: (state.uccState ||= {}) })
       : mountUsecaseView($('[data-ucv]', el), { view: r, fields, id, title: $('[name=title]', root)?.value, note: $('[data-ucv-note]', el), state: (state.ucvState ||= {}) });
+    chartPreview(el);
     el.scrollTop = top;
     mountUcReviews(el, { docId: id, canDrafts: true, draft: true, cache: (state.ucrCache ||= reviewCache({ ttl: 30000 })), preview: true });
   };
@@ -2137,6 +2163,11 @@ async function pageEdit({ param }) {
       if (kind === 'ref') { const s = ta.selectionStart; const en = ta.selectionEnd; return refDialog(ref => insertText(ta, `[[${ref}]]`, { s, e: en })); }
       if (kind === 'image') return $('#ed-image').click();
       if (kind === 'file') return $('#ed-csv').click();
+      if (kind === 'chart') {
+        // 游標在一個圖表圍欄裡：改這個圖表；否則在游標處插入新的
+        const line = ta.value.slice(0, ta.selectionStart).split('\n').length;
+        return openChart(findChartBlocks(ta.value).find(b => !b.nested && line >= b.line && line <= b.end) || null);
+      }
       if (kind.startsWith('uc-')) return usecaseTool(ta, kind, (text, at) => insertText(ta, text, at), { id, save: o => state.save?.(o), state });
       return applyTool(ta, kind);
     }

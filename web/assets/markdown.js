@@ -2,10 +2,12 @@
 //   renderMarkdown(md, { resolveRef, assetUrl })  → { html, toc }
 //   renderInline(text, { resolveRef, assetUrl })   → 一行內的語法（代碼、粗體、斜體、刪除線、鏈接、引用），可以互相嵌套
 //   parseSections(md)                              → 按 #、##、### 切分的章節（錨點與渲染時的標題 id 一致）
-//   extractRefs(md)                                → 正文中的 [[ID]]、[[ID#錨點]]
+//   extractRefs(md)                                → 正文中的 [[ID]]、[[ID#錨點]]，和圖表（```kb-chart）讀的附件
 // [[FILE-…]] 是附件：resolveRef 返回 file 時，行內顯示成附件標籤，單獨成段顯示成附件卡片。
 // 安全規則：正文中的 HTML 一律轉義；鏈接只允許 http、https、mailto 和站內 #；圖片只顯示本文檔的附件（assets/檔名），
 // 外部圖片顯示為鏈接，閱讀時不向外部發請求。
+
+import { chartRefs } from './chart-core.js';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ESC[c]);
@@ -104,7 +106,7 @@ export function parseSections(md, { maxLevel = 3 } = {}) {
   return sections;
 }
 
-/** 正文中的引用（代碼塊和行內代碼中的不算）。 */
+/** 正文中的引用（代碼塊和行內代碼中的不算）。圖表的配置寫在代碼圍欄裡，它讀的附件也是引用，帶 chart: true。 */
 export function extractRefs(md) {
   const lines = String(md || '').split('\n');
   const mask = fenceMask(lines);
@@ -114,7 +116,8 @@ export function extractRefs(md) {
     const text = l.replace(/`[^`]*`/g, '');
     for (const m of text.matchAll(REF_RE)) out.push({ id: m[1], anchor: m[2] || null, line: i + 1 });
   });
-  return out;
+  const charts = chartRefs(md);
+  return charts.length ? [...out, ...charts.map(c => ({ id: c.id, anchor: null, line: c.line, chart: true }))].sort((a, b) => a.line - b.line) : out;
 }
 
 export function safeHref(href) {

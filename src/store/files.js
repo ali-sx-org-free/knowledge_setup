@@ -4,6 +4,7 @@
 // 以檔名開頭的 FILE- 編號為準。一律保存為 UTF-8 帶 BOM；除了編碼和 BOM 不改內容。舊版本按記下的 Git blob ID 讀出。
 // 讀者只看到已發布的版本；正文引用了的附件隨文檔發布；發布附件的新版本等於修改引用它的每一篇已發布文檔（§5.4）。
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
@@ -286,12 +287,20 @@ export class FileLibrary {
     return ids;
   }
 
-  /** 引用這個附件的文檔：已發布版本（side published）與草稿或修訂（side draft）。 */
+  /**
+   * 引用這個附件的文檔：已發布版本（side published）與草稿或修訂（side draft）。
+   * charts 是讀它的圖表數；chartOnly 表示只有圖表用它：圖表固定讀文檔發布時的版本，附件單獨發布新版本時不變。
+   */
   linkedBy(id) {
     const out = [];
     for (const d of this.lib.docs.values()) {
-      if (d.pub && this.refsOfEntry(d.pub).includes(id)) out.push({ id: d.id, title: d.pub.meta.title, status: d.pub.meta.status, version: d.pub.meta.version ?? null, side: 'published' });
-      if (d.draft && this.refsOfEntry(d.draft).includes(id)) out.push({ id: d.id, title: d.draft.meta.title, status: d.draft.meta.status, version: d.pub?.meta.version ?? null, side: 'draft' });
+      for (const side of ['pub', 'draft']) {
+        const e = d[side];
+        if (!e || !this.refsOfEntry(e).includes(id)) continue;
+        const refs = extractRefs(e.body).filter(r => r.id === id);
+        const charts = refs.filter(r => r.chart).length;
+        out.push({ id: d.id, title: e.meta.title, status: e.meta.status, version: d.pub?.meta.version ?? null, side: side === 'pub' ? 'published' : 'draft', ...(charts ? { charts, chartOnly: charts === refs.length } : {}) });
+      }
     }
     return out;
   }
@@ -312,6 +321,11 @@ export class FileLibrary {
     }
     const v = version === undefined || version === null || version === '' ? null : Number(version);
     if (v === null || v === f.meta.version) {
+      // 指名要某個版本、而檔案在 Git 中被直接改過：給當時發布的內容，不給還沒確認的修改（圖表按版本讀，不能跟著變）
+      if (v !== null && f.editedInGit) {
+        const data = await this.store.repo.catBlob(this.current(f)?.blob).catch(() => null);
+        if (data) return data;
+      }
       if (f.pub) return this.readRel(f.pub.path);
       if (f.meta.pending && f.draft && !f.meta.versions.length) return this.readRel(f.draft.path);
       throw fail(404, 'not_found', tr('找不到附件 {id} 的檔案', { id: f.id }));
@@ -324,7 +338,24 @@ export class FileLibrary {
   /** 內容的文字（去掉 BOM；GBK 在 Git 中直接放入時也能讀）。按 sha256 快取，最多約 64 MB。 */
   async textOf(f, opts = {}) {
     const buf = await this.readContent(f, opts);
-    const key = sha256Of(buf);
+    return this.cacheText(sha256Of(buf), buf);
+  }
+
+  /**
+   * 同步讀待發布版本或當前版本的文字：體檢是同步的，在寫入事務裡也要能查圖表的數據（D15）。
+   * 兩者都是工作區裡的檔案；讀不到時返回 null。
+   */
+  textNow(f, { pending = false } = {}) {
+    const rel = pending ? f.draft?.path : f.pub?.path;
+    const sha = pending ? f.meta.pending?.sha256 : f.pub?.sha256;
+    if (!rel) return null;
+    if (sha && this.textCache.has(sha)) return this.textCache.get(sha);
+    let buf;
+    try { buf = readFileSync(path.join(this.store.root, rel)); } catch { return null; }
+    return this.cacheText(sha256Of(buf), buf);
+  }
+
+  cacheText(key, buf) {
     if (this.textCache.has(key)) return this.textCache.get(key);
     let text;
     try { text = decodeCsv(buf).text; } catch { text = buf.toString('utf8').replace(/^﻿/, ''); }
@@ -367,7 +398,7 @@ export class FileLibrary {
     const m = f.meta;
     const seeDrafts = this.lib.canSeeDrafts(p);
     const cur = this.current(f);
-    const linked = this.linkedBy(f.id).filter(x => seeDrafts || x.side === 'published').map(x => ({ ...x, updatesOnPublish: !!m.pending && x.side === 'published' && x.status === '已發布' }));
+    const linked = this.linkedBy(f.id).filter(x => seeDrafts || x.side === 'published').map(x => ({ ...x, updatesOnPublish: !!m.pending && x.side === 'published' && x.status === '已發布' && !x.chartOnly }));
     const st = this.store;
     const file = f.pub?.path || (seeDrafts ? f.draft?.path : null) || null;
     return {
@@ -395,7 +426,7 @@ export class FileLibrary {
     const m = f.meta;
     const cur = this.current(f);
     const csv = cur?.csv || m.pending?.csv || m.csv || null;
-    const base = { id, kind: 'file', label: m.name, name: m.name, version: m.version ?? null, size: cur?.size ?? m.pending?.size ?? null, rows: csv?.rows ?? null, columns: csv?.columns ?? null, summary: m.summary || null, download: `/api/v1/files/${id}/download`, pendingVersion: m.pending?.version ?? null, forDoc: m.pending?.forDoc || null, formulas: csv?.formulas || 0 };
+    const base = { id, kind: 'file', label: m.name, name: m.name, version: m.version ?? null, size: cur?.size ?? m.pending?.size ?? null, rows: csv?.rows ?? null, columns: csv?.columns ?? null, summary: m.summary || null, download: `/api/v1/files/${id}/download`, pendingVersion: m.pending?.version ?? null, forDoc: m.pending?.forDoc || null, formulas: csv?.formulas || 0, ...(m.pending ? { pendingEtag: etagOfSha(m.pending.sha256) } : {}) };
     if (!cur) return { ...base, state: m.pending ? 'draft' : 'missing' };
     if (m.status === '已廢止') return { ...base, state: 'e1', replacedBy: m.replacedBy || null };
     return { ...base, state: 'ok' };
@@ -404,7 +435,7 @@ export class FileLibrary {
   /** 讀者看到的引用：從未發布的當作不存在，不帶待發布版本的資訊。 */
   publicRef(r) {
     if (r.state === 'draft') return { id: r.id, kind: 'file', state: 'missing' };
-    const { pendingVersion, forDoc, ...rest } = r;
+    const { pendingVersion, forDoc, pendingEtag, ...rest } = r;
     return rest;
   }
 
@@ -424,7 +455,7 @@ export class FileLibrary {
       const item = { id, name: m.name };
       if (m.status === '已廢止') out.push({ ...item, action: 'link', version: m.version, obsolete: true, replacedBy: m.replacedBy || null });
       else if (!cur && p) out.push({ ...item, action: 'publish_first', to: p.version, etag: etagOfSha(p.sha256), uploadedBy: p.uploadedBy || null });
-      else if (p && p.forDoc === docId) out.push({ ...item, action: 'publish_version', from: cur.version, to: p.version, etag: etagOfSha(p.sha256), uploadedBy: p.uploadedBy || null, alsoUpdates: this.publishedReferrers(id, docId).map(x => x.id) });
+      else if (p && p.forDoc === docId) out.push({ ...item, action: 'publish_version', from: cur.version, to: p.version, etag: etagOfSha(p.sha256), uploadedBy: p.uploadedBy || null, alsoUpdates: this.publishedReferrers(id, docId).filter(x => !x.chartOnly).map(x => x.id) });
       else if (cur) out.push({ ...item, action: 'link', version: cur.version, ...(p ? { pendingVersion: p.version } : {}) });
     }
     return out;
@@ -654,7 +685,7 @@ export class FileLibrary {
 
   publishDryRun(id, input = {}, principal, { via = null } = {}) {
     const c = this.publishCheck(id, input, principal, { dryRun: true });
-    return { dryRun: true, id, name: c.f.meta.name, from: c.from, to: c.to, first: !c.from, alsoUpdates: c.referrers.map(x => x.id), referrers: c.referrers, publishedBy: sourceOf(principal), ...(via === 'api' ? { via } : {}), ...delegationOf(c.mode, c.etag), etag: c.etag };
+    return { dryRun: true, id, name: c.f.meta.name, from: c.from, to: c.to, first: !c.from, alsoUpdates: c.referrers.filter(x => !x.chartOnly).map(x => x.id), referrers: c.referrers, publishedBy: sourceOf(principal), ...(via === 'api' ? { via } : {}), ...delegationOf(c.mode, c.etag), etag: c.etag };
   }
 
   async publish(t, id, input = {}, principal, { via = null } = {}) {
@@ -683,7 +714,7 @@ export class FileLibrary {
       entry = await this.publishPending(t, f, { by, note, via: viaApi, delegated });
       if (forDoc) this.refreshDraftWithFiles(t, forDoc);
     }
-    return { id, name: f.meta.name, version: entry.version, from: c.from, first: !c.from, note: entry.note || null, fromGit: c.gitEdit || undefined, alsoUpdates: c.referrers.map(x => x.id), publishedBy: by, ...(viaApi ? { via: viaApi } : {}), ...delegated };
+    return { id, name: f.meta.name, version: entry.version, from: c.from, first: !c.from, note: entry.note || null, fromGit: c.gitEdit || undefined, alsoUpdates: c.referrers.filter(x => !x.chartOnly).map(x => x.id), publishedBy: by, ...(viaApi ? { via: viaApi } : {}), ...delegated };
   }
 
   obsolete(t, id, input = {}, principal) {

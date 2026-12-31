@@ -345,6 +345,33 @@ curl -X POST "${api}/files?name=%E5%80%89%E5%BA%AB%E4%BB%A3%E7%A2%BC.csv&docId=D
   -H "Authorization: Bearer $KNOWLEDGE_API_KEY" -H "Content-Type: text/csv" --data-binary @倉庫代碼.csv
 \`\`\`
 
+### ${tr('交互圖表（kb-chart）')}
+${tr('按日期和三級分類統計次數的 CSV，可以在正文放一段 `kb-chart` 圍欄，頁面顯示成能逐級下鑽的每日佔比圖。和編輯器的「插入交互圖表」是同一種寫法：')}
+
+\`\`\`\`markdown
+\`\`\`kb-chart
+{
+  "schemaVersion": 1,
+  "kind": "daily-drilldown",
+  "title": "${tr('展館互動記錄')}",
+  "source": { "attachment": "FILE-0001" },
+  "month": "2032-04",
+  "dateColumn": "day",
+  "dimensions": [
+    { "column": "venue", "label": "${tr('展館')}" },
+    { "column": "zone", "label": "${tr('展區')}" },
+    { "column": "mode", "label": "${tr('互動方式')}", "values": [{ "code": "01", "label": "${tr('觸屏')}" }] }
+  ],
+  "measure": { "column": "n", "aggregate": "sum", "unit": "${tr('次')}" },
+  "defaultSelection": { "day": "2032-04-01", "path": ["A", "1"] }
+}
+\`\`\`
+\`\`\`\`
+
+- ${tr('先上傳 CSV 取得附件編號，`column` 照抄 CSV 的列名，`code` 和 `path` 照抄儲存格的原文（字串，保留前導零）。`title`、`label`、`values`、`unit`、`defaultSelection` 可以省略；不認識的欄位會被拒絕。圍欄頂格寫，不放在列表或引用段落裡。')}
+- ${tr('日期寫 `2032-04-01` 或 `2032/4/1`，數量是非負整數。CSV 裡沒有的日期顯示「無數據」，不要自己補 0；確定某段時間沒有記錄就是 0 時，才寫 `coverage: { "from", "to" }`。')}
+- ${tr('寫完先用 `POST {api}/docs/lint`（`phase: "publish"`）檢查：D15 會指出 CSV 的行號或列名，有錯不能發布。發布時記下附件的版本，圖表以後都讀那一版；附件出了新版本，要發布文檔的新修訂才會更新。', { api })}
+
 ### ${tr('寫作規範（保存和提交時自動體檢）')}
 ${table([tr('規則'), tr('要求')], [
   ['D1', tr('標題寫明講的是什麼；同一文件夾不重名')],
@@ -359,7 +386,8 @@ ${table([tr('規則'), tr('要求')], [
   ['D10', tr('不寫金鑰、權杖、密碼、私鑰：疑似機密的內容拒絕保存')],
   ['D11', tr('至少關聯一個主體或客體')],
   ['D12', tr('管理類文檔要有負責人（owner）')],
-  ['D13', tr('引用的附件未發布、有在本文檔上傳的新版本、有像公式的儲存格時給出提醒；引用已廢止的附件給出警告')]
+  ['D13', tr('引用的附件未發布、有在本文檔上傳的新版本、有像公式的儲存格時給出提醒；引用已廢止的附件給出警告')],
+  ['D15', tr('圖表的配置正確，讀的 CSV 列名對得上、日期和數量合法')]
 ])}
 
 ${tr('引用寫法：{refs}。', { refs: '`[[S-INV-0012]]`、`[[A-0001]]`、`[[O-0002]]`、`[[DOC-0003]]`、`[[DOC-0003#計算公式]]`、`[[FILE-0001]]`' })}

@@ -4,6 +4,7 @@
 // 結果按知識庫的寫入計數（store.gen）和服務設定的版本快取：任何寫入都會讓下次讀取重算。
 import { createHash } from 'node:crypto';
 import { parseSections, REF_RE } from '../../web/assets/markdown.js';
+import { replaceCharts } from '../../web/assets/chart-core.js';
 import { headingAliases, localizeTemplate } from '../store/doc-templates.js';
 import { serviceEtag } from '../store/qa-services.js';
 import { sourceOf, RuleError } from '../store/validity.js';
@@ -33,6 +34,7 @@ const sha = v => createHash('sha256').update(typeof v === 'string' ? v : JSON.st
 
 const REMOVE_REASON = { O: tk('客體'), FILE: tk('附件'), ACT: tk('Action'), P: tk('管道'), B: tk('客體綁定') };
 const R_IMG = tk('圖片');
+const R_CHART = tk('圖表');
 const R_URL = tk('網址');
 const R_HTML = tk('HTML');
 const R_ASSERT = tk('斷言不對外');
@@ -90,7 +92,9 @@ export function sanitize(store, raw, { assertionText = () => null } = {}) {
   const rewrites = [];
   const removed = [];
   const internalUrls = [];
-  let s = String(raw || '').replace(/<!--[\s\S]*?-->/g, '');
+  // 圖表整段去掉：配置裡是內部的列名、原碼和附件編號，數據也沒有開放
+  let s = replaceCharts(raw, () => { removed.push({ ref: 'kb-chart', reason: R_CHART }); return ''; });
+  s = s.replace(/<!--[\s\S]*?-->/g, '');
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, m => { removed.push({ ref: m.slice(0, 80), reason: R_IMG }); return ''; });
   s = s.replace(/\[([^\]\n]+)\]\(([^)\n]*)\)/g, (m, label, href) => {
     const info = urlInfo(href);

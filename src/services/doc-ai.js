@@ -6,6 +6,7 @@ import { RuleError } from '../store/validity.js';
 import { ASSERTION_TYPES } from '../store/model.js';
 import { localizeTemplate, skeleton, headingAliases, HINT_PREFIX } from '../store/doc-templates.js';
 import { parseSections, plainText, REF_RE } from '../../web/assets/markdown.js';
+import { replaceCharts } from '../../web/assets/chart-core.js';
 import { tr, currentLocale } from '../i18n/index.js';
 
 const fail = (status, code, message) => new RuleError(message, status, code);
@@ -239,7 +240,7 @@ export class DocAi {
     if (!m || m.status !== '已發布') throw fail(409, 'not_published', tr('{id} 還沒有發布：只能從已發布的版本提取斷言', { id: docId }));
     if (m.generated) throw fail(409, 'generated_doc', tr('{id} 由知識生成，不能再作為知識的證據', { id: docId }));
     const tpl = lib.templates.get(m.template);
-    let sections = parseSections(doc.pub.body).filter(s => s.text);
+    let sections = parseSections(replaceCharts(doc.pub.body, () => '')).filter(s => s.text);
     const anchor = clean(input.anchor);
     if (anchor) sections = sections.filter(s => s.anchor === anchor || s.heading === anchor);
     // 選中的一段文字：只分析這段，章節取 anchor 指的（或包含這段文字的）章節

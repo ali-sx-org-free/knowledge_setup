@@ -96,7 +96,7 @@ curl -s -X POST "$BASE/api/v1/files/FILE-0003/versions?base=<etag>&docId=DOC-000
 | action | 什麼時候 | 結果 |
 | --- | --- | --- |
 | `publish_first` | 附件從未發布 | 發布為 v1 |
-| `publish_version` | 待發布版本是在這篇文檔裡上傳的 | 發布為新版本；`alsoUpdates` 列出同樣引用它、也會看到新版本的已發布文檔 |
+| `publish_version` | 待發布版本是在這篇文檔裡上傳的 | 發布為新版本；`alsoUpdates` 列出同樣引用它、也會看到新版本的已發布文檔（只在[圖表](charts.md)裡用它的不列：圖表固定讀文檔發布時的版本） |
 | `link` | 其他情況 | 不動；`pendingVersion` 表示別處還有待發布版本，不隨這篇發布 |
 
 全部在同一個 Git 提交。文檔這一版的 `change.files` 記下發布時每個附件的版本，讀舊版本時據此顯示當時的附件版本。
@@ -110,7 +110,7 @@ curl -s -X POST "$BASE/api/v1/files/FILE-0001/publish" -H "Authorization: Bearer
   -H "Content-Type: application/json" -d '{"dryRun":true}'
 ```
 
-`dryRun` 返回 `from`、`to`、`alsoUpdates`（引用它的已發布文檔）、`etag`，不寫入。
+`dryRun` 返回 `from`、`to`、`alsoUpdates`（會跟著看到新版本的已發布文檔）、`referrers`（引用它的全部已發布文檔；`charts` 是讀它的圖表數，`chartOnly` 表示只有圖表用它，不會跟著變）、`etag`，不寫入。
 
 | 調用者 | 沒有已發布文檔引用它 | 有已發布文檔引用它 |
 | --- | --- | --- |
