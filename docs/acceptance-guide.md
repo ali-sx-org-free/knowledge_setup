@@ -3322,7 +3322,7 @@ api $CONS GET '/api/v1/usecases/DOC-0006/trace?draft=1'
 
 ## AB. 文檔裡的交互圖表
 
-在文檔正文放一段 `kb-chart` 配置，頁面在那裡顯示逐日三級下鑽的圖：選日期、選分類、點柱子，數量和佔比跟著變。數據來自 CSV 附件。設計見 [docs/design/interactive-charts.md](design/interactive-charts.md)，API 見 [docs/api/charts.md](api/charts.md)。本節用虛構的展館樣例 `docs/samples/chart-visits.csv`，每一個數字都可以自己加總核對。本節的截圖是 v0.26.0 的；v0.27.0 起圖表右上角多了「易讀／原值」切換，見 [AC](#ac-csv-數值的易讀顯示)。
+在文檔正文放一段 `kb-chart` 配置，頁面在那裡顯示逐日三級下鑽的圖：選日期、選分類、點柱子，數量和佔比跟著變。數據來自 CSV 附件。設計見 [docs/design/interactive-charts.md](design/interactive-charts.md)，API 見 [docs/api/charts.md](api/charts.md)。本節用虛構的展館樣例 `docs/samples/chart-visits.csv`，每一個數字都可以自己加總核對。本節的截圖是 v0.26.0 的；v0.27.1 起圖表右上角多了「易讀／原值」切換，見 [AC](#ac-csv-數值的易讀顯示)。
 
 > **從全新資料開始**：請先停掉服務，刪除倉庫下的 `data/` 目錄，用 [A1](#a1-啟動服務) 的命令啟動，登入後按 [B1](#b1-載入示例資料) 載入示例資料，再按 [C1](#c1-發放-api-金鑰) 重新發放三把金鑰。本節只用到 `OWN`（庫存域架構師）和 `CONS`。
 
